@@ -600,6 +600,8 @@ def _scan_queue(page, queue_url: str, heartbeat=None) -> tuple[int, int, int, in
 
 
 def fetch_tracker(snapshot: dict[str, Any], mappings: list[dict[str, Any]], heartbeat=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    from app.jobs import JobCancelled
+
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
@@ -619,6 +621,8 @@ def fetch_tracker(snapshot: dict[str, Any], mappings: list[dict[str, Any]], hear
                 try:
                     queue_url = _discover_queue_url(page, snapshot["login_url"], mapping["queue_label"], mapping.get("queue_key"))
                     pending_for_approval, submitted_to_accounts, locked, records, pages = _scan_queue(page, queue_url, heartbeat=heartbeat)
+                except JobCancelled:
+                    raise
                 except Exception as exc:
                     raise RuntimeError(f"{mapping['location']}: {exc}") from exc
                 results.append({
@@ -643,6 +647,8 @@ def fetch_tracker(snapshot: dict[str, Any], mappings: list[dict[str, Any]], hear
 
 
 def fetch_tracker_with_retries(snapshot: dict[str, Any], mappings: list[dict[str, Any]], progress_cb=None, heartbeat=None):
+    from app.jobs import JobCancelled
+
     last_error: Exception | None = None
     for attempt in range(1, CHECK_MAX_ATTEMPTS + 1):
         if progress_cb:
@@ -655,6 +661,8 @@ def fetch_tracker_with_retries(snapshot: dict[str, Any], mappings: list[dict[str
         try:
             rows, session = fetch_tracker(current, mappings, heartbeat=heartbeat)
             return rows, session, attempt
+        except JobCancelled:
+            raise  # the user stopped the check: not a portal failure, so no further attempt
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             logger.warning("Invoice tracker portal attempt %s/%s failed: %s", attempt, CHECK_MAX_ATTEMPTS, str(exc)[:500])
@@ -793,6 +801,8 @@ def _renew_lock(token: str) -> None:
 
 
 def run_check_job(trigger: str = "scheduled", progress_cb=None) -> dict[str, Any]:
+    from app.jobs import JobCancelled, cancel_requested
+
     started = time.monotonic()
     token = str(uuid.uuid4())
     db = SessionLocal()
@@ -831,8 +841,14 @@ def run_check_job(trigger: str = "scheduled", progress_cb=None) -> dict[str, Any
     finally:
         db.close()
 
+    def keep_alive() -> None:
+        # Called between DMS queues and pages: stop there after a Cancel (the browser still signs out).
+        if cancel_requested():
+            raise JobCancelled("Job cancelled by user")
+        _renew_lock(token)
+
     try:
-        rows, session, attempts = fetch_tracker_with_retries(snapshot, mappings, progress_cb, heartbeat=lambda: _renew_lock(token))
+        rows, session, attempts = fetch_tracker_with_retries(snapshot, mappings, progress_cb, heartbeat=keep_alive)
         total_pending = sum(row["pending"] for row in rows)
         total_records = sum(row["records_scanned"] for row in rows)
         total_pages = sum(row["pages_scanned"] for row in rows)
@@ -882,6 +898,10 @@ def run_check_job(trigger: str = "scheduled", progress_cb=None) -> dict[str, Any
             progress_cb(1.0, "Every configured DMS page has been checked")
         audit_middleware.log_event("invoice_booking_tracker.checked", details={"trigger": trigger, "check_id": check_id, "attempts": attempts, "total_pending": total_pending})
         return {"check_id": check_id, "total_pending": total_pending, "total_records_scanned": total_records, "total_pages_scanned": total_pages, "rows": rows, "attempts": attempts, "notification": delivery}
+    except JobCancelled:
+        # Nothing is recorded: the last real result stays. The lock is still released below.
+        audit_middleware.log_event("invoice_booking_tracker.cancelled", details={"trigger": trigger})
+        raise
     except Exception as exc:
         logger.exception("Invoice Booking Tracker check failed")
         db = SessionLocal()

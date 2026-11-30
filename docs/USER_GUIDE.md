@@ -137,14 +137,20 @@ only.
 
 ## Ultrafine Invoice Booking Tracker
 
-Assigned users can choose **Check tracker now** at any time and review the
-complete per-location result. Each successful history row shows the pending
-breakdown (pending for approval, submitted to accounts), records scanned,
-pages scanned, responsible person, and every location. The newest successful
-result is also kept in the always-visible **Latest tracker** table, which
-matches the table used for the next scheduled email (mailed as a styled HTML
-table in the message body, with no Excel attachment). A later failed attempt
-does not erase that last complete snapshot.
+Assigned users can choose **Check tracker now** at any time. The page has
+these tabs:
+
+- **Tracker**: the summary and the **Latest tracker** table, which matches the
+  table used for the next scheduled email (mailed as a styled HTML table in the
+  message body, with no Excel attachment).
+- **Send mail**: send the latest tracker to anyone.
+- **History**: every check and every mail. **Per-location results** on a
+  successful check shows the pending breakdown, responsible person and every
+  location.
+
+A later failed attempt does not erase the last complete snapshot. **Cancel**
+stops a running check between two DMS pages, signs out of the DMS and records
+nothing.
 Only two DMS statuses count as pending, matched case- and whitespace-
 insensitively: **Pending for approval** and **Submitted to accounts**. Every
 other status - Booked, Rejected, or anything else - is excluded from the

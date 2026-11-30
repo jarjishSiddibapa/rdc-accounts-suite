@@ -52,6 +52,11 @@ Confirm the sender is ready before relying on scheduled delivery.
 
 ## Invoice Booking Tracker
 
+Administrators have two more tabs. **Settings** holds the DMS sign-in, the daily
+mail and (folded away) the mail wording; one **Save settings** button stays at
+the bottom of the screen and says whether there are unsaved changes. **Work
+queues** holds the queue list, where every change is saved straight away.
+
 The tracker has one shared administrator-owned configuration: encrypted DMS
 credentials and optional browser session, one dedicated sender, exact IST send
 time, To/Cc, subject/body templates, an optional signature, and centralized
@@ -66,18 +71,17 @@ between the two per location; the mailed table shows only the combined total,
 matching the original manual tracker's format exactly (no Excel attachment -
 the styled HTML table in the mail body is the sole deliverable).
 
-Mappings are seeded additively from `hitanshi.docx`. Search and edit them in the
-tracker page; pause a queue with **Active**, or archive/restore it. Never edit
+Mappings are seeded additively from `hitanshi.docx`. Search and edit them under
+**Work queues**; pause a queue with **Active**, or archive/restore it. Never edit
 these tables directly or reintroduce mapping import/export. Before enabling the
 schedule, use **Check tracker now** and confirm the per-location record/page
 counts, then send the test mail only to your own administrator address.
 
-The **Latest tracker** table remains visible near the top of the page after the
-first successful scan and is the same complete snapshot used for scheduled
-mail. A later failed check does not replace it. The header shows **Automation
-off** and an administrator warning whenever the master automation checkbox is
-disabled; an enabled send-time checkbox alone is not enough to schedule the
-08:00 job.
+The **Latest tracker** table (on the **Tracker** tab) is the same complete
+snapshot used for scheduled mail. A later failed check does not replace it. The
+scheduled check and mail run only while **Check the DMS and mail the tracker
+every day** is ticked and saved; otherwise the summary shows **Daily mail: Off**
+and administrators see a warning.
 
 The DMS portal permits only one active session for this ID. The scheduled run
 explicitly logs out after its complete scan so it does not block staff arriving

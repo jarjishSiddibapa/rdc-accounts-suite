@@ -143,6 +143,14 @@ class InvoiceBookingTrackerTests(unittest.TestCase):
                 monitor.fetch_tracker_with_retries(snapshot, [])
         self.assertEqual(fetch.call_count, 3)
 
+    def test_cancelled_check_is_not_retried_as_a_portal_failure(self):
+        from app.jobs import JobCancelled
+
+        with patch.object(monitor, "fetch_tracker", side_effect=JobCancelled("Job cancelled by user")) as fetch:
+            with self.assertRaises(JobCancelled):
+                monitor.fetch_tracker_with_retries({"saved_session": None}, [])
+        self.assertEqual(fetch.call_count, 1)
+
     def test_finds_accounting_status_column_and_ignores_the_similarly_named_status_and_workflow_status_columns(self):
         """The live table carries three status-like columns: a coarse
         "Status" (Approved/Booked), "Accounting Status" (Pending for

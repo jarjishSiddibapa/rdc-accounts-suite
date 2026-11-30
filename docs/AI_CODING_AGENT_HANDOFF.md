@@ -91,6 +91,13 @@ the reminders. The legacy `alert_step_amount` column remains only for
 non-destructive schema compatibility and must not drive new notifications.
 Both daily and threshold email HTML bold the rendered balance value.
 
+The tracker page is `frontend/src/pages/tools/InvoiceBookingTracker.tsx` plus
+`invoice-tracker/` (tabs). Settings and Send mail stay mounted while hidden so
+typed text survives a tab change; keep it that way. The single daily switch in
+Settings sets both `enabled` and `scheduled_email_enabled`, because the
+scheduler needs both. A cancelled check raises `JobCancelled` between DMS pages:
+never let a broad `except` turn it into a retry or a failed check.
+
 The Invoice Booking Tracker lives in
 `backend/app/services/invoice_booking_tracker/monitor.py`; its workflow
 reference is `hitanshi.docx`. The old DMS Downloader remains retired—this is a
