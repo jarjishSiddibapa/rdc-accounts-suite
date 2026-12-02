@@ -23,6 +23,7 @@ from app.regional import now_ist
 from app.services.iocl_balance import monitor as iocl_monitor
 from app.services.invoice_booking_tracker import monitor as invoice_booking_monitor
 from app.services import scheduled_report_mail
+from app.services.sales_invoices import customers as sales_invoice_customers
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,12 @@ def _loop() -> None:
                 logger.info("[scheduler] queued the invoice booking tracker check %s", job_id)
         except Exception:  # noqa: BLE001 - tracker scheduling must not stop other duties
             logger.exception("[scheduler] invoice booking tracker scheduling failed")
+        try:
+            job_id = sales_invoice_customers.enqueue_due_refresh()
+            if job_id:
+                logger.info("[scheduler] queued the Sales Invoices customer list refresh %s", job_id)
+        except Exception:  # noqa: BLE001 - the customer list refresh must not stop other duties
+            logger.exception("[scheduler] Sales Invoices customer refresh scheduling failed")
         try:
             started = scheduled_report_mail.enqueue_due_checks()
             if started:

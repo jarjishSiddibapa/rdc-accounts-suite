@@ -24,6 +24,7 @@ from app.routers import (
     invoice_booking_tracker,
     gstr2b,
     hsbc_tradepay,
+    sales_invoices,
     lc_stamper,
     job_control,
     rdc_payables,
@@ -170,6 +171,7 @@ app.include_router(rdc_sales_register.router)
 app.include_router(unidentified_entries.router)
 app.include_router(lc_stamper.router)
 app.include_router(hsbc_tradepay.router)
+app.include_router(sales_invoices.router)
 
 # Serve the built React app's JS/CSS bundles directly.
 app.mount("/assets", StaticFiles(directory=str(config.STATIC_DIR / "assets")), name="static-assets")

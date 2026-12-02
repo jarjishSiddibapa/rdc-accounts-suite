@@ -28,6 +28,7 @@ LAN-hosted FastAPI and React application. The current suite contains:
 14. Ultrafine Invoice Booking Tracker
 15. RDC LC Stamper Application (stable key: `lc-stamper`)
 16. RDC HSBC Tradepay CSV Generation (stable key: `hsbc-tradepay`)
+17. RDC Sales Invoices Bulk Generator (stable key: `sales-invoices`)
 
 It also contains authentication, user and application-access administration,
 central email settings/default recipients, mapping administration, audit logs,
@@ -750,6 +751,48 @@ read-only queries, `service` review and final check, `models`).
 - No job queue: lookups take a few seconds (set `arraysize`/`prefetchrows`, the default fetch size made 500 rows take
   20 s). Up to 500 payments per file. No new libraries.
 - Tests: `tests/test_hsbc_tradepay.py`.
+
+### RDC Sales Invoices Bulk Generator (`sales-invoices`)
+
+Web port of the desktop app `nagesh-sir-invoice-details/rdc-invoice-app` (its builders `invoice_pdf_request_build`,
+`invoice_pdf_from_ar`, `invoice_pdf_checks`, `render_invoice`). Invoices are chosen by tax invoice numbers (typed, pasted
+or an Excel list), customer codes, or customer names (suggestions, `*` wildcards), always inside the From / To ERP
+invoice dates; the three can be mixed and an invoice is made once. Page `frontend/src/pages/tools/SalesInvoices.tsx`
+(parts in `pages/tools/sales-invoices/`, helpers in `lib/salesInvoices.ts`), router `app/routers/sales_invoices.py`
+(prefix `/api/tools/sales-invoices`), engine `app/services/sales_invoices/`.
+
+- **No Word.** The desktop app filled a Word template through Word COM (and needed watchdogs for hung Word windows).
+  `render.py` draws the same one-page A4 invoice with PyMuPDF: rules, labels, fonts and positions were measured from
+  1,167 Word-made PDFs (195 of 200 sampled new PDFs have exactly the same words and line breaks; the rest differ by one
+  stray character in the ERP data; vertical positions agree to 0.3 pt, horizontal to about 2 pt). Facts worked out from
+  those PDFs and worth keeping: a line break in an address is a space that cannot break (`chr(160)`); the name cells wrap
+  at 169.7 / 199.4 pt, the address cells at 169.3 / 196.95 pt, the IRN's first line ends at x = 577.77, the letterhead
+  address wraps at 198 pt; left and right rows of the party block share their heights; UNITPRICE and the quantities
+  print with thousands separators, the amounts without. `subset_fonts()` (fontTools) keeps a PDF near 0.3 MB instead of
+  1.9 MB, and `_plain_space_and_hyphen` restores the ordinary space and hyphen in the font's ToUnicode map (Calibri's
+  glyphs otherwise extract as a no-break space and U+2010, which breaks every text search and the number checks).
+- **Pictures are not in Git** (the repository is public): `assets.py` reads them from the desktop template file
+  (`.rtf.doc`, pictures matched by pixel size) into `backend/data/sales_invoice_assets/`; an administrator does it once on
+  the page. Never commit them, the seal or the signature.
+- **ERP.** `erp.py` holds every statement (bind variables, never pasted numbers) and records it for the report's `SQL
+  queries` sheet. `q1.sql` is the production invoice query, unchanged (only its three line filters are rewritten for a
+  bulk read per sales order). The e-invoice table has no index on the invoice number (a read takes about 15 s):
+  `find_einvoices` scans it once per run and later reads go by primary key. Invoices without a batch record are built
+  from the AR tables (`ar_queries.py`, `ar_build.py`, same rules and checks as the desktop code).
+- **Customer names.** `customers.py` copies the ERP customers (`HZ_CUST_ACCOUNTS` with invoices) into
+  `sales_invoice_customers` once a day (the scheduler calls `enqueue_due_refresh`; the page has Refresh now). Matching is
+  done in lower case (`func.lower`) because the production database compares case-sensitively. A name without `*` `%`
+  `?` selects customers whose name contains all its words; with them the whole name must fit the pattern.
+- **Customer-wide choices** take `RA_CUST_TRX_TYPES_ALL.TYPE = 'INV'` and complete invoices only. Several AR invoices
+  sharing one GST number are left out with a reason (list them by number with their Invoice No). One run takes at most
+  3,000 invoices; **Check what will be made** (`/preview`) shows the customers and the count first.
+- **Run.** One job (`_run_job`, resource `oracle-gst`): choose, look up, draw the batch-record invoices, check, complete
+  multi-delivery invoices (one combined file), draw the AR-table invoices, final checks (title, printed IRN against ERP,
+  signed e-invoice QR number and amount, number and amount in the PDF), write `Invoice PDF status.xlsx`, zip. The QR is
+  drawn from the very text ERP gave, so the checks read that text instead of a picture of the page; a test scans both
+  codes back from a raster of the page. Dates in the workbook are real Excel dates.
+- **New libraries (flag on every server update):** `qrcode`, `zxing-cpp`, `fonttools` (also needs Pillow, already there).
+- Tests: `tests/test_sales_invoices.py` (made-up data only; the pictures are plain squares).
 
 ### Ultrafine Cashflow Generator (`ultrafine-cashflow`)
 

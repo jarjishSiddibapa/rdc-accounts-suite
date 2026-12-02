@@ -89,6 +89,24 @@ later. A manual run made while a person is already signed in records the check
 as failed and shows an “account already logged in” state; it never attempts to
 force that person out.
 
+## RDC Sales Invoices Bulk Generator
+
+- **Invoice pictures (once per server).** The logo, company seal, signature and certification logos are not in Git (the
+  repository is public). On the page an administrator chooses **Read the pictures from the template** and picks the
+  invoice template file of the desktop app (`RDCPGSTBATCHREPRINT_V.2.2N_PRD ... .rtf.doc`). They are kept in
+  `backend/data/sales_invoice_assets/` (never committed, so repeat this on the demo and the production server, and keep
+  that folder in backups). Until then nobody can make invoices.
+- **Customer names.** The list of ERP customers (about 45,000) is copied into the suite database once a day by the
+  scheduler and whenever someone presses **Refresh now**. If the ERP cannot be reached the old list stays in use and the
+  page shows the last error.
+- **Font.** Invoices are drawn in Calibri, read from the Windows fonts folder (a Windows server has it). Without it the
+  invoice is still made, in Helvetica, and its lines can wrap differently.
+- A finished run's zip and report are temporary files: they are removed after the scratch-cleanup time set under
+  System maintenance (30 minutes by default), so users download them when the run ends. A run in progress keeps its own
+  folder fresh and is never cleaned.
+- Runs use the ERP's shared big-read allowance (`oracle-gst`), so they wait for other large reports instead of running
+  beside them. Needs no Word, Excel or other installed software.
+
 ## Audit and maintenance
 
 Use **Audit log** to search by user, API/action, status, or date. Use **System

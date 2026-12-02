@@ -164,6 +164,11 @@ active subgroup rows. Later counts may change through the centralized editor.
   all-pages check before enabling automation.
 - Backups and audit-log retention are working.
 
+- Sales Invoices: three new Python libraries (`qrcode`, `zxing-cpp`, `fonttools`; `start_all.bat` installs them from
+  `requirements.txt`). An administrator reads the invoice pictures once on the page (**Read the pictures from the
+  template**) on every server; they live in `backend/data/sales_invoice_assets/`, which is never committed. The server
+  needs the Windows Calibri font (a normal Windows install has it). No Word or Excel is used.
+
 ## Post-deploy checks
 
 1. Open `/api/health` locally.

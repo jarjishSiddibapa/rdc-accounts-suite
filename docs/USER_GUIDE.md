@@ -127,6 +127,32 @@ Upload the file to the bank exactly as downloaded: opening and saving it in Exce
 file was not uploaded, remove it under **Files made**; its file code becomes free again. An administrator sets the HSBC
 ID (cell E1 of the template) on this page once.
 
+### RDC Sales Invoices Bulk Generator
+
+Makes the GST sales invoice PDFs of the invoices you choose, and a status report that says which are ready to send.
+
+1. **Which invoices?** Fill any of the three (every invoice that matches is made once):
+   - **Tax invoice numbers**: typed, pasted, or an Excel list (**Choose an Excel list**; **Download input format** gives
+     the layout; `.xlsx`, `.xlsm` and `.xlsb` work).
+   - **Customer codes**: every invoice of those customers.
+   - **Customer names**: type a few letters and pick a customer from the suggestions (that customer only), or press
+     Enter to use what you typed as a name: all its words must be in the customer's name, and `*` stands for any text
+     (`ABC*` starts with ABC, `*cement*` contains cement). The names come from the ERP and are refreshed once a day;
+     **Refresh now** under the box copies them again.
+2. **Invoice dates.** From and To (the ERP invoice date) apply to every way of choosing, including a listed number.
+   Customer choices make invoices only, not credit or debit memos.
+3. **Check what will be made** shows who each name matches, how many invoices that is, and entries that give nothing.
+   **Make the invoices** starts the run (up to 3,000 invoices at a time); when it is done **Download the invoices
+   (zip)** holds the PDFs (by customer code) and `Invoice PDF status.xlsx`, or take **Status report only**. Download
+   when the run ends: the files are kept on the server only for the time the administrator set for temporary files
+   (30 minutes by default).
+
+In the status report **Yes** means the PDF passed the checks. Read **Remarks** before sending anything marked **Check -
+see remarks** (for example a delivery challan, or an e-invoice number that does not belong to the invoice) or
+**Incomplete - do not send**. Sheet **Not generated** lists what was left out and why, and **SQL queries** the exact
+queries used. An invoice with several deliveries gets one combined file in `full-copies (multi-delivery)`. The PDFs are
+drawn from ERP data: they are not signed copies, and files attached in ERP are not copied.
+
 ## IOCL monitor
 
 Assigned users can select **Ultrafine IOCL Balance Monitor**, choose **Check

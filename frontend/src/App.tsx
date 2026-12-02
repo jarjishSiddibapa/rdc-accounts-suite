@@ -35,6 +35,7 @@ const RdcSalesRegisterReport = lazy(() => import('@/pages/tools/RdcSalesRegister
 const UnidentifiedEntries = lazy(() => import('@/pages/tools/UnidentifiedEntries'))
 const LcStamper = lazy(() => import('@/pages/tools/LcStamper'))
 const HsbcTradepay = lazy(() => import('@/pages/tools/HsbcTradepay'))
+const SalesInvoices = lazy(() => import('@/pages/tools/SalesInvoices'))
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -274,6 +275,12 @@ export default function App() {
             path="/tools/hsbc-tradepay"
             element={
               protectedPage(<AppGuard appKey="hsbc-tradepay"><HsbcTradepay /></AppGuard>)
+            }
+          />
+          <Route
+            path="/tools/sales-invoices"
+            element={
+              protectedPage(<AppGuard appKey="sales-invoices"><SalesInvoices /></AppGuard>)
             }
           />
 

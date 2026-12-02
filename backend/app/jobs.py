@@ -91,6 +91,8 @@ _ALLOWED_TASKS = frozenset(
         "app.services.ultrafine_cashflow.auto_mail:run_preview_job",
         "app.services.ultrafine_cashflow.auto_mail:run_auto_mail_job",
         "app.routers.lc_stamper:_run_job",
+        "app.routers.sales_invoices:_run_job",
+        "app.services.sales_invoices.customers:refresh_job",
     }
 )
 
@@ -107,6 +109,8 @@ _RESOURCE_BY_TASK = {
     # the unapplied receipts register and the receipts' comments: the same ERP, one at a time with the others
     "app.services.unidentified_entries.auto_mail:run_auto_mail_job": "oracle-gst",
     "app.services.unidentified_entries.auto_mail:run_preview_job": "oracle-gst",
+    # the sales invoices run reads the ERP heavily (e-invoice table scans): one at a time with the other big reads
+    "app.routers.sales_invoices:_run_job": "oracle-gst",
 }
 
 # Dispatch jobs are intentionally server-owned once accepted. Cancelling one

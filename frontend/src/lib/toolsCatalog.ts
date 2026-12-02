@@ -20,6 +20,7 @@ import {
   ReceiptText,
   UserRoundSearch,
   Stamp,
+  FileStack,
   IndianRupee,
 } from 'lucide-react'
 
@@ -238,6 +239,15 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     icon: IndianRupee,
     appKey: 'hsbc-tradepay',
     category: 'Vendor payments',
+    company: 'RDC',
+  },
+  {
+    to: '/tools/sales-invoices',
+    title: 'RDC Sales Invoices Bulk Generator',
+    description: 'Choose invoices by tax invoice number, customer code or customer name (with suggestions and wildcards) and a period; get the GST invoice PDFs and a status report that says which are ready to send.',
+    icon: FileStack,
+    appKey: 'sales-invoices',
+    category: 'Invoice documents',
     company: 'RDC',
   },
 ]
