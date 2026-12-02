@@ -127,7 +127,7 @@ Upload the file to the bank exactly as downloaded: opening and saving it in Exce
 file was not uploaded, remove it under **Files made**; its file code becomes free again. An administrator sets the HSBC
 ID (cell E1 of the template) on this page once.
 
-### RDC Sales Invoices Bulk Generator
+### RDC Sales Invoice Generator
 
 Makes the GST sales invoice PDFs of the invoices you choose, and a status report that says which are ready to send.
 
@@ -141,7 +141,11 @@ Makes the GST sales invoice PDFs of the invoices you choose, and a status report
      **Refresh now** under the box copies them again.
 2. **Invoice dates.** From and To (the ERP invoice date) apply to every way of choosing, including a listed number.
    Customer choices make invoices only, not credit or debit memos.
-3. **Check what will be made** shows who each name matches, how many invoices that is, and entries that give nothing.
+3. **Who makes the PDF pages?** Leave **Drawn by this program** (fast, up to 3,000 invoices a run), or choose **Microsoft
+   Word** to have the pages made exactly the way the desktop app does (slower, about 40 invoices a minute, up to 600 a run,
+   one such run at a time: a second one waits and says so). Word is greyed out with a reason when it is not set up on
+   the server.
+4. **Check what will be made** shows who each name matches, how many invoices that is, and entries that give nothing.
    **Make the invoices** starts the run (up to 3,000 invoices at a time); when it is done **Download the invoices
    (zip)** holds the PDFs (by customer code) and `Invoice PDF status.xlsx`, or take **Status report only**. Download
    when the run ends: the files are kept on the server only for the time the administrator set for temporary files

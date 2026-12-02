@@ -18,6 +18,7 @@ from PIL import Image
 from app.config import DATA_DIR
 
 ASSET_DIR = DATA_DIR / "sales_invoice_assets"
+TEMPLATE_NAME = "template.rtf.doc"       # the desktop app's invoice template, kept for the Microsoft Word way
 
 # name -> (what it is, needed on every invoice?)
 NAMES: dict[str, tuple[str, bool]] = {
@@ -150,4 +151,5 @@ def import_from_template(template_bytes: bytes) -> list[str]:
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
     for name, png in stored.items():
         (ASSET_DIR / f"{name}.png").write_bytes(png)
+    (ASSET_DIR / TEMPLATE_NAME).write_bytes(template_bytes)      # the 'Microsoft Word' way fills this very file
     return sorted(stored)

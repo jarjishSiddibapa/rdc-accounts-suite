@@ -28,7 +28,7 @@ LAN-hosted FastAPI and React application. The current suite contains:
 14. Ultrafine Invoice Booking Tracker
 15. RDC LC Stamper Application (stable key: `lc-stamper`)
 16. RDC HSBC Tradepay CSV Generation (stable key: `hsbc-tradepay`)
-17. RDC Sales Invoices Bulk Generator (stable key: `sales-invoices`)
+17. RDC Sales Invoice Generator (stable key: `sales-invoices`)
 
 It also contains authentication, user and application-access administration,
 central email settings/default recipients, mapping administration, audit logs,
@@ -752,7 +752,7 @@ read-only queries, `service` review and final check, `models`).
   20 s). Up to 500 payments per file. No new libraries.
 - Tests: `tests/test_hsbc_tradepay.py`.
 
-### RDC Sales Invoices Bulk Generator (`sales-invoices`)
+### RDC Sales Invoice Generator (`sales-invoices`)
 
 Web port of the desktop app `nagesh-sir-invoice-details/rdc-invoice-app` (its builders `invoice_pdf_request_build`,
 `invoice_pdf_from_ar`, `invoice_pdf_checks`, `render_invoice`). Invoices are chosen by tax invoice numbers (typed, pasted
@@ -761,7 +761,7 @@ invoice dates; the three can be mixed and an invoice is made once. Page `fronten
 (parts in `pages/tools/sales-invoices/`, helpers in `lib/salesInvoices.ts`), router `app/routers/sales_invoices.py`
 (prefix `/api/tools/sales-invoices`), engine `app/services/sales_invoices/`.
 
-- **No Word.** The desktop app filled a Word template through Word COM (and needed watchdogs for hung Word windows).
+- **Drawn way (default, no Word).** The desktop app filled a Word template through Word COM (and needed watchdogs for hung Word windows).
   `render.py` draws the same one-page A4 invoice with PyMuPDF: rules, labels, fonts and positions were measured from
   1,167 Word-made PDFs (195 of 200 sampled new PDFs have exactly the same words and line breaks; the rest differ by one
   stray character in the ERP data; vertical positions agree to 0.3 pt, horizontal to about 2 pt). Facts worked out from
@@ -771,6 +771,20 @@ invoice dates; the three can be mixed and an invoice is made once. Page `fronten
   print with thousands separators, the amounts without. `subset_fonts()` (fontTools) keeps a PDF near 0.3 MB instead of
   1.9 MB, and `_plain_space_and_hyphen` restores the ordinary space and hyphen in the font's ToUnicode map (Calibri's
   glyphs otherwise extract as a no-break space and U+2010, which breaks every text search and the number checks).
+- **Word is optional, never required.** Request field `pdf_maker` (`drawn` default | `word`). Word mode lives in
+  `word_render.py` (parent: `status()`, `plan()` = which template fields to remove/keep, `finish_page()` stamps the QR
+  codes on the exported page and subsets fonts, `WordMaker` supervises, `_MachineLock` = `word.lock` so one Word run per
+  machine, `sweep_orphans()` finds strays by window caption `RDC invoice Word <pid>`) and `word_worker.py` (separate
+  process with its own hidden Word, pickled frames over stdin/stdout, fills the template exactly like the desktop's
+  `render_invoice.py`, `ExportAsFixedFormat(17)`). Hang handling: per-call timeouts (start 150 s, call 75 s), kill the
+  whole tree, restart with a NEW template copy name (Word's "serious error last time" prompt is per path), up to 3
+  attempts, then a `broken` flag so the rest of the run fails fast with a clear message; Word restarts every 150
+  invoices; cancel kills the worker at once; the worker ends its own Word when the parent dies. Only `WINWORD.EXE`
+  processes are ever killed. Limit `MAX_INVOICES_WORD = 600`. The template is stored (gitignored) by
+  `assets.import_from_template` as `template.rtf.doc`; `/status` gives `word:{available,reason}`; `/run` returns 409
+  when Word is chosen but unavailable. Tests: `tests/test_sales_invoices_word.py` (the real-Word one runs only with
+  `SALES_INVOICE_REAL_WORD=1`). Verified 80/80 invoices identical to the desktop app's Word PDFs. No new libraries
+  (pywin32 and psutil were already installed).
 - **Pictures are not in Git** (the repository is public): `assets.py` reads them from the desktop template file
   (`.rtf.doc`, pictures matched by pixel size) into `backend/data/sales_invoice_assets/`; an administrator does it once on
   the page. Never commit them, the seal or the signature.

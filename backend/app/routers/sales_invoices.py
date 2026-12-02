@@ -1,4 +1,4 @@
-"""RDC Sales Invoices Bulk Generator routes (stable app key: sales-invoices).
+"""RDC Sales Invoice Generator routes (stable app key: sales-invoices).
 
 Makes GST sales invoice PDFs and a status report. The invoices are chosen by tax invoice numbers (typed, pasted or an
 Excel list), by customer codes, or by customer names (with suggestions and * wildcards): any of them, any mix, always
@@ -21,6 +21,7 @@ import re
 import uuid
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -34,7 +35,7 @@ from app.jobs import JobUserError, cancel_job, get_job, submit_job
 from app.models import User
 from app.permissions import require_app_access
 from app.regional import today_ist
-from app.services.sales_invoices import assets, customers, engine, input_sheet
+from app.services.sales_invoices import assets, customers, engine, input_sheet, word_render
 from app.services.sales_invoices.models import SalesInvoiceCustomer  # noqa: F401  (table creation)
 
 router = APIRouter(
@@ -59,6 +60,7 @@ class SelectionIn(BaseModel):
     names: list[str] = Field(default_factory=list, max_length=300)
     list_token: str | None = Field(None, max_length=40)
     sheet: str | None = Field(None, max_length=120)
+    pdf_maker: Literal["drawn", "word"] = "drawn"     # drawn by this program (no Word needed) or made by Microsoft Word
     start: date
     end: date
 
@@ -110,7 +112,7 @@ def _spec(body: SelectionIn) -> dict:
     spec = {
         "numbers": _clean(body.numbers), "codes": _clean(body.codes), "names": _clean_names(body.names),
         "input": str(path) if path else None, "input_name": name, "sheet": body.sheet,
-        "start": body.start.isoformat(), "end": body.end.isoformat(),
+        "start": body.start.isoformat(), "end": body.end.isoformat(), "pdf_maker": body.pdf_maker,
     }
     if not (spec["numbers"] or spec["codes"] or spec["names"] or spec["input"]):
         raise HTTPException(status_code=422, detail="Give at least one tax invoice number, customer code or customer name.")
@@ -132,6 +134,8 @@ def status(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         "is_admin": user.role == "admin",
         "customers": sync,
         "max_invoices": engine.MAX_INVOICES,
+        "max_invoices_word": engine.MAX_INVOICES_WORD,
+        "word": word_render.status(),
         "max_matches": customers.MAX_MATCHES,
         "today": today.isoformat(),
         "month_start": today.replace(day=1).isoformat(),
@@ -214,7 +218,11 @@ def _run_job(spec: dict, output_path: str, download_name: str, progress_cb=None,
 
 @router.post("/run")
 def run(body: SelectionIn, user: User = Depends(get_current_user)):
-    if assets.missing_required():
+    if body.pdf_maker == "word":
+        word = word_render.status()
+        if not word["available"]:
+            raise HTTPException(status_code=409, detail="Microsoft Word cannot be used: " + word["reason"])
+    elif assets.missing_required():
         raise HTTPException(status_code=409, detail="The invoice pictures are not set up yet. An administrator imports "
                                                     "them once on this page.")
     spec = _spec(body)

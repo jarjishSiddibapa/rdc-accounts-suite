@@ -1,4 +1,4 @@
-"""RDC Sales Invoices Bulk Generator: the invoice page, the amount in words, the input list, the customer-name cache and
+"""RDC Sales Invoice Generator: the invoice page, the amount in words, the input list, the customer-name cache and
 the checks. Every name, number and amount here is made up; the pictures are plain test squares (the real logo, seal
 and signature are never in the repository)."""
 
@@ -624,7 +624,7 @@ class WholeRun(unittest.TestCase):
 class Registration(unittest.TestCase):
     def test_the_app_is_in_the_key_list_with_its_name(self):
         self.assertIn("sales-invoices", APP_KEYS)
-        self.assertEqual(APP_LABELS["sales-invoices"], "RDC Sales Invoices Bulk Generator")
+        self.assertEqual(APP_LABELS["sales-invoices"], "RDC Sales Invoice Generator")
 
     def test_the_two_background_jobs_are_registered_with_the_queue(self):
         """A job function the queue does not know is refused when it is submitted: the page would show nothing."""

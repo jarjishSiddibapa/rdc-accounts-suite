@@ -51,7 +51,7 @@ APP_LABELS = {
     "unidentified-entries": "Unidentified Receipt Entries Report",
     "lc-stamper": "RDC LC Stamper Application",
     "hsbc-tradepay": "RDC HSBC Tradepay CSV Generation",
-    "sales-invoices": "RDC Sales Invoices Bulk Generator",
+    "sales-invoices": "RDC Sales Invoice Generator",
 }
 
 APP_COMPANIES = ("RDC", "Ultrafine")

@@ -54,7 +54,8 @@ export function Pictures({ status, onDone }: { status: Status; onDone: () => voi
           <p className="mt-1 text-sm text-ink-dim">
             The logo, company seal, signature and certification logos are not part of the program (the seal and signature must
             not be in Git). Read them once from the invoice template file of the desktop app
-            (<span className="font-mono text-xs">RDCPGSTBATCHREPRINT…rtf.doc</span>).
+            (<span className="font-mono text-xs">RDCPGSTBATCHREPRINT…rtf.doc</span>). The same file is kept for the
+            “Microsoft Word” way of making the pages, which fills it just as the desktop app does.
           </p>
         </div>
         <input ref={input} type="file" accept=".doc,.rtf" className="sr-only" aria-label="Invoice template file"

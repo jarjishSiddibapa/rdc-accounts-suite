@@ -27,7 +27,7 @@ import pymupdf
 
 from app.jobs import JobCancelled, JobUserError
 
-from . import ar_build, checks, customers, input_sheet, report
+from . import ar_build, checks, customers, input_sheet, report, word_render
 from .assets import AssetsMissing, load as load_assets
 from .erp import BULK_MAX, DB_WORKERS, Erp, ErpUnavailable, chunks
 from .render import InvoiceTooLong, qr_payload_to_text, render_invoice
@@ -38,11 +38,22 @@ STEPS = ["Choosing the invoices", "Looking up the invoices in ERP", "Making PDFs
          "Checking the PDFs", "Completing multi-delivery invoices", "Making PDFs for invoices without a batch record",
          "Final checks before sending", "Writing the report"]
 MAX_INVOICES = 3000
+MAX_INVOICES_WORD = 600          # Word makes about 40 invoices a minute, one at a time: 600 take a quarter of an hour
+PDF_MAKERS = ("drawn", "word")
 STATUS_NAME = "Invoice PDF status.xlsx"
 FOLDER_BATCH = "invoice-pdfs"
 FOLDER_AR = "invoice-pdfs (from AR data)"
 FOLDER_FULL = "full-copies (multi-delivery)"
 FOLDER_PARTIAL = "incomplete-pdfs (do not send)"
+
+
+def uses_word(spec: dict) -> bool:
+    """True when the PDFs are to be made by Microsoft Word (the desktop app's way) and not drawn by this program."""
+    return spec.get("pdf_maker") == "word"
+
+
+def max_invoices(spec: dict) -> int:
+    return MAX_INVOICES_WORD if uses_word(spec) else MAX_INVOICES
 
 
 def safe_name(gst: str) -> str:
@@ -60,7 +71,9 @@ class Context:
         self.spec, self.out = spec, out
         self.progress_cb, self.cancel_event = progress_cb, cancel_event
         self.erp = Erp(cancelled=self.cancelled)
-        self.assets = load_assets() if need_assets else None
+        self.assets = load_assets() if need_assets and not uses_word(spec) else None   # Word has them in its template
+        self.maker: word_render.WordMaker | None = None
+        self._fraction = 0.0
         self.matched: dict[str, list[dict]] = {}     # typed customer name -> customers it matched
         self.no_match: list[str] = []                # typed names that matched nobody
         self.rows: list[dict] = []
@@ -105,9 +118,25 @@ class Context:
                 os.utime(self.out)
             except OSError:
                 pass
+        self._fraction = min(0.99, done + weights[self.step_no] * max(0.0, min(1.0, within)))
         if self.progress_cb:
-            self.progress_cb(min(0.99, done + weights[self.step_no] * max(0.0, min(1.0, within))),
-                             f"{self.step_no + 1}/{len(STEPS)}  {STEPS[self.step_no]}")
+            self.progress_cb(self._fraction, f"{self.step_no + 1}/{len(STEPS)}  {STEPS[self.step_no]}")
+
+    def say(self, text: str) -> None:
+        """A word on the progress line (Word being started, or waited for)."""
+        logger.info("Sales Invoices: %s", text)
+        if self.progress_cb:
+            self.progress_cb(self._fraction, f"{self.step_no + 1}/{len(STEPS)}  {STEPS[self.step_no]} - {text}")
+
+    def word(self) -> word_render.WordMaker:
+        if self.maker is None:
+            self.maker = word_render.WordMaker(self.out, cancelled=self.cancelled, notify=self.say)
+        return self.maker
+
+    def close(self) -> None:
+        if self.maker is not None:
+            self.maker.close()
+            self.maker = None
 
     # -- paths ---------------------------------------------------------------------------------------------------
     def path(self, folder: str, r: dict, name: str | None = None) -> Path:
@@ -191,9 +220,10 @@ def choose(ctx: Context, db) -> None:
                 "Customer ERP Name": str(x["PARTY_NAME"] or ""), "Invoice Date": x["TRX_DATE"],
                 "Outstanding Amount": None, "Selected by": codes.get(str(x["ACCOUNT_NUMBER"]), "Customer code")})
     ctx.rows = sorted(found.values(), key=lambda r: (str(r["Customer Code"]), r["gst"]))
-    if len(ctx.rows) > MAX_INVOICES:
-        raise JobUserError(f"{len(ctx.rows):,} invoices were chosen; one run takes at most {MAX_INVOICES:,}. "
-                           "Narrow the period or the customers.")
+    limit = max_invoices(spec)
+    if len(ctx.rows) > limit:
+        raise JobUserError(f"{len(ctx.rows):,} invoices were chosen; one run takes at most {limit:,}"
+                           f"{' with Microsoft Word' if uses_word(spec) else ''}. Narrow the period or the customers.")
 
 
 def _select_listed(ctx: Context, rows: list[dict], start: str, end: str):
@@ -297,7 +327,11 @@ def fetch_and_render(ctx: Context, wanted: list[dict], folder: str) -> dict[str,
 
 
 def draw(ctx: Context, r: dict, q1: dict, q2: dict | None, path: Path) -> None:
-    pdf, qr_text = render_invoice(q1, q2, (q2 or {}).get("QR_CODE_PAYLOAD"), ctx.assets)
+    """Make one invoice PDF: Microsoft Word (the desktop app's way) when chosen, else drawn by this program."""
+    if uses_word(ctx.spec):
+        pdf, qr_text = ctx.word().render(q1, q2, (q2 or {}).get("QR_CODE_PAYLOAD"))
+    else:
+        pdf, qr_text = render_invoice(q1, q2, (q2 or {}).get("QR_CODE_PAYLOAD"), ctx.assets)
     ctx.write(path, pdf)
     ctx.pdfinfo[str(path)] = checks.read_pdf(pdf, qr_text)
 
@@ -563,6 +597,8 @@ def run(spec: dict, output_zip: str, download_name: str, db, progress_cb=None, c
         raise JobUserError(str(exc))
     try:
         ctx.step(0)
+        if uses_word(spec):
+            ctx.notes.append("The PDFs were made by Microsoft Word (the desktop app's way).")
         choose(ctx, db)
         if not ctx.rows:
             return finish(ctx, output_zip, download_name)
@@ -590,6 +626,7 @@ def run(spec: dict, output_zip: str, download_name: str, db, progress_cb=None, c
 
         ctx.step(5)
         ar_fallback(ctx)
+        ctx.close()                 # Word (if used) is done: quit it and let the next run have it
 
         ctx.step(6)
         counts = final_checks(ctx)
@@ -602,6 +639,7 @@ def run(spec: dict, output_zip: str, download_name: str, db, progress_cb=None, c
     except ErpUnavailable as exc:
         raise JobUserError(str(exc))
     finally:
+        ctx.close()
         shutil.rmtree(out, ignore_errors=True)
 
 
@@ -620,7 +658,7 @@ def finish(ctx: Context, output_zip: str, download_name: str) -> dict:
     zip_path = Path(output_zip)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(ctx.out.rglob("*")):
-            if path.is_file() and path.suffix != ".part":
+            if path.is_file() and path.suffix != ".part" and "word" not in path.relative_to(ctx.out).parts[:1]:
                 zf.write(path, path.relative_to(ctx.out).as_posix())
     report_copy = zip_path.with_name(zip_path.stem + "_status.xlsx")
     shutil.copyfile(status_path, report_copy)
@@ -628,6 +666,7 @@ def finish(ctx: Context, output_zip: str, download_name: str) -> dict:
         "output_path": str(zip_path), "report_path": str(report_copy), "download_name": download_name,
         "report_name": download_name.rsplit(".", 1)[0] + " - status.xlsx",
         "selected": len(ctx.rows), "left_out": len(ctx.left_out), "counts": dict(counts),
+        "pdf_maker": "word" if uses_word(ctx.spec) else "drawn",
         "size_mb": round(zip_path.stat().st_size / 1048576, 1),
     }
     if ctx.progress_cb:
@@ -662,5 +701,6 @@ def preview(spec: dict, db) -> dict:
         "sample": [{"gst": r["gst"], "invoice_no": r["Invoice No"], "date": r["Invoice Date"].date().isoformat()
                     if hasattr(r["Invoice Date"], "date") and r["Invoice Date"] else None,
                     "customer": r["Customer ERP Name"], "selected_by": r["Selected by"]} for r in ctx.rows[:30]],
-        "too_many": len(ctx.rows) > MAX_INVOICES,
+        "too_many": len(ctx.rows) > max_invoices(spec),
+        "max_invoices": max_invoices(spec),
     }

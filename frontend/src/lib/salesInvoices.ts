@@ -12,12 +12,17 @@ export interface CustomerListState {
   due: boolean
 }
 
+/** Who makes the PDF pages: this program draws them (no Word needed), or Microsoft Word does (the desktop app's way). */
+export type PdfMaker = 'drawn' | 'word'
+
 export interface Status {
   assets: Record<string, PictureStatus>
   assets_ready: boolean
   is_admin: boolean
   customers: CustomerListState
   max_invoices: number
+  max_invoices_word: number
+  word: { available: boolean; reason: string }
   max_matches: number
   today: string
   month_start: string
@@ -52,6 +57,7 @@ export interface Preview {
   left_out_count: number
   sample: { gst: string; invoice_no: string; date: string | null; customer: string; selected_by: string }[]
   too_many: boolean
+  max_invoices?: number
 }
 
 export interface RunResult {
@@ -63,6 +69,7 @@ export interface RunResult {
   left_out: number
   counts: Record<string, number>
   size_mb: number
+  pdf_maker?: PdfMaker
 }
 
 export interface Selection {
@@ -71,6 +78,7 @@ export interface Selection {
   names: string[]
   list_token: string | null
   sheet: string | null
+  pdf_maker: PdfMaker
   start: string
   end: string
 }
@@ -90,7 +98,7 @@ export function splitEntries(text: string, commas = true): string[] {
 }
 
 export function selectionOf(input: {
-  numbersText: string; codesText: string; chips: Chip[]; list: UploadedList | null; start: string; end: string
+  numbersText: string; codesText: string; chips: Chip[]; list: UploadedList | null; pdfMaker: PdfMaker; start: string; end: string
 }): Selection {
   const codes = splitEntries(input.codesText)
   for (const chip of input.chips) if (chip.kind === 'customer' && !codes.includes(chip.code)) codes.push(chip.code)
@@ -100,6 +108,7 @@ export function selectionOf(input: {
     names: input.chips.flatMap((chip) => (chip.kind === 'name' ? [chip.text] : [])),
     list_token: input.list?.token ?? null,
     sheet: input.list?.sheet ?? null,
+    pdf_maker: input.pdfMaker,
     start: input.start,
     end: input.end,
   }

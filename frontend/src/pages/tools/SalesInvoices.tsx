@@ -10,7 +10,7 @@ import { DatePicker } from '@/components/TemporalPicker'
 import { apiUrl, get, post, postForm } from '@/lib/api'
 import { formatIndianDate, formatIndianDateTime, formatIndianNumber } from '@/lib/regional'
 import {
-  BASE, isEmptySelection, periods, selectionOf, type Chip, type Preview, type RunResult, type Status, type UploadedList,
+  BASE, isEmptySelection, periods, selectionOf, type Chip, type PdfMaker, type Preview, type RunResult, type Status, type UploadedList,
 } from '@/lib/salesInvoices'
 import { Field, Step, message } from './hsbc/parts'
 import { CustomerNames } from './sales-invoices/CustomerNames'
@@ -41,6 +41,7 @@ export default function SalesInvoices() {
   const [codesText, setCodesText] = useState('')
   const [chips, setChips] = useState<Chip[]>([])
   const [list, setList] = useState<UploadedList | null>(null)
+  const [pdfMaker, setPdfMaker] = useState<PdfMaker>('drawn')
   const [listBusy, setListBusy] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
   const [start, setStart] = useState('')
@@ -79,8 +80,8 @@ export default function SalesInvoices() {
 
   const active = jobId !== null && result === null && !runError
   const selection = useMemo(
-    () => selectionOf({ numbersText, codesText, chips, list, start, end }),
-    [numbersText, codesText, chips, list, start, end],
+    () => selectionOf({ numbersText, codesText, chips, list, pdfMaker, start, end }),
+    [numbersText, codesText, chips, list, pdfMaker, start, end],
   )
   const empty = isEmptySelection(selection)
   const badDates = !start || !end || end < start
@@ -150,21 +151,22 @@ export default function SalesInvoices() {
 
   if (!status) {
     return (
-      <AppShell title="RDC Sales Invoices Bulk Generator">
+      <AppShell title="RDC Sales Invoice Generator">
         {loadError ? <ErrorBanner>{loadError}</ErrorBanner> : <LoadingNotice />}
       </AppShell>
     )
   }
 
   const customers = status.customers
-  const ready = status.assets_ready
+  const useWord = pdfMaker === 'word'
+  const ready = useWord ? status.word.available : status.assets_ready
   const counts = result?.counts ?? {}
   const yes = counts['Yes'] ?? 0
   const toCheck = counts['Check - see remarks'] ?? 0
   const notMade = (counts['No'] ?? 0) + (counts['Incomplete - do not send'] ?? 0)
 
   return (
-    <AppShell title="RDC Sales Invoices Bulk Generator">
+    <AppShell title="RDC Sales Invoice Generator">
       <div className="flex flex-col gap-6">
         <GlassCard padding="lg" className="flex items-center gap-4">
           <span className="icon-tile grid h-12 w-12 shrink-0 place-items-center rounded-xl"><FileText className="h-5 w-5" /></span>
@@ -172,7 +174,7 @@ export default function SalesInvoices() {
             <p className="text-sm font-semibold text-accent">GST sales invoices</p>
             <h2 className="mt-1.5 font-display text-xl font-semibold tracking-[-0.025em] text-ink">Make invoice PDFs in bulk</h2>
             <p className="mt-1 text-sm leading-6 text-ink-dim">
-              Choose the invoices by tax invoice number, customer code or customer name, and the dates. The PDFs are drawn from
+              Choose the invoices by tax invoice number, customer code or customer name, and the dates. The PDFs are made from
               the ERP data and come with a status report that says which ones are ready to send.
             </p>
           </div>
@@ -259,10 +261,38 @@ export default function SalesInvoices() {
         </Step>
 
         <Step n={3} title="Check and make" hint="Check shows who the names match and how many invoices a run would make. Making them takes a few minutes for a big list.">
-          {preview && <PreviewPanel preview={preview} max={status.max_invoices} />}
+          <fieldset className="flex flex-col gap-2" disabled={active}>
+            <legend className="mb-1 text-sm font-medium text-ink">Who makes the PDF pages?</legend>
+            <div className="grid gap-3 lg:grid-cols-2">
+              <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm ${!useWord ? 'border-accent bg-accent/5' : 'border-border'}`}>
+                <input type="radio" name="pdf-maker" className="mt-1" checked={!useWord} onChange={() => setPdfMaker('drawn')} />
+                <span>
+                  <span className="block font-semibold text-ink">Drawn by this program <span className="font-normal text-ink-faint">(recommended)</span></span>
+                  <span className="mt-0.5 block text-xs leading-5 text-ink-dim">
+                    No Word needed. Fast: up to {formatIndianNumber(status.max_invoices)} invoices a run. The pages match Word's
+                    in words and line breaks; an invoice with more than about 12 item lines is not made.
+                  </span>
+                </span>
+              </label>
+              <label className={`flex items-start gap-3 rounded-xl border p-3 text-sm ${useWord ? 'border-accent bg-accent/5' : 'border-border'} ${status.word.available ? 'cursor-pointer' : 'opacity-70'}`}>
+                <input type="radio" name="pdf-maker" className="mt-1" checked={useWord} disabled={!status.word.available}
+                  onChange={() => setPdfMaker('word')} />
+                <span>
+                  <span className="block font-semibold text-ink">Microsoft Word <span className="font-normal text-ink-faint">(the desktop app's way)</span></span>
+                  <span className="mt-0.5 block text-xs leading-5 text-ink-dim">
+                    The same pages as the desktop app, any number of item lines. Slower (about 40 a minute, one run at a time on
+                    the server): up to {formatIndianNumber(status.max_invoices_word)} invoices a run. Word runs hidden on the server
+                    and is stopped and restarted if it hangs.
+                  </span>
+                  {!status.word.available && <span className="mt-1 block text-xs text-amber-600 dark:text-amber-400" data-testid="sales-invoices-word-unavailable">Not available: {status.word.reason}</span>}
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          {preview && <PreviewPanel preview={preview} max={preview.max_invoices ?? (useWord ? status.max_invoices_word : status.max_invoices)} />}
           {checkError && <ErrorBanner className="whitespace-pre-wrap">{checkError}</ErrorBanner>}
           {runError && <ErrorBanner className="whitespace-pre-wrap">{runError}</ErrorBanner>}
-          {!ready && <p className="text-sm text-amber-600 dark:text-amber-400">The invoice pictures must be set up first (see above).</p>}
+          {!ready && <p className="text-sm text-amber-600 dark:text-amber-400">{useWord ? 'Microsoft Word cannot be used yet (see above).' : 'The invoice pictures must be set up first (see above).'}</p>}
           {empty && <p className="text-xs text-ink-faint">Give at least one tax invoice number, customer code or customer name.</p>}
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
             <Button variant="secondary" icon={<RotateCcw className="h-4 w-4" />} disabled={active || (!result && !runError)} onClick={startAgain}>
@@ -311,7 +341,7 @@ export default function SalesInvoices() {
                 </div>
                 <p className="flex items-center gap-2 text-sm text-emerald-500">
                   <CheckCircle2 className="h-4 w-4" />
-                  {formatIndianNumber(result.selected)} invoices chosen for {formatIndianDate(start)} to {formatIndianDate(end)} · {result.size_mb} MB zip.
+                  {formatIndianNumber(result.selected)} invoices chosen for {formatIndianDate(start)} to {formatIndianDate(end)} · {result.size_mb} MB zip{result.pdf_maker === 'word' ? ' · pages made by Microsoft Word' : ''}.
                 </p>
                 <p className="text-xs text-ink-faint">
                   “To check” and “Not made” rows say why in the report (column Remarks). Do not send a PDF marked “Check - see remarks”
