@@ -153,3 +153,13 @@ def import_from_template(template_bytes: bytes) -> list[str]:
         (ASSET_DIR / f"{name}.png").write_bytes(png)
     (ASSET_DIR / TEMPLATE_NAME).write_bytes(template_bytes)      # the 'Microsoft Word' way fills this very file
     return sorted(stored)
+
+
+if __name__ == "__main__":
+    # Set a server up without the web page:  python -m app.services.sales_invoices.assets "<invoice template>.rtf.doc"
+    import sys
+
+    if len(sys.argv) != 2:
+        sys.exit('Usage: python -m app.services.sales_invoices.assets "<invoice template file>.rtf.doc"')
+    stored = import_from_template(Path(sys.argv[1]).read_bytes())
+    print(f"{len(stored)} pictures read; the template is kept for the Microsoft Word way. Missing: {missing_required() or 'nothing'}")

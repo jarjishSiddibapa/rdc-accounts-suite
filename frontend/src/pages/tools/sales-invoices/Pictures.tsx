@@ -44,6 +44,17 @@ export function Pictures({ status, onDone }: { status: Status; onDone: () => voi
     }
   }
 
+  const [open, setOpen] = useState(false)
+  if (ready && !open && !done && !error) {
+    // Everything is in place: nobody needs to see this. Administrators keep one quiet line to read the pictures again.
+    return (
+      <p className="text-xs text-ink-faint">
+        Invoice pictures are set up.{' '}
+        <button type="button" className="font-medium text-accent hover:underline" onClick={() => setOpen(true)}>Change them</button>
+      </p>
+    )
+  }
+
   return (
     <GlassCard padding="lg" className="flex flex-col gap-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -60,9 +71,9 @@ export function Pictures({ status, onDone }: { status: Status; onDone: () => voi
         </div>
         <input ref={input} type="file" accept=".doc,.rtf" className="sr-only" aria-label="Invoice template file"
           onChange={(event) => void upload(event.target.files?.[0])} />
-        <Button variant={ready ? 'secondary' : 'primary'} icon={<ImagePlus className="h-4 w-4" />} loading={busy}
+        <Button className="shrink-0 self-start" variant={ready ? 'secondary' : 'primary'} icon={<ImagePlus className="h-4 w-4" />} loading={busy}
           onClick={() => input.current?.click()}>
-          {ready ? 'Read the pictures again' : 'Read the pictures from the template'}
+          {ready ? 'Read the pictures again' : 'Read the template'}
         </Button>
       </div>
       <details open={!ready}>

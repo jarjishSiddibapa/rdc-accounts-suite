@@ -69,9 +69,10 @@ def status() -> dict:
     except OSError:
         return {"available": False, "reason": "Microsoft Word is not installed on this server."}
     try:
+        import psutil  # noqa: F401
         import win32com.client  # noqa: F401
     except ImportError:
-        return {"available": False, "reason": "The pywin32 library is not installed on this server."}
+        return {"available": False, "reason": "The pywin32 or psutil library is not installed on this server."}
     if not TEMPLATE_FILE.is_file():
         return {"available": False, "reason": "The invoice template is not stored yet: an administrator reads it once "
                                               "(Invoice pictures, above)."}
