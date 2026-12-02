@@ -17,6 +17,7 @@ inside the From / To dates (the ERP invoice date).
 
 from __future__ import annotations
 
+import calendar
 import re
 import uuid
 from datetime import date, timedelta
@@ -48,7 +49,15 @@ _ROOT = SCRATCH_DIR / "sales-invoices"
 _TOKEN = re.compile(r"^[0-9a-f]{32}$")
 _LIST_LIMIT_MB = 20
 _TEMPLATE_LIMIT_MB = 40
-_MAX_PERIOD_DAYS = 3660
+MAX_PERIOD_MONTHS = 6          # the From - To window: at most six months (1 Jan to 30 Jun is the longest from 1 Jan)
+
+
+def last_allowed_end(start: date) -> date:
+    """The latest To date for this From date: six calendar months later, minus a day."""
+    month_index = start.month - 1 + MAX_PERIOD_MONTHS
+    year, month = start.year + month_index // 12, month_index % 12 + 1
+    day = min(start.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day) - timedelta(days=1)
 _LIST_SUFFIXES = (".xlsx", ".xlsm", ".xlsb")
 
 
@@ -68,8 +77,9 @@ class SelectionIn(BaseModel):
     def _check(self):
         if self.end < self.start:
             raise ValueError("The To date is before the From date.")
-        if (self.end - self.start).days > _MAX_PERIOD_DAYS:
-            raise ValueError("The period is longer than ten years.")
+        if self.end > last_allowed_end(self.start):
+            raise ValueError(f"The dates can be at most {MAX_PERIOD_MONTHS} months apart: from {self.start:%d-%m-%Y} the "
+                             f"latest To date is {last_allowed_end(self.start):%d-%m-%Y}.")
         return self
 
 
@@ -127,7 +137,7 @@ def status(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     today = today_ist()
     sync = customers.status(db)
     if sync["count"] == 0 and sync["due"] and not sync["running"]:
-        customers.enqueue_due_refresh()     # the very first list is fetched as soon as the page is opened
+        customers.enqueue_due_refresh(owner_id=user.id)     # the very first list is fetched as soon as the page is opened
     return {
         "assets": info,
         "assets_ready": not assets.missing_required(),
@@ -138,6 +148,7 @@ def status(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         "word": word_render.status(),
         "max_matches": customers.MAX_MATCHES,
         "today": today.isoformat(),
+        "max_period_months": MAX_PERIOD_MONTHS,
         "month_start": today.replace(day=1).isoformat(),
         "default_start": (today - timedelta(days=30)).isoformat(),
     }

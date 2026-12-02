@@ -270,6 +270,20 @@ class CustomerNames(unittest.TestCase):
     def codes(self, found):
         return sorted(c["code"] for rows in found.values() for c in rows)
 
+    def test_the_first_ever_status_leaves_the_sync_row_committed(self):
+        """On a new server the page's status call made the sync row and left it uncommitted, then the refresh code
+        inserted the same row from another session: the page hung 50 s and failed for everybody."""
+        fresh = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(fresh, tables=[SalesInvoiceCustomer.__table__, SalesInvoiceCustomerSync.__table__])
+        try:
+            first = sessionmaker(bind=fresh)()
+            customers.status(first)
+            first.rollback()                          # what closing the request's session does with anything uncommitted
+            self.assertIsNotNone(first.get(SalesInvoiceCustomerSync, 1))
+            first.close()
+        finally:
+            fresh.dispose()
+
     def test_suggestions_contain_the_typed_words_active_customers_first(self):
         self.assertEqual([s["code"] for s in customers.suggest(self.db, "acme")], ["101", "102", "103"])
         self.assertEqual([s["code"] for s in customers.suggest(self.db, "acme pune")], ["102"])
@@ -643,6 +657,38 @@ class Registration(unittest.TestCase):
         for tail in ("/status", "/template", "/list", "/preview", "/run", "/customers/suggest", "/customers/refresh",
                      "/assets/import", "/jobs/{job_id}", "/download/{job_id}", "/download/{job_id}/report"):
             self.assertIn("/api/tools/sales-invoices" + tail, paths)
+
+
+class DateWindow(unittest.TestCase):
+    """The From - To window is at most six months."""
+
+    def window(self, start, end):
+        from app.routers.sales_invoices import SelectionIn
+        return SelectionIn(numbers=["A"], start=start, end=end)
+
+    def test_latest_end_is_six_months_later_minus_a_day(self):
+        from datetime import date
+        from app.routers.sales_invoices import last_allowed_end
+        for start, end in [("2026-01-01", "2026-06-30"), ("2026-11-05", "2027-05-04"), ("2026-08-31", "2027-02-27"),
+                           ("2026-12-31", "2027-06-29"), ("2024-08-31", "2025-02-27"), ("2026-03-31", "2026-09-29")]:
+            self.assertEqual(last_allowed_end(date.fromisoformat(start)), date.fromisoformat(end), start)
+
+    def test_a_window_inside_six_months_is_accepted(self):
+        self.window("2026-01-01", "2026-06-30")
+        self.window("2026-11-05", "2026-11-05")
+
+    def test_a_longer_window_is_refused_with_the_latest_date_named(self):
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError) as caught:
+            self.window("2026-01-01", "2026-07-01")
+        self.assertIn("30-06-2026", str(caught.exception))
+        with self.assertRaises(ValidationError):
+            self.window("2020-01-01", "2026-01-01")
+
+    def test_to_before_from_is_still_refused(self):
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):
+            self.window("2026-11-05", "2026-11-04")
 
 
 if __name__ == "__main__":

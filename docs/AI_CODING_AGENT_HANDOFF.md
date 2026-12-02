@@ -757,7 +757,8 @@ read-only queries, `service` review and final check, `models`).
 Web port of the desktop app `nagesh-sir-invoice-details/rdc-invoice-app` (its builders `invoice_pdf_request_build`,
 `invoice_pdf_from_ar`, `invoice_pdf_checks`, `render_invoice`). Invoices are chosen by tax invoice numbers (typed, pasted
 or an Excel list), customer codes, or customer names (suggestions, `*` wildcards), always inside the From / To ERP
-invoice dates; the three can be mixed and an invoice is made once. Page `frontend/src/pages/tools/SalesInvoices.tsx`
+invoice dates (at most six calendar months: `MAX_PERIOD_MONTHS`, `last_allowed_end()` in the router, mirrored by
+`lastAllowedEnd` in `lib/salesInvoices.ts`); the three can be mixed and an invoice is made once. Page `frontend/src/pages/tools/SalesInvoices.tsx`
 (parts in `pages/tools/sales-invoices/`, helpers in `lib/salesInvoices.ts`), router `app/routers/sales_invoices.py`
 (prefix `/api/tools/sales-invoices`), engine `app/services/sales_invoices/`.
 

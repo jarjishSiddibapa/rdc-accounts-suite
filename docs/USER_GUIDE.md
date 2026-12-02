@@ -140,6 +140,8 @@ Makes the GST sales invoice PDFs of the invoices you choose, and a status report
      (`ABC*` starts with ABC, `*cement*` contains cement). The names come from the ERP and are refreshed once a day;
      **Refresh now** under the box copies them again.
 2. **Invoice dates.** From and To (the ERP invoice date) apply to every way of choosing, including a listed number.
+   The two dates can be at most six months apart (1 January to 30 June is the longest from 1 January); the To date
+   picker stops at the latest allowed day and the page says so if the period is too long.
    Customer choices make invoices only, not credit or debit memos.
 3. **Who makes the PDF pages?** Leave **Drawn by this program** (fast, up to 3,000 invoices a run), or choose **Microsoft
    Word** to have the pages made exactly the way the desktop app does (slower, about 40 invoices a minute, up to 600 a run,

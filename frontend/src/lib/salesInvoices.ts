@@ -25,6 +25,7 @@ export interface Status {
   word: { available: boolean; reason: string }
   max_matches: number
   today: string
+  max_period_months: number
   month_start: string
   default_start: string
 }
@@ -120,6 +121,16 @@ export function isEmptySelection(selection: Selection): boolean {
 
 const pad = (n: number) => String(n).padStart(2, '0')
 export const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+
+/** Latest To date allowed for a From date: six calendar months later, minus a day (same rule as the server). */
+export function lastAllowedEnd(start: string, months: number): string {
+  const [y, m, d] = start.split('-').map(Number)
+  const index = m - 1 + months
+  const year = y + Math.floor(index / 12)
+  const month = index % 12
+  const day = Math.min(d, new Date(year, month + 1, 0).getDate())
+  return iso(new Date(year, month, day - 1))
+}
 
 /** The period shortcuts of the desktop app, from the server's idea of today. */
 export function periods(today: string): { label: string; start: string; end: string }[] {

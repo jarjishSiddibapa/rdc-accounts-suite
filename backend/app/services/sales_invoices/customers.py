@@ -57,6 +57,7 @@ def sync_row(db: Session) -> SalesInvoiceCustomerSync:
 
 def status(db: Session) -> dict:
     row = sync_row(db)
+    db.commit()         # a first-ever row must not stay uncommitted: enqueue_due_refresh() inserts it from another session
     running = bool(row.running_since and datetime.utcnow() - row.running_since < RUNNING_LOCK)
     return {
         "count": db.query(SalesInvoiceCustomer).filter(SalesInvoiceCustomer.is_deleted.is_(False)).count(),
@@ -204,7 +205,7 @@ def refresh_job() -> dict:
         db.close()
 
 
-def enqueue_due_refresh() -> str | None:
+def enqueue_due_refresh(owner_id: int = 0) -> str | None:
     """Called by the scheduler every few seconds: queue a refresh when the list is older than a day. A failed
     attempt is retried after half an hour, not at once."""
     from app.database import SessionLocal
@@ -222,4 +223,4 @@ def enqueue_due_refresh() -> str | None:
         db.commit()
     finally:
         db.close()
-    return submit_job(refresh_job, owner_id=0, cancel_on_disconnect=False)
+    return submit_job(refresh_job, owner_id=owner_id, cancel_on_disconnect=False)
