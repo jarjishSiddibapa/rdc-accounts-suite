@@ -45,6 +45,7 @@ control access, mappings, email defaults, automation, audit history, and recover
 | Ultrafine Trial Balance Formatter | Reproduces the approved Ultrafine trial-balance layout from a raw Tally export | Excel files |
 | RDC HSBC Tradepay CSV Generation | Turns vendor code, invoice number, and amount into the bank's HSBC TradePay upload file | Oracle ERP + CSV |
 | RDC Sales Invoice Generator | Draws GST sales invoice PDFs for chosen invoice numbers, customer codes or customer names inside a period, with a status report | Oracle ERP + PDF (no Word) |
+| DMS Invoice Downloader | Downloads the DMS documents of an Excel list of invoice numbers, with a found / not found report | DMS (KRYSTAL) via headless browser |
 
 The DMS Downloader and IT POs Lookup are retired and intentionally excluded
 from the catalogue.

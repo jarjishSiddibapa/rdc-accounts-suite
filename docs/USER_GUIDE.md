@@ -158,6 +158,25 @@ see remarks** (for example a delivery challan, or an e-invoice number that does 
 queries used. An invoice with several deliveries gets one combined file in `full-copies (multi-delivery)`. The PDFs are
 drawn from ERP data: they are not signed copies, and files attached in ERP are not copied.
 
+### DMS Invoice Downloader
+
+Downloads the documents of a list of invoice numbers from the DMS (KRYSTAL), with a report.
+
+1. **DMS sign-in.** The DMS address (filled in), your DMS ID and password. They are used only for this run; the run
+   signs out at the end and the password is not kept. The DMS allows one session per ID: sign out of the DMS in your
+   own browser first, and do not sign in with the same ID while the run goes on.
+2. **Invoice list.** **Download input format** gives the Excel layout: one invoice number per row in column A, and
+   optionally the vendor name in column B. A list without headings also works (the first column is read). Up to 1,000
+   invoices per file; `.xlsx`, `.xlsm`, `.xlsb` and `.csv` work.
+3. **Download the invoices.** Each number is searched in the DMS and a document is kept only when its Invoice Number
+   field is that number (capitals, spaces, doubled slashes and leading zeros do not matter; the report says when the
+   DMS writes it differently, for example 001293 for 1293). **Download the files (zip)** holds every downloaded file
+   and the report; **Report only** gives just the report.
+
+Statuses in the report: **Downloaded**; **Not found in DMS**; **Not downloaded - several documents** (more documents
+than "Documents per invoice" have the number, for example 001 from many vendors: put the vendor name in column B and
+run it again); **Download failed** (with the reason). One run goes at a time on the server; a second one waits.
+
 ## IOCL monitor
 
 Assigned users can select **Ultrafine IOCL Balance Monitor**, choose **Check

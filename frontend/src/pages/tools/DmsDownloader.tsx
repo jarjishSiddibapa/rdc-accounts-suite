@@ -1,0 +1,305 @@
+import { useEffect, useRef, useState } from 'react'
+import { CheckCircle2, Download, FileSpreadsheet, FolderDown, RotateCcw, Upload, X } from 'lucide-react'
+import { AppShell } from '@/components/AppShell'
+import { GlassCard } from '@/components/GlassCard'
+import { Button } from '@/components/Button'
+import { ErrorBanner } from '@/components/ErrorBanner'
+import { LoadingNotice } from '@/components/LoadingNotice'
+import { PasswordInput } from '@/components/PasswordInput'
+import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
+import { apiUrl, get, post, postForm } from '@/lib/api'
+import { formatIndianNumber } from '@/lib/regional'
+import { Field, Step, message } from './hsbc/parts'
+
+const BASE = '/tools/dms-invoice-downloader'
+const REMEMBER = 'dms-invoice-downloader:login'      // the address and ID only, never the password
+
+interface Status { default_url: string; max_rows: number; max_docs_limit: number }
+interface UploadedList {
+  token: string; name: string; sheet: string; count: number; with_vendor: number; first: string[]
+  repeats: { row: number; invoice: string }[]; repeat_count: number
+}
+interface ResultRow { row: number; invoice: string; vendor: string; status: string; files: string[]; remark: string }
+interface RunResult {
+  counts: Record<string, number>; files: number; total: number; stopped: string; rows: ResultRow[]
+  download_name: string; report_name: string
+}
+interface JobResponse { status: JobStatus; progress: number; phase: string; result: RunResult | null; error: string | null }
+
+const DOWNLOADED = 'Downloaded'
+const NOT_FOUND = 'Not found in DMS'
+const SEVERAL = 'Not downloaded - several documents'
+const FAILED = 'Download failed'
+const TONE: Record<string, string> = {
+  [DOWNLOADED]: 'text-emerald-500', [NOT_FOUND]: 'text-red-500', [SEVERAL]: 'text-amber-500', [FAILED]: 'text-red-500',
+}
+
+async function pollRun(jobId: string): Promise<JobState<RunResult>> {
+  const job = await get<JobResponse>(`${BASE}/jobs/${jobId}`)
+  return { status: job.status, progress: (job.progress ?? 0) * 100, phase: job.phase,
+           result: job.result ?? undefined, error: job.error ?? undefined }
+}
+
+function download(url: string, name: string) {
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+function remembered(): { url?: string; user?: string } {
+  try { return JSON.parse(localStorage.getItem(REMEMBER) || '{}') } catch { return {} }
+}
+
+export default function DmsDownloader() {
+  const [status, setStatus] = useState<Status | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [url, setUrl] = useState('')
+  const [userId, setUserId] = useState('')
+  const [password, setPassword] = useState('')
+  const [maxDocs, setMaxDocs] = useState(5)
+  const [list, setList] = useState<UploadedList | null>(null)
+  const [listBusy, setListBusy] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
+  const [jobId, setJobId] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
+  const [result, setResult] = useState<RunResult | null>(null)
+  const [runError, setRunError] = useState<string | null>(null)
+  const [panelShowsError, setPanelShowsError] = useState(false)   // the progress panel already prints a failed job's message
+  const [onlyProblems, setOnlyProblems] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    get<Status>(`${BASE}/status`)
+      .then((next) => {
+        setStatus(next)
+        const saved = remembered()
+        setUrl(saved.url || next.default_url)
+        setUserId(saved.user || '')
+      })
+      .catch((err) => setLoadError(message(err, 'The page could not be loaded.')))
+  }, [])
+
+  const active = jobId !== null && result === null && !runError
+
+  async function chooseList(file: File | undefined) {
+    if (!file) return
+    setListBusy(true)
+    setListError(null)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      setList(await postForm<UploadedList>(`${BASE}/list`, form))
+    } catch (err) {
+      setList(null)
+      setListError(message(err, 'The list could not be read.'))
+    } finally {
+      setListBusy(false)
+      if (fileInput.current) fileInput.current.value = ''
+    }
+  }
+
+  async function run() {
+    if (!list) return
+    setStarting(true)
+    setRunError(null)
+    setPanelShowsError(false)
+    setResult(null)
+    setJobId(null)
+    try { localStorage.setItem(REMEMBER, JSON.stringify({ url: url.trim(), user: userId.trim() })) } catch { /* private window */ }
+    try {
+      const res = await post<{ job_id: string }>(`${BASE}/run`, {
+        token: list.token, url: url.trim(), user_id: userId.trim(), password, max_docs: maxDocs,
+      })
+      setJobId(res.job_id)
+    } catch (err) {
+      setRunError(message(err, 'The run could not be started.'))
+      setStarting(false)
+    }
+  }
+
+  function startAgain() {
+    if (active) return
+    setJobId(null)
+    setResult(null)
+    setRunError(null)
+  }
+
+  if (!status) {
+    return (
+      <AppShell title="DMS Invoice Downloader">
+        {loadError ? <ErrorBanner>{loadError}</ErrorBanner> : <LoadingNotice />}
+      </AppShell>
+    )
+  }
+
+  const ready = !!list && !!url.trim() && !!userId.trim() && !!password
+  const counts = result?.counts ?? {}
+  const shown = (result?.rows ?? []).filter((r) => !onlyProblems || r.status !== DOWNLOADED)
+
+  return (
+    <AppShell title="DMS Invoice Downloader">
+      <div className="flex flex-col gap-6">
+        <GlassCard padding="lg" className="flex items-center gap-4">
+          <span className="icon-tile grid h-12 w-12 shrink-0 place-items-center rounded-xl"><FolderDown className="h-5 w-5" /></span>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-accent">DMS (KRYSTAL)</p>
+            <h2 className="mt-1.5 font-display text-xl font-semibold tracking-[-0.025em] text-ink">Download invoices from the DMS</h2>
+            <p className="mt-1 text-sm leading-6 text-ink-dim">
+              Give an Excel list of invoice numbers. Each one is searched in the DMS, the documents whose Invoice Number is that
+              number are downloaded, and a report says for every row whether it was found, not found, or needs a decision.
+            </p>
+          </div>
+        </GlassCard>
+
+        <Step n={1} title="DMS sign-in" hint="Used only to sign in for this run, then signed out. The password is not kept.">
+          <div className="grid gap-4 md:grid-cols-3">
+            <Field label="DMS address">
+              <input className="field-control" value={url} disabled={active} aria-label="DMS address"
+                onChange={(e) => setUrl(e.target.value)} placeholder={status.default_url} />
+            </Field>
+            <Field label="DMS ID">
+              <input className="field-control" value={userId} disabled={active} aria-label="DMS ID" autoComplete="off"
+                onChange={(e) => setUserId(e.target.value)} placeholder="Your DMS user ID" />
+            </Field>
+            <Field label="DMS password">
+              <PasswordInput className="field-control" value={password} disabled={active} aria-label="DMS password"
+                autoComplete="new-password" onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+          </div>
+          <p className="text-xs leading-5 text-amber-600 dark:text-amber-400">
+            The DMS allows one session per ID: sign out of the DMS in your own browser before you start, or the run is refused.
+            While it runs, do not sign in to the DMS with the same ID.
+          </p>
+        </Step>
+
+        <Step n={2} title="Invoice list" hint={`One invoice number per row, up to ${formatIndianNumber(status.max_rows)} per file. A vendor name in column B is optional.`}>
+          <div className="flex flex-wrap items-center gap-3">
+            <input ref={fileInput} type="file" accept=".xlsx,.xlsm,.xlsb,.csv" className="sr-only" aria-label="Invoice list (Excel)"
+              onChange={(e) => void chooseList(e.target.files?.[0])} />
+            <Button variant="secondary" icon={<Upload className="h-4 w-4" />} loading={listBusy} disabled={active}
+              onClick={() => fileInput.current?.click()}>
+              Choose the Excel list
+            </Button>
+            <a className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline"
+              href={apiUrl(`${BASE}/template`)} download>
+              <FileSpreadsheet className="h-4 w-4" />Download input format
+            </a>
+            {list && (
+              <span className="inline-flex max-w-full items-center gap-2 rounded-lg border border-border bg-bg-soft px-3 py-1.5 text-sm text-ink">
+                <span className="truncate">{list.name}</span>
+                <span className="shrink-0 text-ink-dim">{formatIndianNumber(list.count)} invoice{list.count === 1 ? '' : 's'}</span>
+                <button type="button" aria-label="Remove the list" disabled={active} onClick={() => setList(null)} className="text-ink-faint hover:text-ink">
+                  <X className="h-4 w-4" />
+                </button>
+              </span>
+            )}
+          </div>
+          {list && (
+            <p className="text-xs text-ink-faint" data-testid="dms-list-summary">
+              First: <span className="font-mono">{list.first.join(', ')}</span>{list.count > list.first.length ? ' …' : ''}
+              {list.with_vendor > 0 ? ` · ${formatIndianNumber(list.with_vendor)} with a vendor name` : ''}
+            </p>
+          )}
+          {list && list.repeat_count > 0 && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              {formatIndianNumber(list.repeat_count)} repeated row{list.repeat_count === 1 ? '' : 's'} will be skipped
+              ({list.repeats.slice(0, 3).map((r) => `row ${r.row}: ${r.invoice}`).join('; ')}{list.repeat_count > 3 ? ' …' : ''}).
+            </p>
+          )}
+          {listError && <ErrorBanner>{listError}</ErrorBanner>}
+          <Field label="Documents per invoice"
+            note="When more documents than this have the same invoice number (for example 001 from many vendors), none is downloaded and the report lists them: add the vendor name in column B to pick one.">
+            <input type="number" min={1} max={status.max_docs_limit} className="field-control w-28" value={maxDocs} disabled={active}
+              aria-label="Documents per invoice"
+              onChange={(e) => setMaxDocs(Math.max(1, Math.min(status.max_docs_limit, Number(e.target.value) || 1)))} />
+          </Field>
+        </Step>
+
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+          <Button variant="secondary" icon={<RotateCcw className="h-4 w-4" />} disabled={active || (!result && !runError)} onClick={startAgain}>
+            Start again
+          </Button>
+          <Button icon={<Download className="h-4 w-4" />} loading={starting && !jobId} disabled={active || !ready} onClick={() => void run()}>
+            Download the invoices
+          </Button>
+        </div>
+        {runError && !jobId && <ErrorBanner>{runError}</ErrorBanner>}
+
+        {jobId && (
+          <GlassCard padding="lg" className="flex flex-col gap-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <h3 className="font-display text-lg font-semibold text-ink">Progress</h3>
+              {result && (
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Button icon={<Download className="h-4 w-4" />} onClick={() => download(apiUrl(`${BASE}/download/${jobId}`), result.download_name)}>
+                    Download the files (zip)
+                  </Button>
+                  <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />}
+                    onClick={() => download(apiUrl(`${BASE}/download/${jobId}/report`), result.report_name)}>
+                    Report only
+                  </Button>
+                </div>
+              )}
+            </div>
+            <ProgressPanel
+              jobId={jobId}
+              poller={pollRun}
+              onDone={(next) => { setResult(next ?? null); setStarting(false) }}
+              onError={(msg) => { setRunError(msg); setStarting(false) }}
+              onStatusChange={(job) => {
+                setPanelShowsError(job.status === 'error')
+                if (job.status === 'cancelled') { setStarting(false); setJobId(null) }
+              }}
+              onCancel={() => post(`${BASE}/jobs/${jobId}/cancel`)}
+            />
+            {runError && !panelShowsError && <ErrorBanner>{runError}</ErrorBanner>}
+            {result && (
+              <div className="flex flex-col gap-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-emerald-500">{formatIndianNumber(counts[DOWNLOADED] ?? 0)}</p><p className="text-xs text-ink-faint">Downloaded</p></div>
+                  <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-red-500">{formatIndianNumber(counts[NOT_FOUND] ?? 0)}</p><p className="text-xs text-ink-faint">Not found</p></div>
+                  <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-amber-500">{formatIndianNumber(counts[SEVERAL] ?? 0)}</p><p className="text-xs text-ink-faint">Need a decision</p></div>
+                  <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-ink">{formatIndianNumber((counts[FAILED] ?? 0) + (counts['Not checked'] ?? 0))}</p><p className="text-xs text-ink-faint">Failed / not checked</p></div>
+                </div>
+                <p className="flex items-center gap-2 text-sm text-emerald-500">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  {formatIndianNumber(result.files)} file{result.files === 1 ? '' : 's'} for {formatIndianNumber(result.total)} invoice{result.total === 1 ? '' : 's'}. The zip also holds the report.
+                </p>
+                {result.stopped && <ErrorBanner>{result.stopped}. The rows after that are marked “Not checked” in the report.</ErrorBanner>}
+                <label className="flex items-center gap-2 text-sm text-ink-dim">
+                  <input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} />
+                  Show only the invoices that were not downloaded
+                </label>
+                <div className="max-h-[28rem] overflow-auto rounded-xl border border-border">
+                  <table className="w-full min-w-[40rem] text-left text-sm" data-testid="dms-results">
+                    <thead className="sticky top-0 bg-bg-soft text-xs text-ink-dim">
+                      <tr><th className="px-3 py-2">Row</th><th className="px-3 py-2">Invoice number</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Files / remarks</th></tr>
+                    </thead>
+                    <tbody>
+                      {shown.map((r) => (
+                        <tr key={`${r.row}-${r.invoice}`} className="border-t border-border align-top">
+                          <td className="px-3 py-2 text-ink-faint">{r.row}</td>
+                          <td className="px-3 py-2 font-mono text-xs text-ink">{r.invoice}{r.vendor ? <span className="block font-sans text-ink-faint">{r.vendor}</span> : null}</td>
+                          <td className={`px-3 py-2 font-medium ${TONE[r.status] ?? 'text-ink-dim'}`}>{r.status}</td>
+                          <td className="px-3 py-2 text-xs text-ink-dim">
+                            {r.files.map((f) => <span key={f} className="block break-all text-ink">{f}</span>)}
+                            {r.remark && <span className="block">{r.remark}</span>}
+                          </td>
+                        </tr>
+                      ))}
+                      {shown.length === 0 && <tr><td colSpan={4} className="px-3 py-4 text-center text-ink-faint">Every invoice was downloaded.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-xs text-ink-faint">Download the files when the run ends: they are kept on the server only for a short time.</p>
+              </div>
+            )}
+          </GlassCard>
+        )}
+      </div>
+    </AppShell>
+  )
+}

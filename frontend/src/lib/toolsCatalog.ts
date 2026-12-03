@@ -21,6 +21,7 @@ import {
   UserRoundSearch,
   Stamp,
   FileStack,
+  FolderDown,
   IndianRupee,
 } from 'lucide-react'
 
@@ -247,6 +248,15 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     description: 'Choose invoices by tax invoice number, customer code or customer name (with suggestions and wildcards) and a period; get the GST invoice PDFs and a status report that says which are ready to send.',
     icon: FileStack,
     appKey: 'sales-invoices',
+    category: 'Invoice documents',
+    company: 'RDC',
+  },
+  {
+    to: '/tools/dms-invoice-downloader',
+    title: 'DMS Invoice Downloader',
+    description: 'Give an Excel list of invoice numbers; the matching documents are downloaded from the DMS, with a report that says which were found, not found or need a decision.',
+    icon: FolderDown,
+    appKey: 'dms-invoice-downloader',
     category: 'Invoice documents',
     company: 'RDC',
   },

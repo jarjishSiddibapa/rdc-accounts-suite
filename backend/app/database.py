@@ -501,6 +501,15 @@ def _init_db_unlocked():
             {BackgroundResourceSlot.is_deleted: True},
             synchronize_session=False,
         )
+        # The DMS allows one session per ID: DMS Invoice Downloader runs go one at a time.
+        dms_slot = db.query(BackgroundResourceSlot).filter(
+            BackgroundResourceSlot.resource_key == "dms-portal",
+            BackgroundResourceSlot.slot_number == 1,
+        ).first()
+        if dms_slot is None:
+            db.add(BackgroundResourceSlot(resource_key="dms-portal", slot_number=1, is_deleted=False))
+        else:
+            dms_slot.is_deleted = False
         db.commit()
     finally:
         db.close()

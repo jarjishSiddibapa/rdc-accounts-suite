@@ -120,6 +120,16 @@ force that person out.
 - Runs use the ERP's shared big-read allowance (`oracle-gst`), so they wait for other large reports instead of running
   beside them. The default drawn way needs no Word, Excel or other installed software.
 
+## DMS Invoice Downloader
+
+- Give users the app under Users and access. Each user signs in with their own DMS ID on the page; nothing is
+  configured on the server. The DMS address defaults to `https://dms.rdc.in/` and can be changed on the page.
+- It signs in with Playwright's Chromium (already used by the Invoice Booking Tracker) and always signs out, also
+  after a cancel or an error, so the ID is free again. An ID that is signed in elsewhere is refused by the DMS; the
+  page says so. Runs go one at a time (job resource `dms-portal`).
+- The password travels to the job encrypted with the server key and is not stored in settings or logs. The zip and
+  report are temporary files, removed after the scratch-cleanup time.
+
 ## Audit and maintenance
 
 Use **Audit log** to search by user, API/action, status, or date. Use **System

@@ -36,6 +36,7 @@ const UnidentifiedEntries = lazy(() => import('@/pages/tools/UnidentifiedEntries
 const LcStamper = lazy(() => import('@/pages/tools/LcStamper'))
 const HsbcTradepay = lazy(() => import('@/pages/tools/HsbcTradepay'))
 const SalesInvoices = lazy(() => import('@/pages/tools/SalesInvoices'))
+const DmsDownloader = lazy(() => import('@/pages/tools/DmsDownloader'))
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -281,6 +282,12 @@ export default function App() {
             path="/tools/sales-invoices"
             element={
               protectedPage(<AppGuard appKey="sales-invoices"><SalesInvoices /></AppGuard>)
+            }
+          />
+          <Route
+            path="/tools/dms-invoice-downloader"
+            element={
+              protectedPage(<AppGuard appKey="dms-invoice-downloader"><DmsDownloader /></AppGuard>)
             }
           />
 

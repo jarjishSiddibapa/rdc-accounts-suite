@@ -29,6 +29,7 @@ LAN-hosted FastAPI and React application. The current suite contains:
 15. RDC LC Stamper Application (stable key: `lc-stamper`)
 16. RDC HSBC Tradepay CSV Generation (stable key: `hsbc-tradepay`)
 17. RDC Sales Invoice Generator (stable key: `sales-invoices`)
+18. DMS Invoice Downloader (stable key: `dms-invoice-downloader`)
 
 It also contains authentication, user and application-access administration,
 central email settings/default recipients, mapping administration, audit logs,
@@ -807,6 +808,26 @@ invoice dates (any period: no limit on the window; To must not be before From); 
   codes back from a raster of the page. Dates in the workbook are real Excel dates.
 - **New libraries (flag on every server update):** `qrcode`, `zxing-cpp`, `fonttools` (also needs Pillow, already there).
 - Tests: `tests/test_sales_invoices.py` (made-up data only; the pictures are plain squares).
+
+### DMS Invoice Downloader (`dms-invoice-downloader`)
+
+Route `/tools/dms-invoice-downloader`; page `frontend/src/pages/tools/DmsDownloader.tsx`, router
+`app/routers/dms_downloader.py` (prefix `/api/tools/dms-invoice-downloader`), engine `app/services/dms_downloader/`.
+
+- `portal.py`: `Portal` signs in with the Invoice Booking Tracker's `_login` (headless Chromium), then uses the
+  browser's session for `GET /console/search?txtSearch=` (parsed with lxml: forms whose action ends in
+  `bulkdownload`, header row `thead th`, rows with `input[name=chkDocumentId]`, hidden `classid` and `_CSRF_`, the
+  column whose heading starts with "Invoice N") and `POST /console/bulkdownload` (`chkDocumentId`, `_CSRF_`,
+  `classid`; answers a zip). `__exit__` always calls the tracker's `_logout` (single-session portal).
+- `engine.py`: `norm()` (upper case, no spaces, one slash, no leading zeros), `choose()` (exact Invoice Number
+  only; vendor words narrow several matches; more than `max_docs` -> not downloaded), `run()` writes the zip and
+  `DMS download report.xlsx` (sheets Report and Summary, real dates). Cancel raises `JobCancelled` inside the portal
+  block so sign-out happens first. A sign-in failure before any row is a `JobUserError` with the reason.
+- The password goes into the job args encrypted (`security.encrypt`). Job resource `dms-portal` (one slot, seeded in
+  `database.py`). Input: `input_sheet.py` (`Invoice Number` + optional `Vendor Name`, other headings accepted, or a
+  bare first column; 1,000 rows).
+- Tests: `tests/test_dms_downloader.py` - includes a stand-in DMS (HTTP server) driven through real Playwright:
+  sign-in, search, download, sign-out, wrong password, ID already signed in. No new libraries.
 
 ### Ultrafine Cashflow Generator (`ultrafine-cashflow`)
 
