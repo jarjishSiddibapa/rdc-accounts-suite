@@ -162,9 +162,13 @@ drawn from ERP data: they are not signed copies, and files attached in ERP are n
 
 Downloads the documents of a list of invoice numbers from the DMS (KRYSTAL), with a report.
 
-1. **DMS sign-in.** The DMS address (filled in), your DMS ID and password. They are used only for this run; the run
-   signs out at the end and the password is not kept. The DMS allows one session per ID: sign out of the DMS in your
-   own browser first, and do not sign in with the same ID while the run goes on.
+1. **DMS sign-in.** Your DMS ID and password (the DMS address is fixed: https://dms.rdc.in/). The run signs in, and
+   always signs out at the end by itself, also after a cancel or an error. Tick **Remember my DMS ID and password for
+   next time** (or press **Save sign-in**) and the next time the ID is filled in and the saved password is used: leave
+   the password box empty, or type a new one to replace it. The saved password belongs to your suite account only, is
+   kept encrypted on the server and is never shown; **Forget saved sign-in**, or unticking the box before a run,
+   removes it. The DMS allows one session per ID: sign out of the DMS in your own browser first, and do not sign in
+   with the same ID while the run goes on.
 2. **Invoice list.** **Download input format** gives the Excel layout: one invoice number per row in column A, and
    optionally the vendor name in column B. A list without headings also works (the first column is read). Up to 1,000
    invoices per file; `.xlsx`, `.xlsm`, `.xlsb` and `.csv` work.

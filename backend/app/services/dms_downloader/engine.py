@@ -14,7 +14,7 @@ from pathlib import Path
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from .portal import Hit, Portal, PortalError
+from .portal import Hit, Portal, PortalError, PortalGone
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +171,8 @@ def run(spec: dict, password: str, output_path: str, report_path: str, progress=
                                     zf.writestr(target, data)
                                     r["files"].append(target)
                                     files_total += 1
+                            except PortalGone:
+                                raise
                             except PortalError as exc:
                                 failed.append(f"{hit.file_name or hit.doc_id}: {exc}")
                             time.sleep(PAUSE)
@@ -178,7 +180,7 @@ def run(spec: dict, password: str, output_path: str, report_path: str, progress=
                             r["status"] = DOWNLOADED if r["files"] else FAILED
                             r["remark"] = (r["remark"] + " Could not download " + "; ".join(failed)).strip()
                     except PortalError as exc:
-                        if "ended the session" in str(exc):
+                        if isinstance(exc, PortalGone) or "ended the session" in str(exc):
                             raise
                         r.update(status=FAILED, remark=str(exc))
         except PortalError as exc:

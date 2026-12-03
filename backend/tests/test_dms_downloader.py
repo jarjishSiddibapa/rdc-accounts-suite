@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import openpyxl
 
 from app.services.dms_downloader import engine, input_sheet
-from app.services.dms_downloader.portal import Hit, Portal, PortalError, parse_search, unpack
+from app.services.dms_downloader.portal import Hit, Portal, PortalError, PortalGone, parse_search, unpack
 
 
 def workbook(rows, headings=("Invoice Number", "Vendor Name")) -> bytes:
@@ -219,6 +219,27 @@ class WholeRun(unittest.TestCase):
                        str(self.root / "r.xlsx"), cancelled=lambda: True, portal_factory=FakePortal)
         self.assertTrue(FakePortal.signed_out)
 
+    def test_a_browser_that_dies_mid_run_stops_it_and_keeps_the_rows_done(self):
+        class DiesOnSecond(FakePortal):
+            searches = 0
+
+            def search(self, text):
+                DiesOnSecond.searches += 1
+                if DiesOnSecond.searches == 2:
+                    raise PortalGone("The browser on the server stopped while searching (TargetClosedError).")
+                return super().search(text)
+
+        FakePortal.signed_out = False
+        out, rep = self.root / "o.zip", self.root / "r.xlsx"
+        result = engine.run(self.spec([("KM/2026/72", ""), ("MC-13/26-27", ""), ("2630200252", "")]), "right",
+                            str(out), str(rep), portal_factory=DiesOnSecond)
+        self.assertTrue(FakePortal.signed_out)
+        self.assertEqual(DiesOnSecond.searches, 2)                          # it did not go on searching
+        self.assertEqual(result["counts"], {engine.DOWNLOADED: 1, engine.NOT_RUN: 2})
+        self.assertIn("browser on the server stopped", result["stopped"])
+        with zipfile.ZipFile(out) as zf:
+            self.assertIn("KM_2026_72 - KM Invoice - 72.pdf", zf.namelist())
+
 
 class _Dms(BaseHTTPRequestHandler):
     sessions: dict = {}
@@ -322,6 +343,38 @@ class RealBrowserAgainstAStandInDms(unittest.TestCase):
                 pass
         self.assertIn("already signed in somewhere else", str(caught.exception))
 
+    def test_a_browser_that_stops_answering_is_ended_by_the_watchdog(self):
+        import psutil
+        from unittest import mock
+
+        from app.services.dms_downloader import portal as portal_mod
+        from app.services.invoice_booking_tracker import monitor
+
+        real_login, seen = monitor._login, {}
+
+        def login_then_hang(page, *args):
+            real_login(page, *args)
+            seen["driver"] = page.context.browser and portal_holder[0]._driver_pid()
+            page.wait_for_timeout(10_000_000)    # like the dead Chromium seen on the dev PC: the call never returns
+
+        portal_holder = []
+        real_enter = Portal.__enter__
+
+        def remember_enter(self):
+            portal_holder.append(self)
+            return real_enter(self)
+
+        started = __import__("time").monotonic()
+        with mock.patch.object(monitor, "_login", login_then_hang), mock.patch.object(portal_mod, "SIGN_IN_LIMIT", 30),                 mock.patch.object(Portal, "__enter__", remember_enter):
+            with self.assertRaises(PortalGone) as caught:
+                with Portal(self.url, "TESTER", "right", login_timeout=15):
+                    pass
+        self.assertIn("stopped answering while signing in", str(caught.exception))
+        self.assertLess(__import__("time").monotonic() - started, 120)
+        self.assertTrue(seen.get("driver"))
+        self.assertFalse(psutil.pid_exists(seen["driver"]) and psutil.Process(seen["driver"]).is_running()
+                         and psutil.Process(seen["driver"]).status() != psutil.STATUS_ZOMBIE)
+
     def test_a_page_that_crashes_while_signing_in_is_reported_and_still_signs_out(self):
         from unittest import mock
 
@@ -352,7 +405,7 @@ class Registration(unittest.TestCase):
         self.assertEqual(APP_LABELS["dms-invoice-downloader"], "DMS Invoice Downloader")
         self.assertEqual(jobs._RESOURCE_BY_TASK[jobs._task_name(routes._run_job)], "dms-portal")
         paths = {route.path for route in routes.router.routes}
-        for tail in ("/status", "/template", "/list", "/run", "/jobs/{job_id}", "/jobs/{job_id}/cancel",
+        for tail in ("/status", "/login", "/template", "/list", "/run", "/jobs/{job_id}", "/jobs/{job_id}/cancel",
                      "/download/{job_id}", "/download/{job_id}/report"):
             self.assertIn("/api/tools/dms-invoice-downloader" + tail, paths)
 
@@ -365,3 +418,105 @@ class Registration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SavedSignInAndFixedAddress(unittest.TestCase):
+    """Each suite user may keep their own DMS ID and password (encrypted, never sent back); the address is fixed."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from app.database import Base
+        from app.models import DmsDownloaderLogin, User
+        from app.routers import dms_downloader as routes
+
+        self.routes, self.Login = routes, DmsDownloaderLogin
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine, tables=[User.__table__, DmsDownloaderLogin.__table__])
+        self.db = sessionmaker(bind=engine, expire_on_commit=False)()
+        self.user = User(email="a@rdc.in", password_hash="x", role="user")
+        self.other = User(email="b@rdc.in", password_hash="x", role="user")
+        self.db.add_all([self.user, self.other])
+        self.db.commit()
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        self.token = "a" * 32
+        (folder / f"{self.token}.csv").write_text("Invoice Number\nKM/2026/72\n", encoding="utf-8")
+        self.jobs = []
+        for target, value in ((routes, "_ROOT"), (routes, "SCRATCH_DIR")):
+            patcher = mock.patch.object(target, value, folder)
+            patcher.start(); self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(routes, "submit_job", lambda fn, spec, secret, *a, **k: self.jobs.append((spec, secret)) or "job1")
+        patcher.start(); self.addCleanup(patcher.stop)
+        patcher = mock.patch.dict("os.environ", {"DMS_DOWNLOADER_URL": ""})
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    def _run(self, user_id="HITU", password="", remember=True, user=None):
+        return self.routes.run(self.routes.RunIn(token=self.token, user_id=user_id, password=password, remember=remember),
+                               user or self.user, self.db)
+
+    def _password_used(self):
+        from app import security
+        return security.decrypt(self.jobs[-1][1])
+
+    def test_the_address_is_always_the_real_dms_and_cannot_be_sent(self):
+        self.assertNotIn("url", self.routes.RunIn.model_fields)
+        self._run(password="pw1")
+        self.assertEqual(self.jobs[-1][0]["url"], "https://dms.rdc.in/")
+        self.assertEqual(self.routes.status(self.user, self.db)["dms_url"], "https://dms.rdc.in/")
+
+    def test_a_run_remembers_and_the_next_run_needs_no_password(self):
+        self._run(password="pw1")
+        row = self.db.get(self.Login, self.user.id)
+        self.assertEqual(row.dms_user_id, "HITU")
+        self.assertNotIn("pw1", row.password_encrypted)
+        status = self.routes.status(self.user, self.db)
+        self.assertEqual(status["saved_user_id"], "HITU")
+        self.assertNotIn("pw1", repr(status))
+        self._run(user_id="hitu")                          # blank password, same ID (any case): the saved one is used
+        self.assertEqual(self._password_used(), "pw1")
+
+    def test_saved_sign_ins_belong_to_one_suite_user(self):
+        self._run(password="pw1")
+        self.assertIsNone(self.routes.status(self.other, self.db)["saved_user_id"])
+        with self.assertRaises(self.routes.HTTPException):
+            self._run(user=self.other)                    # another user cannot use it
+
+    def test_another_dms_id_needs_its_password(self):
+        self._run(password="pw1")
+        with self.assertRaises(self.routes.HTTPException) as caught:
+            self._run(user_id="SOMEONE")
+        self.assertIn("password", caught.exception.detail)
+
+    def test_unticking_remember_forgets_and_save_and_forget_buttons_work(self):
+        self._run(password="pw1", remember=False)
+        self.assertIsNone(self.db.get(self.Login, self.user.id))
+        self.routes.save_login(self.routes.LoginIn(user_id="HITU", password="pw2"), self.user, self.db)
+        self._run()
+        self.assertEqual(self._password_used(), "pw2")
+        self._run(password="pw3")                         # a typed password replaces the saved one
+        self._run()
+        self.assertEqual(self._password_used(), "pw3")
+        self.routes.forget_login(self.user, self.db)
+        self.assertIsNone(self.db.get(self.Login, self.user.id))
+        with self.assertRaises(self.routes.HTTPException):
+            self._run()
+
+    def test_a_saved_password_the_server_can_no_longer_read_asks_for_it_again(self):
+        self._run(password="pw1")
+        row = self.db.get(self.Login, self.user.id)
+        row.password_encrypted = "made-with-another-key"
+        self.db.commit()
+        with self.assertRaises(self.routes.HTTPException) as caught:
+            self._run()
+        self.assertIn("Type it again", caught.exception.detail)
+        self.assertIsNone(self.db.get(self.Login, self.user.id))
+
+    def test_saving_without_a_password_needs_one_already_saved_for_that_id(self):
+        with self.assertRaises(self.routes.HTTPException):
+            self.routes.save_login(self.routes.LoginIn(user_id="HITU", password=""), self.user, self.db)

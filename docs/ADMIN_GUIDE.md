@@ -123,12 +123,18 @@ force that person out.
 ## DMS Invoice Downloader
 
 - Give users the app under Users and access. Each user signs in with their own DMS ID on the page; nothing is
-  configured on the server. The DMS address defaults to `https://dms.rdc.in/` and can be changed on the page.
+  configured on the server. The DMS address is fixed to `https://dms.rdc.in/` (users cannot change it; the
+  environment variable `DMS_DOWNLOADER_URL` exists only to point tests at a stand-in).
 - It signs in with Playwright's Chromium (already used by the Invoice Booking Tracker) and always signs out, also
   after a cancel or an error, so the ID is free again. An ID that is signed in elsewhere is refused by the DMS; the
   page says so. Runs go one at a time (job resource `dms-portal`).
-- The password travels to the job encrypted with the server key and is not stored in settings or logs. The zip and
-  report are temporary files, removed after the scratch-cleanup time.
+- A watchdog limits every browser step (4 minutes for starting and signing in, 3 for a search or download). A Chromium
+  that dies without Playwright noticing used to leave a run waiting for ever; now the stuck browser is ended, the run
+  stops with "the browser on the server stopped" and keeps the rows already done in its report.
+- A user may save their own DMS ID and password (table `dms_downloader_logins`, one row per suite user, the password
+  encrypted with the server key, never sent back to a browser). Forgetting it deletes the row. Rotating the server key
+  makes saved passwords unreadable: users then type the password once more. The zip and report are temporary files,
+  removed after the scratch-cleanup time.
 
 ## Audit and maintenance
 

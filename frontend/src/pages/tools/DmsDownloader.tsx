@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Download, FileSpreadsheet, FolderDown, RotateCcw, Upload, X } from 'lucide-react'
+import { CheckCircle2, Download, FileSpreadsheet, FolderDown, RotateCcw, Save, Trash2, Upload, X } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
@@ -7,14 +7,14 @@ import { ErrorBanner } from '@/components/ErrorBanner'
 import { LoadingNotice } from '@/components/LoadingNotice'
 import { PasswordInput } from '@/components/PasswordInput'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
-import { apiUrl, get, post, postForm } from '@/lib/api'
+import { apiUrl, del, get, post, postForm, put } from '@/lib/api'
 import { formatIndianNumber } from '@/lib/regional'
 import { Field, Step, message } from './hsbc/parts'
 
 const BASE = '/tools/dms-invoice-downloader'
-const REMEMBER = 'dms-invoice-downloader:login'      // the address and ID only, never the password
+const OLD_BROWSER_KEY = 'dms-invoice-downloader:login'   // the earlier version kept the ID in the browser: tidied away
 
-interface Status { default_url: string; max_rows: number; max_docs_limit: number }
+interface Status { dms_url: string; max_rows: number; max_docs_limit: number; saved_user_id: string | null }
 interface UploadedList {
   token: string; name: string; sheet: string; count: number; with_vendor: number; first: string[]
   repeats: { row: number; invoice: string }[]; repeat_count: number
@@ -49,16 +49,16 @@ function download(url: string, name: string) {
   a.remove()
 }
 
-function remembered(): { url?: string; user?: string } {
-  try { return JSON.parse(localStorage.getItem(REMEMBER) || '{}') } catch { return {} }
-}
-
 export default function DmsDownloader() {
   const [status, setStatus] = useState<Status | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [url, setUrl] = useState('')
   const [userId, setUserId] = useState('')
   const [password, setPassword] = useState('')
+  const [savedId, setSavedId] = useState<string | null>(null)       // the DMS ID whose password the server keeps for this user
+  const [remember, setRemember] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [saveNote, setSaveNote] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [maxDocs, setMaxDocs] = useState(5)
   const [list, setList] = useState<UploadedList | null>(null)
   const [listBusy, setListBusy] = useState(false)
@@ -75,9 +75,9 @@ export default function DmsDownloader() {
     get<Status>(`${BASE}/status`)
       .then((next) => {
         setStatus(next)
-        const saved = remembered()
-        setUrl(saved.url || next.default_url)
-        setUserId(saved.user || '')
+        setSavedId(next.saved_user_id)
+        setUserId(next.saved_user_id || '')
+        try { localStorage.removeItem(OLD_BROWSER_KEY) } catch { /* private window */ }
       })
       .catch((err) => setLoadError(message(err, 'The page could not be loaded.')))
   }, [])
@@ -108,15 +108,51 @@ export default function DmsDownloader() {
     setPanelShowsError(false)
     setResult(null)
     setJobId(null)
-    try { localStorage.setItem(REMEMBER, JSON.stringify({ url: url.trim(), user: userId.trim() })) } catch { /* private window */ }
+    setSaveNote(null)
+    setSaveError(null)
     try {
       const res = await post<{ job_id: string }>(`${BASE}/run`, {
-        token: list.token, url: url.trim(), user_id: userId.trim(), password, max_docs: maxDocs,
+        token: list.token, user_id: userId.trim(), password, remember, max_docs: maxDocs,
       })
       setJobId(res.job_id)
+      setSavedId(remember ? userId.trim() : null)
+      if (remember) setPassword('')
     } catch (err) {
       setRunError(message(err, 'The run could not be started.'))
       setStarting(false)
+    }
+  }
+
+  async function saveLogin() {
+    setSaving(true)
+    setSaveNote(null)
+    setSaveError(null)
+    try {
+      await put(`${BASE}/login`, { user_id: userId.trim(), password })
+      setSavedId(userId.trim())
+      setPassword('')
+      setRemember(true)
+      setSaveNote('Saved. Next time the DMS ID and password are filled in for you.')
+    } catch (err) {
+      setSaveError(message(err, 'The sign-in could not be saved.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function forgetLogin() {
+    setSaving(true)
+    setSaveNote(null)
+    setSaveError(null)
+    try {
+      await del(`${BASE}/login`)
+      setSavedId(null)
+      setRemember(false)
+      setSaveNote('The saved DMS ID and password are removed.')
+    } catch (err) {
+      setSaveError(message(err, 'The saved sign-in could not be removed.'))
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -135,7 +171,8 @@ export default function DmsDownloader() {
     )
   }
 
-  const ready = !!list && !!url.trim() && !!userId.trim() && !!password
+  const usesSaved = !password && !!savedId && savedId.toLowerCase() === userId.trim().toLowerCase()
+  const ready = !!list && !!userId.trim() && (!!password || usesSaved)
   const counts = result?.counts ?? {}
   const shown = (result?.rows ?? []).filter((r) => !onlyProblems || r.status !== DOWNLOADED)
 
@@ -154,21 +191,42 @@ export default function DmsDownloader() {
           </div>
         </GlassCard>
 
-        <Step n={1} title="DMS sign-in" hint="Used only to sign in for this run, then signed out. The password is not kept.">
-          <div className="grid gap-4 md:grid-cols-3">
-            <Field label="DMS address">
-              <input className="field-control" value={url} disabled={active} aria-label="DMS address"
-                onChange={(e) => setUrl(e.target.value)} placeholder={status.default_url} />
-            </Field>
+        <Step n={1} title="DMS sign-in" hint={`Signs in to ${status.dms_url} for this run only, and signs out at the end.`}>
+          <div className="grid gap-4 md:grid-cols-2">
             <Field label="DMS ID">
               <input className="field-control" value={userId} disabled={active} aria-label="DMS ID" autoComplete="off"
-                onChange={(e) => setUserId(e.target.value)} placeholder="Your DMS user ID" />
+                onChange={(e) => { setUserId(e.target.value); setSaveNote(null) }} placeholder="Your DMS user ID" />
             </Field>
             <Field label="DMS password">
               <PasswordInput className="field-control" value={password} disabled={active} aria-label="DMS password"
-                autoComplete="new-password" onChange={(e) => setPassword(e.target.value)} />
+                autoComplete="new-password" placeholder={usesSaved ? 'Saved - type only to change it' : ''}
+                onChange={(e) => { setPassword(e.target.value); setSaveNote(null) }} />
             </Field>
           </div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <label className="flex items-center gap-2 text-sm text-ink-dim">
+              <input type="checkbox" checked={remember} disabled={active} onChange={(e) => setRemember(e.target.checked)} />
+              Remember my DMS ID and password for next time
+            </label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              {savedId && (
+                <Button variant="secondary" icon={<Trash2 className="h-4 w-4" />} disabled={active || saving} onClick={() => void forgetLogin()}>
+                  Forget saved sign-in
+                </Button>
+              )}
+              <Button variant="secondary" icon={<Save className="h-4 w-4" />} loading={saving}
+                disabled={active || !userId.trim() || (!password && !usesSaved)} onClick={() => void saveLogin()}>
+                Save sign-in
+              </Button>
+            </div>
+          </div>
+          <p className="text-xs leading-5 text-ink-faint">
+            {savedId
+              ? `Saved for your suite account only: DMS ID ${savedId} and its password (kept encrypted on the server, never shown).`
+              : 'Nothing is saved yet. Tick the box (or press Save sign-in) to have the DMS ID and password filled in next time.'}
+          </p>
+          {saveNote && <p className="text-sm text-emerald-600 dark:text-emerald-400" role="status">{saveNote}</p>}
+          {saveError && <ErrorBanner>{saveError}</ErrorBanner>}
           <p className="text-xs leading-5 text-amber-600 dark:text-amber-400">
             The DMS allows one session per ID: sign out of the DMS in your own browser before you start, or the run is refused.
             While it runs, do not sign in to the DMS with the same ID.

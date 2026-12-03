@@ -823,11 +823,21 @@ Route `/tools/dms-invoice-downloader`; page `frontend/src/pages/tools/DmsDownloa
   only; vendor words narrow several matches; more than `max_docs` -> not downloaded), `run()` writes the zip and
   `DMS download report.xlsx` (sheets Report and Summary, real dates). Cancel raises `JobCancelled` inside the portal
   block so sign-out happens first. A sign-in failure before any row is a `JobUserError` with the reason.
+- `Portal` runs every browser step under a `_Watchdog` (limits `SIGN_IN_LIMIT`, `STEP_LIMIT`, `CLOSE_LIMIT`): a
+  Chromium that died without the driver noticing left `new_page()` waiting for ever on the dev PC, so a late step
+  kills the Playwright driver process tree (`_driver_pid()` reads Playwright's private transport, with no fallback)
+  and raises `PortalGone`. `PortalGone` (also any non-timeout Playwright error in a search or download) stops the
+  run; rows done so far stay in the report. A Playwright timeout on one request is only that row's failure.
+- The address is fixed: `dms_url()` = `DMS_DOWNLOADER_URL` (tests only) or `https://dms.rdc.in/`; `RunIn` has no
+  url. Saved sign-in: model `DmsDownloaderLogin` (`dms_downloader_logins`, PK `owner_id`), `PUT/DELETE /login`,
+  `RunIn.remember` (default on: a run saves the ID and typed password; off: deletes the row), a blank password uses
+  the saved one of the same ID. `/status` returns `saved_user_id`, never the password.
 - The password goes into the job args encrypted (`security.encrypt`). Job resource `dms-portal` (one slot, seeded in
   `database.py`). Input: `input_sheet.py` (`Invoice Number` + optional `Vendor Name`, other headings accepted, or a
   bare first column; 1,000 rows).
 - Tests: `tests/test_dms_downloader.py` - includes a stand-in DMS (HTTP server) driven through real Playwright:
-  sign-in, search, download, sign-out, wrong password, ID already signed in. No new libraries.
+  sign-in, search, download, sign-out, wrong password, ID already signed in, a crashed page, a hung browser
+  ended by the watchdog; saved sign-in and fixed address. No new libraries.
 
 ### Ultrafine Cashflow Generator (`ultrafine-cashflow`)
 

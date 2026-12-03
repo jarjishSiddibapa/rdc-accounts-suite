@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import io
 import re
+import threading
+import time
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import quote, urljoin
 
@@ -21,6 +24,73 @@ DEFAULT_URL = "https://dms.rdc.in/"
 
 class PortalError(Exception):
     """The DMS refused or failed; the text is shown to the user."""
+
+
+class PortalGone(PortalError):
+    """The browser on the server died or stopped answering: the run cannot go on (rows done so far are kept)."""
+
+
+# How long one browser step may take before the watchdog ends the stuck browser. Each step has its own Playwright
+# timeout; these limits only catch the case those cannot: a Chromium that dies without the driver noticing, which
+# leaves a call waiting for ever (seen on the dev PC: new_page() never returned).
+SIGN_IN_LIMIT = 240
+STEP_LIMIT = 180
+CLOSE_LIMIT = 60
+
+
+class _Watchdog:
+    """Ends the Playwright driver (and its browser) when the step in progress runs past its limit.
+
+    Killing the driver closes its pipe, so the blocked Playwright call returns with an error instead of hanging.
+    """
+
+    def __init__(self, kill):
+        self._kill = kill
+        self._lock = threading.Lock()
+        self._deadline: float | None = None
+        self._done = threading.Event()
+        self.fired = False
+        threading.Thread(target=self._watch, name="dms-portal-watchdog", daemon=True).start()
+
+    def arm(self, seconds: float) -> None:
+        with self._lock:
+            self._deadline = time.monotonic() + seconds
+
+    def disarm(self) -> None:
+        with self._lock:
+            self._deadline = None
+
+    def stop(self) -> None:
+        self._done.set()
+
+    def _watch(self) -> None:
+        while not self._done.wait(1):
+            with self._lock:
+                late = self._deadline is not None and time.monotonic() > self._deadline
+                if late:
+                    self._deadline = None
+            if late:
+                self.fired = True
+                try:
+                    self._kill()
+                except Exception:
+                    pass
+
+
+def _kill_tree(pid: int | None) -> None:
+    if not pid:
+        return
+    import psutil
+
+    try:
+        root = psutil.Process(pid)
+    except psutil.Error:
+        return
+    for proc in [*root.children(recursive=True), root]:
+        try:
+            proc.kill()
+        except psutil.Error:
+            pass
 
 
 @dataclass
@@ -97,6 +167,32 @@ class Portal:
         self.url = url if url.endswith("/") else url + "/"
         self.user_id, self.password, self.login_timeout = user_id, password, login_timeout
         self._pw = self._browser = self._context = self.page = None
+        self._watchdog: _Watchdog | None = None
+
+    def _driver_pid(self) -> int | None:
+        try:
+            return self._pw._impl_obj._connection._transport._proc.pid      # Playwright's own driver process
+        except Exception:
+            return None
+
+    @contextmanager
+    def _limit(self, seconds: float, doing: str):
+        """Run one browser step under the watchdog; a step it had to end becomes PortalGone."""
+        dog = self._watchdog
+        if dog is not None:
+            dog.arm(seconds)
+        try:
+            yield
+        except PortalError:
+            raise
+        except Exception as exc:
+            if dog is not None and dog.fired:
+                raise PortalGone(f"The browser on the server stopped answering while {doing} and was ended. "
+                                 "Run it again.") from exc
+            raise
+        finally:
+            if dog is not None:
+                dog.disarm()
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
@@ -104,16 +200,27 @@ class Portal:
         from app.services.invoice_booking_tracker.monitor import ACCOUNT_IN_USE_ERROR_PREFIX, _login
 
         self._pw = sync_playwright().start()
+        self._watchdog = _Watchdog(lambda: _kill_tree(self._driver_pid()))
         try:
-            self._browser = self._pw.chromium.launch(headless=True)
-            self._context = self._browser.new_context(viewport={"width": 1440, "height": 1000}, accept_downloads=True)
-            self.page = self._context.new_page()
             try:
-                self.page.goto(self.url, wait_until="domcontentloaded", timeout=60_000)
+                with self._limit(SIGN_IN_LIMIT, "starting"):
+                    self._browser = self._pw.chromium.launch(headless=True)
+                    self._context = self._browser.new_context(viewport={"width": 1440, "height": 1000}, accept_downloads=True)
+                    self.page = self._context.new_page()
+            except PortalError:
+                raise
+            except Exception as exc:
+                raise PortalGone(f"The browser on the server could not be started ({type(exc).__name__}). Run it again.") from exc
+            try:
+                with self._limit(SIGN_IN_LIMIT, "opening the DMS"):
+                    self.page.goto(self.url, wait_until="domcontentloaded", timeout=60_000)
+            except PortalGone:
+                raise
             except Exception as exc:
                 raise PortalError(f"The DMS at {self.url} could not be opened from the server ({type(exc).__name__}).") from exc
             try:
-                _login(self.page, self.user_id, self.password, self.login_timeout)
+                with self._limit(SIGN_IN_LIMIT, "signing in"):
+                    _login(self.page, self.user_id, self.password, self.login_timeout)
             except RuntimeError as exc:
                 text = str(exc)
                 if text.startswith(ACCOUNT_IN_USE_ERROR_PREFIX):
@@ -123,9 +230,11 @@ class Portal:
                     raise PortalError("The DMS did not accept the sign-in. Check the DMS ID and password (an expired "
                                       "password also stops it).") from exc
                 raise PortalError(f"Signing in to the DMS failed: {text}") from exc
+            except PortalError:
+                raise
             except Exception as exc:     # the browser itself failed (for example the page crashed): say so plainly
-                raise PortalError(f"Signing in to the DMS failed: the browser on the server stopped "
-                                  f"({type(exc).__name__}). Run it again.") from exc
+                raise PortalGone(f"Signing in to the DMS failed: the browser on the server stopped "
+                                 f"({type(exc).__name__}). Run it again.") from exc
         except BaseException:
             self.close()
             raise
@@ -137,8 +246,11 @@ class Portal:
     def close(self) -> None:
         from app.services.invoice_booking_tracker.monitor import _logout
 
+        dog = self._watchdog
+        if dog is not None:
+            dog.arm(CLOSE_LIMIT)          # signing out and closing may not hang either
         try:
-            if self._context is not None:
+            if self._context is not None and not (dog is not None and dog.fired):
                 signed_out = False
                 for page in reversed(self._context.pages):
                     if not page.is_closed() and _logout(page):   # free the single DMS session for the person using this ID
@@ -160,24 +272,44 @@ class Portal:
                         closer()
                 except Exception:
                     pass
+            if dog is not None:
+                dog.stop()
+                if dog.fired:
+                    _kill_tree(self._driver_pid())       # make sure nothing of a stuck browser is left behind
             self._pw = self._browser = self._context = self.page = None
+            self._watchdog = None
 
     def _signed_out(self, response) -> bool:
         url = (response.url or "").lower()
         return "/console" not in url and ("login" in url or url.rstrip("/") == self.url.rstrip("/").lower())
 
+    def _call(self, seconds: float, doing: str, fn):
+        """One request through the browser: a timeout is that row's problem, a dead browser ends the run."""
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+        try:
+            with self._limit(seconds, doing):
+                return fn()
+        except PortalError:
+            raise
+        except PlaywrightTimeout as exc:
+            raise PortalError(f"the DMS did not answer in time while {doing}") from exc
+        except Exception as exc:
+            raise PortalGone(f"The browser on the server stopped while {doing} ({type(exc).__name__}).") from exc
+
     def search(self, text: str) -> tuple[int | None, list[Hit]]:
-        response = self.page.request.get(urljoin(self.url, "console/search?txtSearch=" + quote(text, safe="")), timeout=60_000)
+        response = self._call(STEP_LIMIT, "searching", lambda: self.page.request.get(
+            urljoin(self.url, "console/search?txtSearch=" + quote(text, safe="")), timeout=60_000))
         if response.status != 200:
             raise PortalError(f"The DMS search answered HTTP {response.status}")
         if self._signed_out(response):
             raise PortalError("The DMS ended the session (signed out) during the run")
-        return parse_search(response.text())
+        return parse_search(self._call(STEP_LIMIT, "searching", response.text))
 
     def download(self, hit: Hit) -> list[tuple[str, bytes]]:
-        response = self.page.request.post(
+        response = self._call(STEP_LIMIT, "downloading", lambda: self.page.request.post(
             urljoin(self.url, "console/bulkdownload"),
-            form={"chkDocumentId": hit.doc_id, "_CSRF_": hit.csrf, "classid": hit.class_id}, timeout=120_000)
+            form={"chkDocumentId": hit.doc_id, "_CSRF_": hit.csrf, "classid": hit.class_id}, timeout=120_000))
         if response.status != 200:
             raise PortalError(f"the DMS answered HTTP {response.status}")
-        return unpack(response.body(), response.headers.get("content-type", ""), hit.file_name)
+        return unpack(self._call(STEP_LIMIT, "downloading", response.body), response.headers.get("content-type", ""), hit.file_name)

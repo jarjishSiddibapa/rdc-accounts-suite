@@ -1,17 +1,20 @@
 """DMS Invoice Downloader (``/tools/dms-invoice-downloader``).
 
-  GET  /status                 limits and the default DMS address
+  GET  /status                 limits, the DMS address, and the user's saved DMS ID (never the password)
+  PUT  /login, DELETE /login   save or forget the user's own DMS ID and password
   GET  /template               the blank Excel input format
   POST /list                   read an uploaded list -> token, count, repeats
-  POST /run                    DMS address, DMS ID, password, list token -> background job
+  POST /run                    DMS ID, password (or the saved one), list token -> background job
   GET  /jobs/{id}, POST /jobs/{id}/cancel, GET /download/{id} (zip), GET /download/{id}/report (xlsx)
 
-The password is used only to sign in for that run: it travels to the job encrypted with the server key and is
-never written to a settings table or a log.
+The DMS address is fixed (https://dms.rdc.in/); only the environment variable DMS_DOWNLOADER_URL can point it
+elsewhere, for tests. A saved password is kept per suite user, encrypted with the server key, and is never sent
+back to a browser; the password reaches the job encrypted too and is never written to a log.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from pathlib import Path
@@ -19,12 +22,14 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.orm import Session
 
 from app import security
 from app.auth import get_current_user
 from app.config import SCRATCH_DIR
+from app.database import get_db
 from app.jobs import JobUserError, cancel_job, get_job, submit_job
-from app.models import User
+from app.models import DmsDownloaderLogin, User
 from app.permissions import require_app_access
 from app.regional import today_ist
 from app.services.dms_downloader import engine, input_sheet
@@ -43,9 +48,72 @@ _SUFFIXES = {".xlsx", ".xlsm", ".xlsb", ".csv"}
 MAX_DOCS_LIMIT = 50
 
 
+def dms_url() -> str:
+    """The one DMS this app signs in to. Users cannot change it; DMS_DOWNLOADER_URL exists only for tests."""
+    value = (os.environ.get("DMS_DOWNLOADER_URL") or "").strip() or DEFAULT_URL
+    return value if value.endswith("/") else value + "/"
+
+
+def _saved(db: Session, user: User) -> DmsDownloaderLogin | None:
+    row = db.get(DmsDownloaderLogin, user.id)
+    return row if row is not None and not row.is_deleted else None
+
+
+def _clean_id(value: str) -> str:
+    value = (value or "").strip()
+    if not value:
+        raise ValueError("Type the DMS ID.")
+    return value
+
+
 @router.get("/status")
-def status():
-    return {"default_url": DEFAULT_URL, "max_rows": input_sheet.MAX_ROWS, "max_docs_limit": MAX_DOCS_LIMIT}
+def status(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    saved = _saved(db, user)
+    return {"dms_url": dms_url(), "max_rows": input_sheet.MAX_ROWS, "max_docs_limit": MAX_DOCS_LIMIT,
+            "saved_user_id": saved.dms_user_id if saved else None}
+
+
+class LoginIn(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=120)
+    password: str = Field("", max_length=300)        # blank keeps the saved password of the same DMS ID
+
+    @field_validator("user_id")
+    @classmethod
+    def _user(cls, value: str) -> str:
+        return _clean_id(value)
+
+
+def _store(db: Session, user: User, dms_user_id: str, password: str) -> None:
+    """Save the user's DMS ID and password; a blank password keeps the saved one when the DMS ID is the same."""
+    row = db.get(DmsDownloaderLogin, user.id)
+    if not password:
+        if row is None or row.is_deleted or row.dms_user_id.casefold() != dms_user_id.casefold():
+            raise HTTPException(status_code=400, detail="Type the DMS password to save it.")
+        row.dms_user_id = dms_user_id
+    elif row is None:
+        db.add(DmsDownloaderLogin(owner_id=user.id, dms_user_id=dms_user_id, password_encrypted=security.encrypt(password)))
+    else:
+        row.dms_user_id, row.password_encrypted, row.is_deleted = dms_user_id, security.encrypt(password), False
+    db.commit()
+
+
+def _forget(db: Session, user: User) -> None:
+    row = db.get(DmsDownloaderLogin, user.id)
+    if row is not None:
+        db.delete(row)                      # a forgotten password is really gone, not archived
+        db.commit()
+
+
+@router.put("/login")
+def save_login(body: LoginIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _store(db, user, body.user_id, body.password)
+    return {"saved_user_id": body.user_id}
+
+
+@router.delete("/login")
+def forget_login(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _forget(db, user)
+    return {"saved_user_id": None}
 
 
 @router.get("/template")
@@ -80,26 +148,15 @@ def upload_list(file: UploadFile = File(...)):
 
 class RunIn(BaseModel):
     token: str = Field(..., max_length=40)
-    url: str = Field(DEFAULT_URL, max_length=300)
     user_id: str = Field(..., min_length=1, max_length=120)
-    password: str = Field(..., min_length=1, max_length=300)
+    password: str = Field("", max_length=300)        # blank: use the saved password of this DMS ID
+    remember: bool = True                            # save this DMS ID and password for next time (off: forget them)
     max_docs: int = Field(5, ge=1, le=MAX_DOCS_LIMIT)
-
-    @field_validator("url")
-    @classmethod
-    def _url(cls, value: str) -> str:
-        value = value.strip()
-        if not re.match(r"^https?://[^\s/]+", value, re.IGNORECASE):
-            raise ValueError("The DMS address must start with https:// (for example https://dms.rdc.in/).")
-        return value if value.endswith("/") else value + "/"
 
     @field_validator("user_id")
     @classmethod
     def _user(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Type the DMS ID.")
-        return value
+        return _clean_id(value)
 
 
 def _list_file(token: str) -> tuple[Path, str]:
@@ -134,18 +191,32 @@ def _run_job(spec: dict, secret: str, output_path: str, report_path: str, progre
 
 
 @router.post("/run")
-def run(body: RunIn, user: User = Depends(get_current_user)):
+def run(body: RunIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     path, name = _list_file(body.token)
     try:
         _, rows, _ = input_sheet.read_input(path.read_bytes(), name)
     except input_sheet.InputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    spec = {"url": body.url, "user_id": body.user_id, "rows": rows, "input_name": name, "max_docs": body.max_docs}
+    saved = _saved(db, user)
+    if body.password:
+        secret = security.encrypt(body.password)
+    elif saved is not None and saved.dms_user_id.casefold() == body.user_id.casefold():
+        if not security.decrypt(saved.password_encrypted):        # the server key changed since it was saved
+            _forget(db, user)
+            raise HTTPException(status_code=400, detail="The saved DMS password can no longer be read. Type it again.")
+        secret = saved.password_encrypted
+    else:
+        raise HTTPException(status_code=400, detail="Type the DMS password.")
+    if body.remember:
+        _store(db, user, body.user_id, body.password)
+    elif saved is not None:
+        _forget(db, user)
+    spec = {"url": dms_url(), "user_id": body.user_id, "rows": rows, "input_name": name, "max_docs": body.max_docs}
     # directly in the scratch folder: the sweeper judges a folder by its newest entry, and a run's files are their own
     token = uuid.uuid4().hex
     output = SCRATCH_DIR / f"dms-invoices-{token}.zip"
     report = SCRATCH_DIR / f"dms-invoices-{token}.xlsx"
-    job_id = submit_job(_run_job, spec, security.encrypt(body.password), str(output), str(report), owner_id=user.id)
+    job_id = submit_job(_run_job, spec, secret, str(output), str(report), owner_id=user.id)
     return {"job_id": job_id}
 
 

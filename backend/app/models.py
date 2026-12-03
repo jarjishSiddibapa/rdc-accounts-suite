@@ -633,3 +633,18 @@ class TrialBalanceUploadToken(Base):
 # See deployment/mysql/20260918_remove_it_po_lookup.sql for the optional
 # migration to actually drop them once that data is confirmed no longer
 # needed.
+
+
+class DmsDownloaderLogin(Base):
+    """A user's own saved DMS sign-in for the DMS Invoice Downloader (one row per suite user).
+
+    The password is encrypted with the server key and is never sent back to a browser.
+    """
+
+    __tablename__ = "dms_downloader_logins"
+
+    owner_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    dms_user_id = Column(String(120), nullable=False)
+    password_encrypted = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    is_deleted = Column(Boolean, default=False, nullable=False, index=True)
