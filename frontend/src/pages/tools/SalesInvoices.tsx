@@ -10,7 +10,7 @@ import { DatePicker } from '@/components/TemporalPicker'
 import { apiUrl, get, post, postForm } from '@/lib/api'
 import { formatIndianDate, formatIndianDateTime, formatIndianNumber } from '@/lib/regional'
 import {
-  BASE, isEmptySelection, lastAllowedEnd, periods, selectionOf, type Chip, type PdfMaker, type Preview, type RunResult, type Status, type UploadedList,
+  BASE, isEmptySelection, periods, selectionOf, type Chip, type PdfMaker, type Preview, type RunResult, type Status, type UploadedList,
 } from '@/lib/salesInvoices'
 import { Field, Step, message } from './hsbc/parts'
 import { CustomerNames } from './sales-invoices/CustomerNames'
@@ -84,9 +84,7 @@ export default function SalesInvoices() {
     [numbersText, codesText, chips, list, pdfMaker, start, end],
   )
   const empty = isEmptySelection(selection)
-  const latestEnd = start && status ? lastAllowedEnd(start, status.max_period_months) : undefined
-  const tooLong = !!(latestEnd && end && end > latestEnd)
-  const badDates = !start || !end || end < start || tooLong
+  const badDates = !start || !end || end < start
 
   // Anything that changes the choice makes an earlier check out of date.
   useEffect(() => { setPreview(null); setCheckError(null) }, [selection])
@@ -248,10 +246,10 @@ export default function SalesInvoices() {
           </div>
         </Step>
 
-        <Step n={2} title="Invoice dates" hint={`Only invoices whose ERP invoice date is inside this period are made. The period can be at most ${status?.max_period_months ?? 6} months.`}>
+        <Step n={2} title="Invoice dates" hint="Only invoices whose ERP invoice date is inside this period are made. Any period can be chosen.">
           <div className="grid gap-4 sm:grid-cols-2 lg:max-w-xl">
             <Field label="From"><DatePicker value={start} max={end || undefined} disabled={active} onValueChange={setStart} aria-label="From date" /></Field>
-            <Field label="To"><DatePicker value={end} min={start || undefined} max={latestEnd} disabled={active} onValueChange={setEnd} aria-label="To date" /></Field>
+            <Field label="To"><DatePicker value={end} min={start || undefined} disabled={active} onValueChange={setEnd} aria-label="To date" /></Field>
           </div>
           <div className="flex flex-wrap gap-2">
             {periods(status.today).map((p) => (
@@ -260,11 +258,6 @@ export default function SalesInvoices() {
             ))}
           </div>
           {start && end && end < start && <p className="text-xs text-red-500">The To date is before the From date.</p>}
-          {tooLong && latestEnd && (
-            <p className="text-xs text-red-500" data-testid="sales-invoices-period-too-long">
-              The dates can be at most {status?.max_period_months} months apart: from {formatIndianDate(start)} the latest To date is {formatIndianDate(latestEnd)}.
-            </p>
-          )}
         </Step>
 
         <Step n={3} title="Check and make" hint="Check shows who the names match and how many invoices a run would make. Making them takes a few minutes for a big list.">

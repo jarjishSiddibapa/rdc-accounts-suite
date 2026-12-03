@@ -660,30 +660,16 @@ class Registration(unittest.TestCase):
 
 
 class DateWindow(unittest.TestCase):
-    """The From - To window is at most six months."""
+    """Any From - To period is accepted; only To before From is refused."""
 
     def window(self, start, end):
         from app.routers.sales_invoices import SelectionIn
         return SelectionIn(numbers=["A"], start=start, end=end)
 
-    def test_latest_end_is_six_months_later_minus_a_day(self):
-        from datetime import date
-        from app.routers.sales_invoices import last_allowed_end
-        for start, end in [("2026-01-01", "2026-06-30"), ("2026-11-05", "2027-05-04"), ("2026-08-31", "2027-02-27"),
-                           ("2026-12-31", "2027-06-29"), ("2024-08-31", "2025-02-27"), ("2026-03-31", "2026-09-29")]:
-            self.assertEqual(last_allowed_end(date.fromisoformat(start)), date.fromisoformat(end), start)
-
-    def test_a_window_inside_six_months_is_accepted(self):
-        self.window("2026-01-01", "2026-06-30")
+    def test_any_period_is_accepted(self):
         self.window("2026-11-05", "2026-11-05")
-
-    def test_a_longer_window_is_refused_with_the_latest_date_named(self):
-        from pydantic import ValidationError
-        with self.assertRaises(ValidationError) as caught:
-            self.window("2026-01-01", "2026-07-01")
-        self.assertIn("30-06-2026", str(caught.exception))
-        with self.assertRaises(ValidationError):
-            self.window("2020-01-01", "2026-01-01")
+        self.window("2026-01-01", "2026-07-01")
+        self.window("2010-04-01", "2026-12-03")
 
     def test_to_before_from_is_still_refused(self):
         from pydantic import ValidationError
