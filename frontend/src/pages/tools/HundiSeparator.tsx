@@ -5,7 +5,8 @@ import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { FileDropzone } from '@/components/FileDropzone'
-import { apiUrl, postForm } from '@/lib/api'
+import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
+import { apiUrl, get, post, postForm } from '@/lib/api'
 import { EXCEL_ACCEPT } from '@/lib/fileTypes'
 import { formatIndianNumber } from '@/lib/regional'
 import { Field, Step, message } from './hsbc/parts'
@@ -18,6 +19,13 @@ interface Counts { rows: number; neft: number; ft: number; other: number; blank:
 interface Result {
   token: string; file_name: string; download_name: string; sheet: string; heading_row: number | null
   sheets_with_column: string[]; added_headings: string[]; counts: Counts; preview: PreviewRow[]; preview_limit: number
+}
+
+interface JobResponse { status: JobStatus; progress: number; phase: string; result: Result | null; error: string | null }
+
+async function pollFill(jobId: string): Promise<JobState<Result>> {
+  const job = await get<JobResponse>(`${BASE}/jobs/${jobId}`)
+  return { status: job.status, progress: (job.progress ?? 0) * 100, phase: job.phase, result: job.result ?? undefined, error: job.error ?? undefined }
 }
 
 function download(url: string, name: string) {
@@ -43,21 +51,36 @@ export default function HundiSeparator() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<Result | null>(null)
+  const [jobId, setJobId] = useState<string | null>(null)
 
   async function process(next: File, sheet?: string) {
     setBusy(true)
     setError(null)
+    setJobId(null)
     try {
       const form = new FormData()
       form.append('file', next)
       if (sheet) form.append('sheet', sheet)
-      setResult(await postForm<Result>(`${BASE}/process`, form))
+      const reply = await postForm<{ job_id: string }>(`${BASE}/process`, form)
+      setJobId(reply.job_id)          // the progress bar takes over; busy ends when the job does
     } catch (err) {
       setResult(null)
       setError(message(err, 'The file could not be read.'))
-    } finally {
       setBusy(false)
     }
+  }
+
+  function finished(next: Result | undefined) {
+    setResult(next ?? null)
+    setJobId(null)
+    setBusy(false)
+  }
+
+  function failed(text: string) {
+    setResult(null)
+    setError(text)
+    setJobId(null)
+    setBusy(false)
   }
 
   function choose(files: File[]) {
@@ -71,6 +94,8 @@ export default function HundiSeparator() {
     setFile(null)
     setResult(null)
     setError(null)
+    setJobId(null)
+    setBusy(false)
   }
 
   const counts = result?.counts
@@ -109,7 +134,19 @@ export default function HundiSeparator() {
             onFilesSelected={choose}
             onRemove={busy ? undefined : startAgain}
           />
-          {busy && <p className="text-sm text-ink-dim" role="status">Filling in the statement…</p>}
+          {busy && !jobId && <p className="text-sm text-ink-dim" role="status">Uploading the statement…</p>}
+          {jobId && (
+            <ProgressPanel<Result>
+              jobId={jobId}
+              poller={pollFill}
+              onDone={finished}
+              onError={failed}
+              onCancel={async () => {
+                await post(`${BASE}/jobs/${jobId}/cancel`)
+                startAgain()
+              }}
+            />
+          )}
           {error && <ErrorBanner>{error}</ErrorBanner>}
           {result && result.sheets_with_column.length > 1 && file && (
             <Field label="Sheet"

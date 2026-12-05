@@ -189,7 +189,8 @@ HUNDI number into **ERP Doc No**, both read from the row's **Transaction Descrip
 1. Upload the HDFC statement exactly as downloaded (`.xls`), or saved as `.xlsx`. The three columns are found by
    their headings, on the first sheet that has a Transaction Description column (choose another sheet in the
    **Sheet** box when several have it). **Download input format** shows the layout with made-up rows.
-2. The result shows at once: how many HUNDI numbers were filled, the NEFT, FT and other rows, and the filled rows
+2. A progress bar shows each step (opening, splitting, writing row x of y, saving) with **Cancel**. The result
+   then shows how many HUNDI numbers were filled, the NEFT, FT and other rows, and the filled rows
    with their row number in the statement. **Download the filled statement** gives the same statement as `.xlsx`
    (named "<your file> - HUNDI filled.xlsx"): every sheet, cell, date and format as it was, with the two columns
    filled. The bank's misspelt heading "Bank Pafrty Name" is written as **Bank Party Name**. When a statement has
@@ -204,6 +205,22 @@ What is filled (the fields are separated by " - "):
   stays empty, and the page says why.
 - Every other row (RTGS, IMPS, ACH, cheques, `FT-...` transfers) is left exactly as it was.
 - The file comes back as `.xlsx`, also for an `.xls` upload; Excel opens it the same way.
+
+### RDC Bank Reco Application
+
+The RDC General Ledger Reconciliation workbook (Manish sir's reco script), straight from the ERP.
+
+1. **Bank account**: start typing the number, name or bank and pick from the suggestions (all bank accounts in the
+   ERP; closed ones are marked).
+2. **Cut-off date**: pick it in the calendar (it starts on the last day of last month; it cannot be after today).
+   The period is the one the date falls in.
+3. **Bank statement closing balance** on that date, e.g. `-12345678.90` (commas are fine; negative for an overdraft).
+4. **Run the reconciliation**. The progress bar shows the % done, which ERP queries are running and the time left;
+   **Cancel** stops it. A run takes about 20-30 seconds (the script took about 11 minutes).
+5. The result shows the same summary as the script (GL cash account balance, closing balance, received not credited,
+   cheques not cleared, journals, adjusted balance and the DIFFERENCE), the lines on each sheet and what each rule
+   removed. **Download the workbook** gives "RDC GL Reconciliation - <account> - cut-off <date>.xlsx": the same sheets,
+   rows, amounts and totals as the script.
 
 ## IOCL monitor
 

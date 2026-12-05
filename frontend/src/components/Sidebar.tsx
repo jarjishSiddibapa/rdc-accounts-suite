@@ -101,6 +101,7 @@ const mainNav: NavItem[] = [
   { to: '/tools/sales-invoices', label: 'RDC Sales Invoice Generator', icon: FileStack, appKey: 'sales-invoices' },
   { to: '/tools/dms-invoice-downloader', label: 'DMS Invoice Downloader', icon: FolderDown, appKey: 'dms-invoice-downloader' },
   { to: '/tools/hundi-party-separator', label: 'RDC HUNDI number & Party Name Separator', icon: Split, appKey: 'hundi-party-separator' },
+  { to: '/tools/bank-reco', label: 'RDC Bank Reco Application', icon: Landmark, appKey: 'bank-reco' },
 ]
 
 interface SidebarProps {

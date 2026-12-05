@@ -31,6 +31,7 @@ LAN-hosted FastAPI and React application. The current suite contains:
 17. RDC Sales Invoice Generator (stable key: `sales-invoices`)
 18. DMS Invoice Downloader (stable key: `dms-invoice-downloader`)
 19. RDC HUNDI number & Party Name Separator (stable key: `hundi-party-separator`)
+20. RDC Bank Reco Application (stable key: `bank-reco`)
 
 It also contains authentication, user and application-access administration,
 central email settings/default recipients, mapping administration, audit logs,
@@ -860,12 +861,36 @@ Route `/tools/hundi-party-separator`; page `frontend/src/pages/tools/HundiSepara
     borders, number formats, widths, heights, merges, frozen panes and real dates. Writing `.xls` back would need
     xlwt, which is not a dependency (and must not be added), so the output is always `.xlsx`.
   - `.xlsx`/`.xlsm`: openpyxl, in place. CSV/HTML/`.xlsb`/a one-column list: `tabular_input` grid, written plainly.
-- Synchronous: `POST /process` (multipart `file`, optional `sheet`) runs in the thread pool and returns counts, the
-  first 200 filled rows (with their Excel row) and a token; a statement without NEFT/FT rows is a 400 with a message.
+- Background job (`_run_job` in `_ALLOWED_TASKS`): `POST /process` (multipart `file`, optional `sheet`) saves the
+  upload and returns `{job_id}`; `GET /jobs/{id}` / `POST /jobs/{id}/cancel`. `fill_statement(progress_cb=)` reports
+  steps (throttled to 4/s, capped at 0.99); the upload folder is removed when the job ends. The result holds counts,
+  the first 200 filled rows (with their Excel row) and a token; a statement without NEFT/FT rows is a job error.
   `GET /download/{token}` gives "<upload stem> - HUNDI filled.xlsx" (per-user folder, 24 h); `GET /template` is the
   statement layout with made-up rows.
 - Tests: `tests/test_hundi_separator.py` (made-up descriptions only; the `.xls` copy is tested on the
   `aging_sample.xls` fixture; never commit a real bank statement).
+
+### RDC Bank Reco Application (`bank-reco`)
+
+Port of `nagesh-sir-invoice-details/manish-sir-reco/reco.py` (RDC General Ledger Reconciliation with Manish sir's
+rules). Route `/tools/bank-reco`; page `frontend/src/pages/tools/BankReco.tsx`; router `app/routers/bank_reco.py`
+(`GET /accounts` (10-min cache), `POST /run` {account, cutoff ISO, closing}, `GET /jobs/{id}`, `POST /jobs/{id}/cancel`,
+`GET /download/{id}`); code in `app/services/bank_reco/`: `queries.sql` (captured ERP SQL, verbatim), `sql.py`,
+`rules.py` (verbatim port of the rules), `workbook.py`, `engine.py`. Job resource `oracle-gst`.
+
+- **Output must match the script exactly** (user's rule, 5 Dec 2026: "zero room for error"). Verified on the real
+  ERP (a real bank account, cut-off 30-Nov-2026): raw rows of all 17 queries equal, every cell of every data sheet equal,
+  every number cell's stored text equal, same widths/formats/freeze/filters. The only intended difference is the
+  payments SQL text on the SQL sheet. Do not change rules, columns, labels or sums without re-running that comparison.
+- Speed (11 min -> about 20 s): `sql.fast_payments()` restricts each E2 list of the payments SQL to this bank
+  account's checks with the status the outer part keeps, adds `application_id = 200` (Payables, the only app with
+  entity AP_PAYMENTS) in parts 1-2, and reads part 2's global latest event once; the 8 report queries run in parallel
+  threads (one connection each); status lookups go in lists of 900, up to 3 at a time.
+- Workbook via xlsxwriter, made to store what the script's openpyxl stores: numbers written with `%.16g`
+  (`_ExactNumbers`), totals with built-in `sum()` (compensated, as the script), widths via `set_column_pixels(w*7)`.
+- Known script ambiguity, kept as is: `je_info` is keyed by (journal name, line, effective date) with no ORDER BY;
+  433 keys belong to two journals, so the last row Oracle returns wins (same in the script).
+- Tests: `tests/test_bank_reco.py` (made-up rows only; never commit ERP output or the comparison pickles).
 
 ### Ultrafine Cashflow Generator (`ultrafine-cashflow`)
 

@@ -245,10 +245,27 @@ class Routes(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.user = User(id=7, email="a@rdc.in", password_hash="x", role="user")
         self.other = User(id=8, email="b@rdc.in", password_hash="x", role="user")
+        self.progress = []
+        self.jobs = []
+
+        def submit(fn, *args, owner_id):  # the job runs at once here, as the worker would run it
+            self.jobs.append((fn.__name__, owner_id))
+            try:
+                return {"result": fn(*args, progress_cb=lambda f, p: self.progress.append((f, p)))}
+            except self.routes.JobUserError as exc:
+                return {"error": str(exc)}
+
+        patcher = mock.patch.object(routes, "submit_job", submit)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _upload(self, name, data: bytes, sheet=None, user=None):
+        """-> the finished job's result; a job error is raised as JobUserError."""
         upload = self.UploadFile(filename=name, file=io.BytesIO(data))
-        return asyncio.run(self.routes.process(upload, sheet, user or self.user))
+        job = asyncio.run(self.routes.process(upload, sheet, user or self.user))["job_id"]
+        if "error" in job:
+            raise self.routes.JobUserError(job["error"])
+        return job["result"]
 
     def test_registered_under_its_app_key(self):
         from app import main, permissions
@@ -257,7 +274,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(permissions.APP_LABELS["hundi-party-separator"], "RDC HUNDI number & Party Name Separator")
         self.assertIs(main.hundi_separator.router, self.routes.router)
         paths = {getattr(r, "path", "") for r in self.routes.router.routes}
-        for tail in ("/template", "/process", "/download/{token}"):
+        for tail in ("/template", "/process", "/jobs/{job_id}", "/jobs/{job_id}/cancel", "/download/{token}"):
             self.assertIn("/api/tools/hundi-party-separator" + tail, paths)
 
     def test_process_then_download(self):
@@ -275,6 +292,45 @@ class Routes(unittest.TestCase):
         self.assertEqual((ws["E3"].value, ws["E4"].value, ws["G4"].value, ws.max_row),
                          ("Bank Party Name", "SAMPLE TRADERS", 1001260000123, 8))
         self.assertEqual([p.name for p in (self.dir / "7").iterdir() if p.name.startswith("in_")], [])  # upload removed
+        # it ran as a background job of this user, and the progress went up to 100%
+        self.assertEqual(self.jobs, [("_run_job", 7)])
+        fractions = [f for f, _p in self.progress]
+        self.assertEqual(fractions, sorted(fractions))
+        self.assertEqual(self.progress[-1], (1.0, "The statement is filled"))
+        self.assertTrue(any(p.startswith("Saving the filled statement") for _f, p in self.progress))
+
+    def test_an_xls_reports_its_rows_as_it_writes_them(self):
+        import xlrd
+
+        from app.services.hundi_separator import statement as st
+
+        src = FIXTURES / "aging_sample.xls"
+        sheet = xlrd.open_workbook(str(src), formatting_info=True).sheet_by_index(0)
+        layout = st.Layout(heading_row=0, desc_col=0, party_col=None, doc_col=None, last_heading_col=sheet.ncols - 1)
+        progress = []
+        with mock.patch.object(st, "_layout", side_effect=lambda rows: layout), \
+                mock.patch.object(st.time, "monotonic", side_effect=range(10**6)):  # every report goes through
+            st.fill_statement(src, self.dir / "aging.xlsx", progress_cb=lambda f, p: progress.append((f, p)))
+        phases = [p for _f, p in progress]
+        self.assertEqual(phases[0], "Opening the statement...")
+        self.assertIn(f"Writing the filled statement: row 1 of", " ".join(phases))
+        self.assertEqual(phases[-1], "Saving the filled statement...")
+        self.assertEqual([f for f, _p in progress], sorted(f for f, _p in progress))
+        self.assertLess(max(f for f, _p in progress), 1.0)
+
+    def test_progress_reports_are_thinned_out(self):
+        from app.services.hundi_separator import statement as st
+
+        seen = []
+        with mock.patch.object(st.time, "monotonic", side_effect=[0.0, 0.1, 0.2, 0.3, 0.4]):
+            p = st._Progress(lambda f, ph: seen.append(ph))
+            p(0.1, "Writing: row 1")
+            p(0.2, "Writing: row 2")        # 0.1 s later, same step: skipped
+            p(0.3, "Saving...")             # a new step always goes through
+            p(0.4, "Saving...")             # 0.1 s later: skipped
+            p(0.5, "Writing: row 3")        # a new step again
+        self.assertEqual(seen, ["Writing: row 1", "Saving...", "Writing: row 3"])
+        st._Progress(None)(0.5, "nothing happens without a callback")
 
     def test_another_user_cannot_download_it(self):
         result = self._upload("a.csv", f"Transaction Description\n{NEFT}\n".encode())
@@ -288,17 +344,33 @@ class Routes(unittest.TestCase):
         with self.assertRaises(self.routes.HTTPException) as caught:
             self._upload("notes.pdf", b"%PDF-1.4")
         self.assertEqual(caught.exception.status_code, 400)
-        with self.assertRaises(self.routes.HTTPException) as caught:
+        self.assertEqual(self.jobs, [])  # refused before any job starts
+        with self.assertRaises(self.routes.JobUserError) as caught:
             self._upload("two.csv", f"Date,Narration\n1,{NEFT}\n".encode())
-        self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("Transaction Description", caught.exception.detail)
+        self.assertIn("Transaction Description", str(caught.exception))
+        self.assertEqual([p.name for p in (self.dir / "7").iterdir() if p.name.startswith("in_")], [])  # upload removed
 
     def test_a_statement_without_neft_or_ft_rows_is_explained(self):
-        with self.assertRaises(self.routes.HTTPException) as caught:
+        with self.assertRaises(self.routes.JobUserError) as caught:
             self._upload("other.csv", f"Transaction Description\nCASH DEPOSIT\n{RTGS}\n".encode())
-        self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("No NEFT or FT rows", caught.exception.detail)
+        self.assertIn("No NEFT or FT rows", str(caught.exception))
         self.assertEqual([p.name for p in (self.dir / "7").iterdir() if p.suffix in (".xlsx", ".json")], [])
+
+    def test_a_cancel_stops_the_fill_and_leaves_nothing_behind(self):
+        from app.jobs import JobCancelled
+
+        data = _statement(self.dir / "made.xlsx").read_bytes()
+        upload = self.UploadFile(filename="s.xlsx", file=io.BytesIO(data))
+
+        def cancelled(fn, *args, owner_id):
+            def cb(f, p):
+                if f > 0.1:
+                    raise JobCancelled("Job cancelled by user")
+            return fn(*args, progress_cb=cb)
+
+        with mock.patch.object(self.routes, "submit_job", cancelled), self.assertRaises(JobCancelled):
+            asyncio.run(self.routes.process(upload, None, self.user))
+        self.assertEqual(sorted(p.name for p in (self.dir / "7").iterdir()), [])
 
     def test_the_template_downloads(self):
         response = self.routes.template(self.user)

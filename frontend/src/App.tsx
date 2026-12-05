@@ -38,6 +38,7 @@ const HsbcTradepay = lazy(() => import('@/pages/tools/HsbcTradepay'))
 const SalesInvoices = lazy(() => import('@/pages/tools/SalesInvoices'))
 const DmsDownloader = lazy(() => import('@/pages/tools/DmsDownloader'))
 const HundiSeparator = lazy(() => import('@/pages/tools/HundiSeparator'))
+const BankReco = lazy(() => import('@/pages/tools/BankReco'))
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -295,6 +296,12 @@ export default function App() {
             path="/tools/hundi-party-separator"
             element={
               protectedPage(<AppGuard appKey="hundi-party-separator"><HundiSeparator /></AppGuard>)
+            }
+          />
+          <Route
+            path="/tools/bank-reco"
+            element={
+              protectedPage(<AppGuard appKey="bank-reco"><BankReco /></AppGuard>)
             }
           />
 

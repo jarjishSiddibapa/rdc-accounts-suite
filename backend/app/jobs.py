@@ -92,6 +92,8 @@ _ALLOWED_TASKS = frozenset(
         "app.services.ultrafine_cashflow.auto_mail:run_auto_mail_job",
         "app.routers.lc_stamper:_run_job",
         "app.routers.sales_invoices:_run_job",
+        "app.routers.hundi_separator:_run_job",
+        "app.routers.bank_reco:_run_job",
         "app.services.sales_invoices.customers:refresh_job",
         "app.routers.dms_downloader:_run_job",
     }
@@ -112,6 +114,8 @@ _RESOURCE_BY_TASK = {
     "app.services.unidentified_entries.auto_mail:run_preview_job": "oracle-gst",
     # the sales invoices run reads the ERP heavily (e-invoice table scans): one at a time with the other big reads
     "app.routers.sales_invoices:_run_job": "oracle-gst",
+    # the bank reco reads the ERP on up to eleven connections at once: one at a time with the other big reads
+    "app.routers.bank_reco:_run_job": "oracle-gst",
     # the DMS allows one session per ID: one download run at a time, so two runs never fight over one DMS ID
     "app.routers.dms_downloader:_run_job": "dms-portal",
 }

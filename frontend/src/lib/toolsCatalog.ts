@@ -270,4 +270,13 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     category: 'Bank reconciliation',
     company: 'RDC',
   },
+  {
+    to: '/tools/bank-reco',
+    title: 'RDC Bank Reco Application',
+    description: 'Pick the bank account, the cut-off date and the bank statement closing balance; the GL reconciliation workbook comes straight from the ERP with the reconciliation rules applied.',
+    icon: Landmark,
+    appKey: 'bank-reco',
+    category: 'Bank reconciliation',
+    company: 'RDC',
+  },
 ]

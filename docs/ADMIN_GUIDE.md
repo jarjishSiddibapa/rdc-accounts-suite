@@ -138,10 +138,17 @@ force that person out.
 
 ## RDC HUNDI number & Party Name Separator
 
-- Give users the app under Users and access; nothing else to configure. The bank statement is filled straight away
-  (no background job, no ERP or other connection, no Excel needed on the server). The upload is deleted as soon as
-  it is read; the filled statement (`.xlsx`) is kept for the user for 24 hours under
+- Give users the app under Users and access; nothing else to configure. The statement is filled by a background
+  job with a progress bar and Cancel (no ERP or other connection, no Excel needed on the server). The upload is
+  deleted as soon as the job ends; the filled statement (`.xlsx`) is kept for the user for 24 hours under
   `data/scratch/hundi-separator/<user id>/`. Up to 200,000 rows per file.
+
+## RDC Bank Reco Application
+
+- Give users the app under Users and access. It reads the ERP (read only) with the suite's `ORACLE_*` settings, as a
+  background job sharing the ERP job slots (`ORACLE_GST_JOB_CONCURRENCY`). Nothing to configure; no Excel needed.
+- The workbook is kept for 24 hours in `data/scratch/bank-reco/`; the step timings that drive the time-left
+  estimate are in `data/bank_reco_timings.json` (safe to delete). The bank-account list is read once per 10 minutes.
 
 ## Audit and maintenance
 

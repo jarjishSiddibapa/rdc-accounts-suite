@@ -14,6 +14,7 @@ written correctly as "Bank Party Name".
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -196,10 +197,11 @@ def _xf_format(book, xf, cache: dict, workbook, xf_index: int):
     return cache[xf_index]
 
 
-def _fill_xls(src: str, out: str, sheet: str | None, shown: str) -> Filled:
+def _fill_xls(src: str, out: str, sheet: str | None, shown: str, progress) -> Filled:
     import xlrd
     import xlsxwriter
 
+    progress(0.05, "Opening the statement...")
     try:
         book = xlrd.open_workbook(src, formatting_info=True)
     except Exception as exc:  # noqa: BLE001
@@ -215,10 +217,13 @@ def _fill_xls(src: str, out: str, sheet: str | None, shown: str) -> Filled:
     target = book.sheet_by_name(chosen)
     party_col, doc_col, added = _place(layout)
     result = Filled(chosen, layout.heading_row + 1, list(found), added_headings=[h for _, h in added])
+    progress(0.15, "Splitting the transaction descriptions...")
     _split_rows(target.col_values(layout.desc_col, layout.heading_row + 1), layout.heading_row + 2, result)
 
     workbook = xlsxwriter.Workbook(out, {"strings_to_numbers": False, "strings_to_formulas": False,
                                          "strings_to_urls": False})
+    total_rows = max(1, sum(sh.nrows for sh in book.sheets()))
+    written = 0
     try:
         cache: dict = {}
         for sh in book.sheets():
@@ -232,6 +237,9 @@ def _fill_xls(src: str, out: str, sheet: str | None, shown: str) -> Filled:
             merged_inside = {(r, c) for rlo, rhi, clo, chi in sh.merged_cells
                              for r in range(rlo, rhi) for c in range(clo, chi) if (r, c) != (rlo, clo)}
             for r in range(sh.nrows):
+                written += 1
+                progress(0.2 + 0.7 * written / total_rows,
+                         f"Writing the filled statement: row {written:,} of {total_rows:,}...")
                 for c in range(sh.ncols):
                     if (r, c) in merged_inside:
                         continue
@@ -290,6 +298,7 @@ def _fill_xls(src: str, out: str, sheet: str | None, shown: str) -> Filled:
                     ws.write_string(r, doc_col, value, doc_fmt)
                 else:
                     ws.write_blank(r, doc_col, None, doc_fmt)
+        progress(0.95, "Saving the filled statement...")
     finally:
         workbook.close()
     return result
@@ -323,11 +332,12 @@ def _cell_format(sh, book, cache, workbook, r, c):
 
 # ── .xlsx / .xlsm: fill in place ───────────────────────────────────────────────────────────────────────────────────
 
-def _fill_xlsx(src: str, out: str, sheet: str | None, shown: str) -> Filled:
+def _fill_xlsx(src: str, out: str, sheet: str | None, shown: str, progress) -> Filled:
     from copy import copy
 
     from openpyxl import load_workbook
 
+    progress(0.05, "Opening the statement...")
     try:
         book = load_workbook(src)
     except Exception as exc:  # noqa: BLE001
@@ -347,8 +357,10 @@ def _fill_xlsx(src: str, out: str, sheet: str | None, shown: str) -> Filled:
     first = layout.heading_row + 2
     values = [row[0] for row in ws.iter_rows(min_row=first, max_row=max(ws.max_row, first), min_col=layout.desc_col + 1,
                                              max_col=layout.desc_col + 1, values_only=True)]
+    progress(0.45, "Splitting the transaction descriptions...")
     _split_rows(values, first, result)
 
+    progress(0.55, "Filling in Bank Party Name and ERP Doc No...")
     heading = ws.cell(row=layout.heading_row + 1, column=layout.desc_col + 1)
     for col, title in added:
         cell = ws.cell(row=layout.heading_row + 1, column=col + 1, value=title)
@@ -362,15 +374,17 @@ def _fill_xlsx(src: str, out: str, sheet: str | None, shown: str) -> Filled:
         doc = ws.cell(row=excel_row, column=doc_col + 1, value=doc_value(row.hundi) if row.hundi else None)
         if isinstance(doc.value, int):
             doc.number_format = "0"
+    progress(0.7, "Saving the filled statement...")
     book.save(out)
     return result
 
 
 # ── anything else (CSV, HTML, .xlsb, a one-column list): written plainly ───────────────────────────────────────────
 
-def _fill_plain(src: str, out: str, sheet: str | None, shown: str) -> Filled:
+def _fill_plain(src: str, out: str, sheet: str | None, shown: str, progress) -> Filled:
     import xlsxwriter
 
+    progress(0.05, "Reading the file...")
     grid = tabular_input.read_grid(src, sheet=sheet or None)
     rows = grid.where(grid.notna(), None).values.tolist()
     layout = _layout(rows[:_SEARCH_ROWS])
@@ -402,6 +416,7 @@ def _fill_plain(src: str, out: str, sheet: str | None, shown: str) -> Filled:
 
         dated = workbook.add_format({"num_format": "dd-mm-yyyy"})
         for r, values in enumerate(rows):
+            progress(0.2 + 0.7 * (r + 1) / len(rows), f"Writing the filled statement: row {r + 1:,} of {len(rows):,}...")
             for c, value in enumerate(values):
                 if value is None or value == "":
                     continue
@@ -430,12 +445,33 @@ def _fill_plain(src: str, out: str, sheet: str | None, shown: str) -> Filled:
     return result
 
 
-def fill_statement(src: str | Path, out: str | Path, sheet: str | None = None, shown_name: str = "") -> Filled:
+class _Progress:
+    """progress(frac, phase) passed on at most every quarter second (each report is a database write), and
+    always for a new step. Without a callback it does nothing."""
+
+    def __init__(self, callback, every: float = 0.25):
+        self.callback, self.every, self.last, self.step = callback, every, 0.0, None
+
+    def __call__(self, frac: float, phase: str) -> None:
+        if self.callback is None:
+            return
+        step = phase.split(":")[0]
+        now = time.monotonic()
+        if step == self.step and now - self.last < self.every:
+            return
+        self.step, self.last = step, now
+        self.callback(min(frac, 0.99), phase)
+
+
+def fill_statement(src: str | Path, out: str | Path, sheet: str | None = None, shown_name: str = "",
+                   progress_cb=None) -> Filled:
+    """progress_cb(frac 0-1, phase), when given, is told how far the fill is."""
     src, out = str(src), str(out)
     shown = shown_name or Path(src).name
+    progress = _Progress(progress_cb)
     kind = tabular_input.detect_format(src)
     if kind == "xls":
-        return _fill_xls(src, out, sheet, shown)
+        return _fill_xls(src, out, sheet, shown, progress)
     if kind == "xlsx":
-        return _fill_xlsx(src, out, sheet, shown)
-    return _fill_plain(src, out, sheet, shown)
+        return _fill_xlsx(src, out, sheet, shown, progress)
+    return _fill_plain(src, out, sheet, shown, progress)
