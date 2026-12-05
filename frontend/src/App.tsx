@@ -37,6 +37,7 @@ const LcStamper = lazy(() => import('@/pages/tools/LcStamper'))
 const HsbcTradepay = lazy(() => import('@/pages/tools/HsbcTradepay'))
 const SalesInvoices = lazy(() => import('@/pages/tools/SalesInvoices'))
 const DmsDownloader = lazy(() => import('@/pages/tools/DmsDownloader'))
+const HundiSeparator = lazy(() => import('@/pages/tools/HundiSeparator'))
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -288,6 +289,12 @@ export default function App() {
             path="/tools/dms-invoice-downloader"
             element={
               protectedPage(<AppGuard appKey="dms-invoice-downloader"><DmsDownloader /></AppGuard>)
+            }
+          />
+          <Route
+            path="/tools/hundi-party-separator"
+            element={
+              protectedPage(<AppGuard appKey="hundi-party-separator"><HundiSeparator /></AppGuard>)
             }
           />
 

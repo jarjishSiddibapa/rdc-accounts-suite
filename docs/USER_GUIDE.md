@@ -181,6 +181,30 @@ Statuses in the report: **Downloaded**; **Not found in DMS**; **Not downloaded -
 than "Documents per invoice" have the number, for example 001 from many vendors: put the vendor name in column B and
 run it again); **Download failed** (with the reason). One run goes at a time on the server; a second one waits.
 
+### RDC HUNDI number & Party Name Separator
+
+Fills in the bank statement itself: on every NEFT and FT row, the party name goes into **Bank Party Name** and the
+HUNDI number into **ERP Doc No**, both read from the row's **Transaction Description**.
+
+1. Upload the HDFC statement exactly as downloaded (`.xls`), or saved as `.xlsx`. The three columns are found by
+   their headings, on the first sheet that has a Transaction Description column (choose another sheet in the
+   **Sheet** box when several have it). **Download input format** shows the layout with made-up rows.
+2. The result shows at once: how many HUNDI numbers were filled, the NEFT, FT and other rows, and the filled rows
+   with their row number in the statement. **Download the filled statement** gives the same statement as `.xlsx`
+   (named "<your file> - HUNDI filled.xlsx"): every sheet, cell, date and format as it was, with the two columns
+   filled. The bank's misspelt heading "Bank Pafrty Name" is written as **Bank Party Name**. When a statement has
+   no Bank Party Name or ERP Doc No column, it is added after the last heading.
+
+What is filled (the fields are separated by " - "):
+
+- **NEFT** - IFSC - bank reference - **HUNDI** - account - **party name**: the HUNDI is the 4th field.
+- **FT** IFSC - 10-digit bank reference - **HUNDI** - account - **party name**: the HUNDI is the 3rd field.
+- The party name is everything after the account number, so "... LIMITED - CHN" stays whole.
+- A NEFT line with only five fields (a refund or direct credit: no HUNDI field) gets the party name only; ERP Doc No
+  stays empty, and the page says why.
+- Every other row (RTGS, IMPS, ACH, cheques, `FT-...` transfers) is left exactly as it was.
+- The file comes back as `.xlsx`, also for an `.xls` upload; Excel opens it the same way.
+
 ## IOCL monitor
 
 Assigned users can select **Ultrafine IOCL Balance Monitor**, choose **Check

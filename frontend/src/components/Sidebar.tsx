@@ -27,6 +27,7 @@ import {
   FileStack,
   FolderDown,
   IndianRupee,
+  Split,
   PanelLeftClose,
   PanelLeftOpen,
   X,
@@ -99,6 +100,7 @@ const mainNav: NavItem[] = [
   { to: '/tools/hsbc-tradepay', label: 'RDC HSBC Tradepay CSV Generation', icon: IndianRupee, appKey: 'hsbc-tradepay' },
   { to: '/tools/sales-invoices', label: 'RDC Sales Invoice Generator', icon: FileStack, appKey: 'sales-invoices' },
   { to: '/tools/dms-invoice-downloader', label: 'DMS Invoice Downloader', icon: FolderDown, appKey: 'dms-invoice-downloader' },
+  { to: '/tools/hundi-party-separator', label: 'RDC HUNDI number & Party Name Separator', icon: Split, appKey: 'hundi-party-separator' },
 ]
 
 interface SidebarProps {

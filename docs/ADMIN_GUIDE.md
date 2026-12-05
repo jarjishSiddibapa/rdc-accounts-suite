@@ -136,6 +136,13 @@ force that person out.
   makes saved passwords unreadable: users then type the password once more. The zip and report are temporary files,
   removed after the scratch-cleanup time.
 
+## RDC HUNDI number & Party Name Separator
+
+- Give users the app under Users and access; nothing else to configure. The bank statement is filled straight away
+  (no background job, no ERP or other connection, no Excel needed on the server). The upload is deleted as soon as
+  it is read; the filled statement (`.xlsx`) is kept for the user for 24 hours under
+  `data/scratch/hundi-separator/<user id>/`. Up to 200,000 rows per file.
+
 ## Audit and maintenance
 
 Use **Audit log** to search by user, API/action, status, or date. Use **System

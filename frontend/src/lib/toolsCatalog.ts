@@ -23,6 +23,7 @@ import {
   FileStack,
   FolderDown,
   IndianRupee,
+  Split,
 } from 'lucide-react'
 
 export type Company = 'RDC' | 'Ultrafine'
@@ -258,6 +259,15 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     icon: FolderDown,
     appKey: 'dms-invoice-downloader',
     category: 'Invoice documents',
+    company: 'RDC',
+  },
+  {
+    to: '/tools/hundi-party-separator',
+    title: 'RDC HUNDI number & Party Name Separator',
+    description: 'Upload the bank statement as it came from the bank; on every NEFT and FT row the party name is filled into Bank Party Name and the HUNDI number into ERP Doc No.',
+    icon: Split,
+    appKey: 'hundi-party-separator',
+    category: 'Bank reconciliation',
     company: 'RDC',
   },
 ]

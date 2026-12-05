@@ -30,6 +30,7 @@ LAN-hosted FastAPI and React application. The current suite contains:
 16. RDC HSBC Tradepay CSV Generation (stable key: `hsbc-tradepay`)
 17. RDC Sales Invoice Generator (stable key: `sales-invoices`)
 18. DMS Invoice Downloader (stable key: `dms-invoice-downloader`)
+19. RDC HUNDI number & Party Name Separator (stable key: `hundi-party-separator`)
 
 It also contains authentication, user and application-access administration,
 central email settings/default recipients, mapping administration, audit logs,
@@ -838,6 +839,33 @@ Route `/tools/dms-invoice-downloader`; page `frontend/src/pages/tools/DmsDownloa
 - Tests: `tests/test_dms_downloader.py` - includes a stand-in DMS (HTTP server) driven through real Playwright:
   sign-in, search, download, sign-out, wrong password, ID already signed in, a crashed page, a hung browser
   ended by the watchdog; saved sign-in and fixed address. No new libraries.
+
+### RDC HUNDI number & Party Name Separator (`hundi-party-separator`)
+
+Route `/tools/hundi-party-separator`; page `frontend/src/pages/tools/HundiSeparator.tsx`, router
+`app/routers/hundi_separator.py` (prefix `/api/tools/hundi-party-separator`), rules `app/services/hundi_separator/`.
+
+- `split_description()`: split on `\s+-\s+`. NEFT (`parts[0]` is `NEFT`, at least 6 parts): HUNDI `parts[3]`,
+  party `" - ".join(parts[5:])`. FT (`parts[0]` matches `FT\s+<IFSC>`, at least 5 parts): HUNDI `parts[2]` (the
+  13-digit number after the 10-digit bank reference, as the accounts team chose), party `" - ".join(parts[4:])`.
+  A 5-part NEFT has no HUNDI field (party only; the remark is shown on the page, never written). Other rows get
+  kind `other` and are not touched. Party = the full rest, as chosen by the user (names such as "... - CHN" are not cut).
+- The statement itself is filled (user's decision, 5 Dec 2026; the HDFC file always has the same layout):
+  `statement.fill_statement()` finds, on the first sheet whose top 40 rows hold a `Transaction Description` heading
+  (or a chosen sheet), the `Bank Party Name` column (matched loosely: HDFC spells it "Bank Pafrty Name", which is
+  rewritten as "Bank Party Name") and `ERP Doc No`; a missing one is added after the last heading. Party →
+  Bank Party Name, HUNDI → ERP Doc No (a number with format `0` unless it has a leading zero or over 15 digits).
+  No remarks column. Every other row and cell is left as it was.
+  - BIFF `.xls`: xlrd (`formatting_info=True`) + xlsxwriter copy every sheet into `.xlsx` with fonts, fills,
+    borders, number formats, widths, heights, merges, frozen panes and real dates. Writing `.xls` back would need
+    xlwt, which is not a dependency (and must not be added), so the output is always `.xlsx`.
+  - `.xlsx`/`.xlsm`: openpyxl, in place. CSV/HTML/`.xlsb`/a one-column list: `tabular_input` grid, written plainly.
+- Synchronous: `POST /process` (multipart `file`, optional `sheet`) runs in the thread pool and returns counts, the
+  first 200 filled rows (with their Excel row) and a token; a statement without NEFT/FT rows is a 400 with a message.
+  `GET /download/{token}` gives "<upload stem> - HUNDI filled.xlsx" (per-user folder, 24 h); `GET /template` is the
+  statement layout with made-up rows.
+- Tests: `tests/test_hundi_separator.py` (made-up descriptions only; the `.xls` copy is tested on the
+  `aging_sample.xls` fixture; never commit a real bank statement).
 
 ### Ultrafine Cashflow Generator (`ultrafine-cashflow`)
 
