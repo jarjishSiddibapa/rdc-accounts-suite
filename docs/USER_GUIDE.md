@@ -219,8 +219,8 @@ The RDC General Ledger Reconciliation workbook (Manish sir's reco script), strai
    **Cancel** stops it. A run takes about 20-30 seconds (the script took about 11 minutes).
 5. The result shows the same summary as the script (GL cash account balance, closing balance, received not credited,
    cheques not cleared, journals, adjusted balance and the DIFFERENCE), the lines on each sheet and what each rule
-   removed. **Download the workbook** gives "RDC GL Reconciliation - <account> - cut-off <date>.xlsx": the same sheets,
-   rows, amounts and totals as the script.
+   removed. **Download the workbook** gives "RDC GL Reconciliation - <account> - cut-off <date>.xlsx": the script's
+   reconciliation sheets with the same rows, amounts and totals. It has no "SQL queries" sheet.
 
 ## IOCL monitor
 

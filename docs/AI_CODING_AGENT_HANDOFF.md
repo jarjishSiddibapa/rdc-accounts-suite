@@ -880,8 +880,10 @@ rules). Route `/tools/bank-reco`; page `frontend/src/pages/tools/BankReco.tsx`; 
 
 - **Output must match the script exactly** (user's rule, 5 Dec 2026: "zero room for error"). Verified on the real
   ERP (a real bank account, cut-off 30-Nov-2026): raw rows of all 17 queries equal, every cell of every data sheet equal,
-  every number cell's stored text equal, same widths/formats/freeze/filters. The only intended difference is the
-  payments SQL text on the SQL sheet. Do not change rules, columns, labels or sums without re-running that comparison.
+  every number cell's stored text equal, same widths/formats/freeze/filters. The only intended difference: the app's
+  workbook has no "SQL queries" sheet (user's request, 8 Dec 2026; the script still writes one), so the notes that
+  were on it are not in the app's Excel (the page still shows what each rule removed).
+  Do not change rules, columns, labels or sums without re-running that comparison.
 - Speed (11 min -> about 20 s): `sql.fast_payments()` restricts each E2 list of the payments SQL to this bank
   account's checks with the status the outer part keeps, adds `application_id = 200` (Payables, the only app with
   entity AP_PAYMENTS) in parts 1-2, and reads part 2's global latest event once; the 8 report queries run in parallel

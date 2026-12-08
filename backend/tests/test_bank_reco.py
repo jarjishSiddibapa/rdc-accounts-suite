@@ -139,22 +139,21 @@ class Workbook(unittest.TestCase):
 
     def _write(self):
         data, info = _data()
-        kept, removed = rules.apply_rules(data, info)
+        kept, _removed = rules.apply_rules(data, info)
         data["recon_pay"] = [{"CHECK_NUMBER": "000123", "CHECK_DATE": D(2026, 11, 2), "VENDOR_NAME": "=SUM(A1)",
                               "PAYMENT_METHOD": "Check", "CURRENCY_CODE": "INR", "AMOUNT": 0.1, "ACCOUNTED_AMOUNT": 0.1,
                               "STATUS": "Reconciled", "CLEARED_DATE": D(2026, 11, 4), "STATEMENT_NUMBER": "S1",
                               "STATEMENT_DATE": D(2026, 11, 4), "STATEMENT_LINE": 3}] * 3
         data["cleared_rec"] = []
         path = self.dir / "out.xlsx"
-        totals = workbook.write(path, self.head, kept, removed, data, -500.0,
-                                [(workbook.S_SETUP, "Bank account", "P_ACCOUNT = 'DEMO-0001'", 1, "SELECT 1 FROM DUAL")])
+        totals = workbook.write(path, self.head, kept, data, -500.0)
         return path, totals
 
     def test_sheets_dates_numbers_and_totals(self):
         path, totals = self._write()
         wb = load_workbook(path)
         self.assertEqual(wb.sheetnames, [workbook.S_NEG, workbook.S_REC, workbook.S_JE, workbook.S_BT,
-                                         workbook.S_RECON_P, workbook.S_CLEARED_R, workbook.S_SQL])
+                                         workbook.S_RECON_P, workbook.S_CLEARED_R])  # no SQL queries sheet
         ws = wb[workbook.S_NEG]
         self.assertEqual(ws["A5"].value, "Payment Number")
         self.assertEqual(ws["A6"].value, "P1")

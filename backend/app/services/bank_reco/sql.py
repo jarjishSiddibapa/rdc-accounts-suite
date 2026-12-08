@@ -137,7 +137,7 @@ def fast_payments(sql: str) -> str:
     return _FAST_NOTE + outer.sub(_APP, sql)
 
 
-# shown at the top of the payments SQL on the SQL queries sheet (no colons: '--' lines are skipped by used_binds anyway)
+# sent to Oracle at the top of the payments SQL, so a DBA can tell what it is (no colons: used_binds skips '--' lines)
 _FAST_NOTE = (
     "-- RDC Bank Reco Application - the ERP report's payments SQL, made fast (same rows, seconds instead of about ten\n"
     "-- minutes). Each part's E2 list (latest accounting event per payment) is built only for this bank account's\n"

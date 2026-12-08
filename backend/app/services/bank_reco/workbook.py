@@ -1,8 +1,8 @@
 """The reconciliation workbook (same sheets and columns as manish-sir-reco's reco.py), written with xlsxwriter.
 
 Sheets: Negotiable · Received, not credited by bank · Journal entries · Bank Transfer ·
-(Lines marked as errors, only when there are any) · Reconciled payments · Cleared receipts · SQL queries.
-No summary sheet (not wanted); what the rules removed is listed in the notes on the SQL queries sheet.
+(Lines marked as errors, only when there are any) · Reconciled payments · Cleared receipts.
+No summary sheet and no SQL queries sheet (neither wanted); the page shows what the rules removed.
 Dates are real Excel dates; amounts are numbers.
 """
 
@@ -22,8 +22,6 @@ S_BT = "Bank Transfer"
 S_ERR = "Lines marked as errors"
 S_RECON_P = "Reconciled payments"
 S_CLEARED_R = "Cleared receipts"
-S_SQL = "SQL queries"
-S_SETUP = "Report setup (all sheets)"  # shown on the SQL sheet as the "sheet" of the setup queries
 
 NEG_TEXT = "Cheque issued by us, but not clear in bank"
 REC_TEXT = "Payment received, but not credited by bank"
@@ -43,9 +41,6 @@ class _Styles:
         self.total = wb.add_format({"bg_color": "#DDEBF7"})
         self.total_label = wb.add_format({"bg_color": "#DDEBF7", "bold": True})
         self.total_num = wb.add_format({"bg_color": "#DDEBF7", "bold": True, "num_format": NUM})
-        self.sql_head = wb.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": "#7030A0"})
-        self.wrap = wb.add_format({"text_wrap": True, "valign": "top"})
-        self.code = wb.add_format({"text_wrap": True, "valign": "top", "font_name": "Consolas", "font_size": 10})
 
 
 def _put(ws, row, col, value, fmt=None):
@@ -122,50 +117,8 @@ def totals(head, kept, closing):
                 adjusted=adjusted, difference=head["gl"] - adjusted)
 
 
-def notes(head, kept, removed, closing):
-    out = [
-        f"Parameters (same as the ERP report 'RDC General Ledger Reconciliation Report -(Excel)'): bank account "
-        f"{head['num']} ({head['name']}), period {head['period']}, cut-off date {head['as_of']:%d-%b-%Y}, bank statement "
-        f"closing balance {closing:,.2f}.",
-        f"Date range: everything is as of the cut-off date {head['as_of']:%d-%b-%Y} (bind :C_AS_OF_DATE), from the cashbook "
-        f"begin date (:C_CASHBOOK_BEGIN_DATE). Nothing dated after the cut-off date is included: payments, receipts and "
-        f"journals with GL / effective date up to the cut-off date; a line counts as reconciled only if its bank statement "
-        f"is dated on or before the cut-off date. '{S_RECON_P}' and '{S_CLEARED_R}' take bank statements dated "
-        f"{head['start']:%d-%b-%Y} to {head['as_of']:%d-%b-%Y} (binds :P_PERIOD_START / :C_AS_OF_DATE).",
-        "Status used by the rules = status on the cut-off date: payments from their payment history accounted on or "
-        "before it (cancelled -> Voided, cleared more often than uncleared -> Cleared, else Negotiable); receipts from the "
-        "last receipt-history line with GL date on or before it. The status in ERP today is shown next to it. CMS fund "
-        "transfers (journals): a transfer has a journal only once it is settled.",
-        "Receipts: the ERP report's receipts SQL (changed by RDC) uses SYSDATE windows instead of the as-of date, so it "
-        "picks up receipts dated after the period; it is replaced here by a receipts query on the cut-off date.",
-        "Payments: the ERP report's SQL keeps only payments whose status today is Negotiable / Cleared / Stop initiated; "
-        "payments outstanding on the cut-off date but reconciled or voided after it are added by a second query.",
-        "The report's other queries are ERP's own SQL (captured from the database). A read-only login cannot set the org "
-        "context, so AP_CHECKS, AP_SYSTEM_PARAMETERS and CE_STATEMENT_RECONCILIATIONS are read from their _ALL tables "
-        "for the bank account's operating unit, and FND date functions (not granted) are replaced by the date bind.",
-    ]
-    out.append(
-        f"Rules: 1 Negotiable non-zero payments -> '{S_NEG}'. 2 'Reverses \"...\"' journal lines removed with the original "
-        "lines they reverse (same line number and offsetting amount; original = the journal whose name matches the name in "
-        "the quotes, which ERP may have cut short, else ERP's reversal link), when both are in the list. 3 Settled lines "
-        "removed (CMS fund transfers: journal line -> SLA -> cashflow -> bank account transfer status). "
-        f"4 Remitted receipts -> '{S_REC}'. 5 Receipts reversed by the cut-off date removed with their original "
-        f"remitted entry. 6 '{S_RECON_P}' and '{S_CLEARED_R}' added. Bank transfer journals (Cash Management, category "
-        f"Bank Transfers / linked to a bank account transfer) that are left are listed on '{S_BT}', not on '{S_JE}'.")
-    out.append("Removed by the rules: " + "; ".join(f"rule {rule}: {what} - {n} lines, {amt:,.2f}"
-                                                   for rule, what, n, amt in removed) + ".")
-    added = sum(1 for x in kept["negotiable"] if x.get("ADDED"))
-    if added:
-        out.append(f"{added} payment(s) on '{S_NEG}' are not in the ERP report: still outstanding on the cut-off date "
-                   "but reconciled or voided after it (Note column).")
-    if kept["lone_reversals"]:
-        out.append(f"{kept['lone_reversals']} reversal journal line(s) stay on '{S_JE}': no line with the offsetting "
-                   "amount among the unreconciled lines (Note column).")
-    return out
-
-
-def write(path, head, kept, removed, data, closing, sql_log):
-    """sql_log = [(sheet, purpose, binds text, times run, sql)]. -> the totals."""
+def write(path, head, kept, data, closing):
+    """Saves the workbook. -> the totals."""
     wb = xlsxwriter.Workbook(str(path), {"strings_to_numbers": False, "strings_to_formulas": False,
                                          "strings_to_urls": False})
     st = _Styles(wb)
@@ -236,21 +189,5 @@ def write(path, head, kept, removed, data, closing, sql_log):
                     ("Currency", "CURRENCY_CODE", 9, "text"), ("Amount", "AMOUNT", 18, "num"),
                     ("Accounted Amount", "ACCOUNTED_AMOUNT", 18, "num")] + stmt, data["cleared_rec"])
 
-    ws = wb.add_worksheet(S_SQL, _ExactNumbers)
-    ws.write_string(0, 0, "SQL queries used to prepare this workbook (Oracle EBS R12.2, schema APPS)", st.title)
-    r = 0
-    for n in notes(head, kept, removed, closing):
-        r += 1
-        ws.write_string(r, 0, n)
-    r += 2
-    for c, h in enumerate(["Sr", "Worksheet it feeds", "Used for", "Bind variables", "Times run", "Exact SQL"]):
-        ws.write_string(r, c, h, st.sql_head)
-    for k, (sheet, purpose, binds, times, sql_text) in enumerate(sql_log, 1):
-        r += 1
-        for c, v in enumerate([k, sheet, purpose, binds, times]):
-            _put(ws, r, c, v, st.wrap)
-        ws.write_string(r, 5, sql_text, st.code)
-    for c, w in enumerate([6, 28, 48, 38, 10, 120]):
-        ws.set_column_pixels(c, c, round(w * 7))  # stored as width w exactly, as openpyxl (the script) stores it
     wb.close()
     return totals(head, kept, closing)

@@ -142,7 +142,7 @@ export default function BankReco() {
             <h2 className="mt-1.5 font-display text-xl font-semibold tracking-[-0.025em] text-ink">RDC General Ledger Reconciliation</h2>
             <p className="mt-1 text-sm leading-6 text-ink-dim">
               Pick the bank account, the cut-off date and the bank statement closing balance. The workbook is read straight
-              from the ERP with Manish sir's reconciliation rules applied: the same sheets as the reco script.
+              from the ERP with Manish sir's reconciliation rules applied: the reco script's reconciliation sheets.
             </p>
           </div>
         </GlassCard>

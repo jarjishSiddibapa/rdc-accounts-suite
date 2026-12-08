@@ -274,22 +274,10 @@ def list_accounts(cfg) -> list[dict]:
 
 
 # ---- the run ---------------------------------------------------------------------------------------------------
-class _Run:
-    """One run's SQL log (shown on the SQL queries sheet), in the order the statements were prepared."""
-
-    def __init__(self, view: str):
-        self.view = view
-        self.log: list[list] = []
-
-    def prepare(self, sheet, sql_text, binds, purpose):
-        sql_text = q.unsecure(sql_text, self.view)
-        used = q.used_binds(sql_text, binds)
-        self.log.append([sheet, purpose, ", ".join(f":{k} = {_shown(v)}" for k, v in used.items()), 1, sql_text])
-        return sql_text, used
-
-
-def _shown(v):
-    return repr(v)  # as the script writes the binds on the SQL queries sheet
+def _prepare(view: str, sql_text: str, binds: dict) -> tuple[str, dict]:
+    """The statement as the read-only login can run it, with only the binds it uses."""
+    sql_text = q.unsecure(sql_text, view)
+    return sql_text, q.used_binds(sql_text, binds)
 
 
 def safe_name(account: str) -> str:
@@ -334,48 +322,34 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
                                + ", ".join(f"{r['BANK_ACCOUNT_NUM']} ({r['BANK_ACCOUNT_NAME']})" for r in found))
         bank_id, org = found[0]["BANK_ACCOUNT_ID"], found[0]["ORG_ID"]
         le = erp.fetch(conn, q.LEGAL_ENTITY_SQL, {"o": org}, "the legal entity")[0]["LE"] or -1
-        run = _Run(q.recon_view(org, le))
-        s = workbook.S_SETUP
+        view = q.recon_view(org, le)
 
-        def setup(sql_text, binds, purpose, what):
-            sql_text, used = run.prepare(s, sql_text, binds, purpose)
-            return erp.fetch(conn, sql_text, used, what)
+        def setup(sql_text, binds, what):
+            return erp.fetch(conn, *_prepare(view, sql_text, binds), what)
 
-        # logged first, as in the script
-        run.log.insert(0, [s, "Bank account parameter: bank account number -> bank account id and its operating unit",
-                           f":P_ACCOUNT = {account!r}", 1, q.BANK_SQL])
-        per = setup(q.PERIOD_FOR_DATE_SQL, {"P_ORG_ID": org, "P_CUTOFF_DATE": cutoff},
-                    "Cut-off date parameter -> the GL period it falls in", "the period")
+        per = setup(q.PERIOD_FOR_DATE_SQL, {"P_ORG_ID": org, "P_CUTOFF_DATE": cutoff}, "the period")
         if len(per) != 1:
             raise JobUserError(f"No single GL period was found for {cutoff:%d-%b-%Y}.")
         period = per[0]["PERIOD_NAME"]
-        setup(captured[q.FLAGS_ID], {}, "Report setup (ERP report SQL): multi-org / multi-currency flags", "the setup")
-        ledger = setup(captured[q.LEDGER_ID], {"b1": period},
-                       "Report setup (ERP report SQL): ledger, currency, period end date, cashbook begin date",
-                       "the ledger")
+        setup(captured[q.FLAGS_ID], {}, "the setup")
+        ledger = setup(captured[q.LEDGER_ID], {"b1": period}, "the ledger")
         if len(ledger) != 1:
             raise JobUserError(f"Period '{period}' was not found in the ERP's cash management setup.")
         sob, gl_curr, _coa, _all, period_end, cb_begin = ledger[0].values()
         as_of = cutoff
-        bank_rows = setup(captured[q.BANK_ID], {"b1": bank_id},
-                          "Report setup (ERP report SQL): bank, branch, account, currency, cash GL account "
-                          "(AP_SYSTEM_PARAMETERS read from its _ALL table)", "the bank account setup")
+        bank_rows = setup(captured[q.BANK_ID], {"b1": bank_id}, "the bank account setup")
         if not bank_rows:
             raise JobUserError(f"Bank account '{account}' has no setup the report can use (bank, branch, cash account).")
         branch, bank_name, acct_name, acct_num, bank_curr, asset_ccid = list(bank_rows[0].values())[:6]
         binds = {"P_BANK_ACCOUNT_ID": bank_id, "C_AS_OF_DATE": as_of, "C_CASHBOOK_BEGIN_DATE": cb_begin,
                  "C_ASSET_CC_ID": asset_ccid, "C_BANK_CURR_DSP": bank_curr, "C_GL_CURRENCY_CODE": gl_curr,
                  "C_SET_OF_BOOKS_ID": sob, "P_PERIOD_NAME": period}
-        start = setup(q.PERIOD_SQL, binds, "Start and end date of the period", "the period dates")[0]["START_DATE"]
+        start = setup(q.PERIOD_SQL, binds, "the period dates")[0]["START_DATE"]
         binds["P_PERIOD_START"] = start
-        account_code = setup(q.ACCOUNT_SQL, binds, "GL cash account code shown in the header", "the GL account")
-        if as_of >= period_end:
-            gl_bal = setup(q.GL_BALANCE_SQL, binds, "General Ledger Cash Account Balance at period end (GL_BALANCES); "
-                           "the ERP report computes it in a formula", "the GL balance")
-        else:
-            gl_bal = setup(q.GL_BALANCE_TO_DATE_SQL, binds,
-                           "General Ledger Cash Account Balance on the cut-off date: opening balance of the period + "
-                           "posted journal lines with effective date up to the cut-off date", "the GL balance")
+        account_code = setup(q.ACCOUNT_SQL, binds, "the GL account")
+        # at period end the balance is in GL_BALANCES; before it, add the posted lines up to the cut-off date
+        gl_sql = q.GL_BALANCE_SQL if as_of >= period_end else q.GL_BALANCE_TO_DATE_SQL
+        gl_bal = setup(gl_sql, binds, "the GL balance")
     finally:
         erp.release(conn)
     prog.finish("setup")
@@ -384,33 +358,18 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
                 account=account_code[0]["CONCATENATED_SEGMENTS"] if account_code else asset_ccid,
                 gl=rules.num(gl_bal[0]["GL_CASH_BALANCE"]))
 
-    # every statement is prepared (and logged) here in order; then they all run side by side
-    jobs = {
-        q.AP_ID: run.prepare(workbook.S_NEG, q.fast_payments(captured[q.AP_ID]), binds,
-                             "Unreconciled Payments section - ERP report SQL "
-                             "(AP_CHECKS -> AP_CHECKS_ALL, FND date function -> date bind)"),
-        "pay_extra": run.prepare(workbook.S_NEG, q.PAY_EXTRA_SQL, binds,
-                                 "Payments still outstanding on the cut-off date that the ERP report's SQL leaves out "
-                                 "because they were reconciled or voided after the cut-off date"),
-        rules.REC: run.prepare(workbook.S_REC, q.RECEIPTS_SQL, binds,
-                               "Receipts remitted to this bank account and not reconciled on the cut-off date, with "
-                               "their status on the cut-off date (replaces the ERP report's receipts SQL, which uses "
-                               "SYSDATE windows and ignores the as-of date)"),
-        q.JE_ID: run.prepare(workbook.S_JE, captured[q.JE_ID], binds, "Unreconciled Journal Entries section - ERP report SQL"),
-        "je_info": run.prepare(workbook.S_JE, q.JE_INFO_SQL, binds,
-                               "Journal lines of the report with their journal id, the journal a reversal reverses, and "
-                               "for Cash Management journals the status of the CMS fund transfer behind the line "
-                               "(rules 2 and 3)"),
-        q.ERR_ID: run.prepare(workbook.S_ERR, captured[q.ERR_ID], binds, "Lines Marked As Errors section - ERP report SQL"),
-        "recon_pay": run.prepare(workbook.S_RECON_P, q.RECON_PAY_SQL, binds,
-                                 "Payments reconciled to bank statement lines of this bank account dated from the "
-                                 "period start to the cut-off date (rule 6)"),
-        "cleared_rec": run.prepare(workbook.S_CLEARED_R, q.CLEARED_REC_SQL, binds,
-                                   "Receipts cleared (reconciled) to bank statement lines of this bank account dated "
-                                   "from the period start to the cut-off date (rule 6)"),
-    }
-    status_sql = q.unsecure(q.PAY_STATUS_SQL, run.view)
-    status_binds = q.used_binds(status_sql, binds)
+    # every statement is prepared here; then they all run side by side
+    jobs = {key: _prepare(view, sql_text, binds) for key, sql_text in (
+        (q.AP_ID, q.fast_payments(captured[q.AP_ID])),      # ERP report SQL: unreconciled payments
+        ("pay_extra", q.PAY_EXTRA_SQL),                     # outstanding on the cut-off date, reconciled/voided later
+        (rules.REC, q.RECEIPTS_SQL),                        # remitted, not reconciled on the cut-off date
+        (q.JE_ID, captured[q.JE_ID]),                       # ERP report SQL: unreconciled journal entries
+        ("je_info", q.JE_INFO_SQL),                         # journal id, reversal link, transfer status (rules 2, 3)
+        (q.ERR_ID, captured[q.ERR_ID]),                     # ERP report SQL: lines marked as errors
+        ("recon_pay", q.RECON_PAY_SQL),                     # rule 6
+        ("cleared_rec", q.CLEARED_REC_SQL),                 # rule 6
+    )}
+    status_sql, status_binds = _prepare(view, q.PAY_STATUS_SQL, binds)
 
     def one(key):
         prog.start(key)
@@ -477,11 +436,6 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     prog.finish("status_payments")
-    run.log.append([workbook.S_NEG, "Payment status on the cut-off date (last payment-history event accounted on or "
-                    "before it) and today (AP lookup CHECK STATE)",
-                    ", ".join(f":{k} = {_shown(v)}" for k, v in status_binds.items()), max(1, len(batches)),
-                    status_sql.format(ids=f":ID_LIST  /* the report rows' {len(ids)} distinct values, sent in lists "
-                                          f"of {STATUS_BATCH} */")])
     erp.check()
 
     data[q.AP_ID] = payments
@@ -506,7 +460,7 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
     out_dir.mkdir(parents=True, exist_ok=True)
     filename = output_filename(head["num"], head["as_of"])
     path = out_dir / f"{time.time_ns()}_{safe_name(head['num'])}.xlsx"
-    totals = workbook.write(path, head, kept, removed, data, closing, [tuple(x) for x in run.log])
+    totals = workbook.write(path, head, kept, data, closing)
     prog.finish("workbook")
 
     counts = {workbook.S_NEG: len(kept["negotiable"]), workbook.S_REC: len(kept["remitted"]),
