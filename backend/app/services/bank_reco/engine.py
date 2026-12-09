@@ -1,7 +1,7 @@
 """RDC Bank Reco Application: the ERP run (port of manish-sir-reco's reco.py).
 
-Inputs: bank account number, cut-off date, bank statement closing balance on that date.
-Output: the reconciliation workbook (see workbook.py) and the totals shown on the page.
+ERP side of one bank account: ``gather`` reads and applies the rules (and matches the bank statement when there is
+one), ``finish`` writes the workbook (see workbook.py). runner.py runs it over many banks.
 
 Speed (the script took about 11 minutes, almost all of it the ERP report's payments SQL):
   * the payments SQL is replaced by one that returns the same rows in seconds (sql.fast_payments);
@@ -31,7 +31,7 @@ from pathlib import Path
 import oracledb
 
 from app.jobs import JobCancelled, JobUserError
-from app.services.bank_reco import rules, sql as q, workbook
+from app.services.bank_reco import analysis as analysis_mod, dashboard as dashboard_mod, rules, sql as q, workbook
 from app.services.unapplied_receipts import processor
 
 logger = logging.getLogger(__name__)
@@ -51,11 +51,13 @@ STEPS = {
     q.ERR_ID: ("error lines", 20),
     "recon_pay": ("reconciled payments", 5),
     "cleared_rec": ("cleared receipts", 5),
+    "register": ("bank transfer register", 5),
+    "je_recon": ("reconciled journals", 8),
     "status_payments": ("payment status on the cut-off date", 6),
     "rules": ("applying the rules", 2),
     "workbook": ("writing the workbook", 3),
 }
-PARALLEL = [q.AP_ID, "pay_extra", rules.REC, q.JE_ID, "je_info", q.ERR_ID, "recon_pay", "cleared_rec"]
+PARALLEL = [q.AP_ID, "pay_extra", rules.REC, q.JE_ID, "je_info", q.ERR_ID, "recon_pay", "cleared_rec", "register"]
 
 
 # ---- progress --------------------------------------------------------------------------------------------------
@@ -63,8 +65,9 @@ class Progress:
     """Time-based progress: done = elapsed / (elapsed + expected time left). A ticker thread
     reports it every second; a cancel seen there (JobCancelled) stops the run."""
 
-    def __init__(self, progress_cb, stop: threading.Event, timings_path: Path | None):
+    def __init__(self, progress_cb, stop: threading.Event, timings_path: Path | None, extra: tuple = ()):
         self.cb, self.stop, self.path = progress_cb, stop, timings_path
+        self.parallel = PARALLEL + [x for x in extra if x not in PARALLEL]  # a statement adds the reconciled journals
         self.lock = threading.Lock()
         self.started: dict[str, float] = {}
         self.took: dict[str, float] = {}
@@ -105,7 +108,7 @@ class Progress:
     def remaining(self, now=None) -> float:
         now = time.monotonic() if now is None else now
         with self.lock:
-            par = max(self._left(s, now) for s in PARALLEL)
+            par = max(self._left(s, now) for s in self.parallel)
             chain = max(self._left(q.AP_ID, now), self._left("pay_extra", now)) + self._left("status_payments", now)
             return (self._left("setup", now) + max(par, chain)
                     + self._left("rules", now) + self._left("workbook", now))
@@ -122,10 +125,10 @@ class Progress:
             phase = "Starting..."
         elif running == ["setup"]:
             phase = "Looking up the bank account and period..."
-        elif set(running) & set(PARALLEL + ["status_payments"]):
+        elif set(running) & set(self.parallel + ["status_payments"]):
             names = ", ".join(f"{STEPS[s][0]} {_clock(now - self.started[s])}" for s in running)
-            done = sum(1 for s in PARALLEL + ["status_payments"] if s in self.took)
-            phase = f"Reading the ERP side by side ({done} of {len(PARALLEL) + 1} done) - running: {names}"
+            done = sum(1 for s in self.parallel + ["status_payments"] if s in self.took)
+            phase = f"Reading the ERP side by side ({done} of {len(self.parallel) + 1} done) - running: {names}"
         else:
             phase = STEPS[running[-1]][0].capitalize() + "..."
         return self.best, f"{phase} - about {_clock(left)} left"
@@ -284,37 +287,25 @@ def safe_name(account: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", account)
 
 
-def output_filename(account_num: str, as_of) -> str:
+def output_filename(account_num: str, as_of, from_date=None) -> str:
+    if from_date is not None:
+        return (f"RDC GL Reconciliation - {safe_name(account_num)} - from {from_date:%d-%b-%Y} "
+                f"to cut-off {as_of:%d-%b-%Y}.xlsx")
     return f"RDC GL Reconciliation - {safe_name(account_num)} - cut-off {as_of:%d-%b-%Y}.xlsx"
 
 
-def run_reco(cfg, account: str, cutoff: dt.date, closing: float, out_dir: Path, *,
-             progress_cb=None, cancel_event=None, timings_path: Path | None = None) -> dict:
-    """The whole run. -> dict with the saved path, file name, totals, rule removals and sheet counts."""
-    stop = threading.Event()
-    prog = Progress(progress_cb, stop, timings_path)
-    erp = Erp(cfg, stop, cancel_event)
-    ok = False
-    prog.begin()
-    try:
-        result = _run(erp, prog, account.strip(), dt.datetime(cutoff.year, cutoff.month, cutoff.day),
-                      float(closing), Path(out_dir))
-        ok = True
-    finally:
-        erp.close()
-        prog.close(save=ok)
-    if progress_cb is not None:
-        progress_cb(1.0, "Report ready")
-    return result
-
-
-def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: float, out_dir: Path) -> dict:
+def gather(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, from_date: dt.datetime | None = None,
+           statement=None, account_row: dict | None = None) -> dict:
+    """Everything read from the ERP for one bank account, with the rules applied. With a ``statement`` (bank statement
+    lines, see statements.py) the reconciled items of the statement's window are read too and the statement is matched.
+    ``account_row`` is the ERP bank account when already known (its number is then not looked up again)."""
     t_start = time.monotonic()
     captured = q.captured()
     prog.start("setup")
     conn = erp.connect()
     try:
-        found = erp.fetch(conn, q.BANK_SQL, {"P_ACCOUNT": account}, "the bank account")
+        found = erp.fetch(conn, q.BANK_SQL, {"P_ACCOUNT": account if account_row is None else account_row["num"]},
+                          "the bank account")
         if not found:
             raise JobUserError(f"Bank account '{account}' was not found in the ERP. Pick one from the suggestions.")
         if len(found) > 1:
@@ -341,11 +332,20 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
         if not bank_rows:
             raise JobUserError(f"Bank account '{account}' has no setup the report can use (bank, branch, cash account).")
         branch, bank_name, acct_name, acct_num, bank_curr, asset_ccid = list(bank_rows[0].values())[:6]
-        binds = {"P_BANK_ACCOUNT_ID": bank_id, "C_AS_OF_DATE": as_of, "C_CASHBOOK_BEGIN_DATE": cb_begin,
+        # The ERP report's lower limit on every line is the cash book begin date. A from date raises it (never lowers
+        # it: nothing before the cash book began exists to list).
+        low = cb_begin if from_date is None or cb_begin is None or from_date <= cb_begin else from_date
+        binds = {"P_BANK_ACCOUNT_ID": bank_id, "C_AS_OF_DATE": as_of, "C_CASHBOOK_BEGIN_DATE": low,
                  "C_ASSET_CC_ID": asset_ccid, "C_BANK_CURR_DSP": bank_curr, "C_GL_CURRENCY_CODE": gl_curr,
                  "C_SET_OF_BOOKS_ID": sob, "P_PERIOD_NAME": period}
         start = setup(q.PERIOD_SQL, binds, "the period dates")[0]["START_DATE"]
-        binds["P_PERIOD_START"] = start
+        # the reconciled-payments / cleared-receipts sheets list statements from the period start, or the from date
+        binds["P_PERIOD_START"] = start if from_date is None else from_date
+        if statement is not None and statement.lines:
+            # the statement's lines can start before the period: what the ERP reconciled to them is read from there
+            first = dt.datetime.combine(statement.first_date, dt.time())
+            binds["P_PERIOD_START"] = min(binds["P_PERIOD_START"], first)
+            binds["P_WINDOW_START"] = first - dt.timedelta(days=5)
         account_code = setup(q.ACCOUNT_SQL, binds, "the GL account")
         # at period end the balance is in GL_BALANCES; before it, add the posted lines up to the cut-off date
         gl_sql = q.GL_BALANCE_SQL if as_of >= period_end else q.GL_BALANCE_TO_DATE_SQL
@@ -353,7 +353,7 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
     finally:
         erp.release(conn)
     prog.finish("setup")
-    head = dict(period=period, start=start, as_of=as_of, period_end=period_end, bank_id=bank_id, bank=bank_name,
+    head = dict(period=period, start=start, from_date=from_date, as_of=as_of, period_end=period_end, bank_id=bank_id, bank=bank_name,
                 branch=branch, name=acct_name, num=acct_num, curr=bank_curr,
                 account=account_code[0]["CONCATENATED_SEGMENTS"] if account_code else asset_ccid,
                 gl=rules.num(gl_bal[0]["GL_CASH_BALANCE"]))
@@ -368,7 +368,10 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
         (q.ERR_ID, captured[q.ERR_ID]),                     # ERP report SQL: lines marked as errors
         ("recon_pay", q.RECON_PAY_SQL),                     # rule 6
         ("cleared_rec", q.CLEARED_REC_SQL),                 # rule 6
+        ("register", q.TRANSFER_REGISTER_SQL),              # the ERP's bank account transfers (who to whom, when, how much)
     )}
+    if statement is not None and statement.lines:
+        jobs["je_recon"] = _prepare(view, q.JE_RECONCILED_SQL, binds)  # what the ERP already reconciled (transfers)
     status_sql, status_binds = _prepare(view, q.PAY_STATUS_SQL, binds)
 
     def one(key):
@@ -450,17 +453,49 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
     for r in data[q.ERR_ID]:
         r["ERP_STATUS_CODE"], r["ERP_STATUS"] = "ERROR", "Error"
     je_info = {(r["NAME"], r["JE_LINE_NUM"], r["EFFECTIVE_DATE"]): r for r in data["je_info"]}
+    data["register"] = rules.register_entries(data.get("register", []), bank_id)
 
     prog.start("rules")
     kept, removed = rules.apply_rules(data, je_info)
     prog.finish("rules")
     erp.check()
 
+    je_reconciled = data.pop("je_recon", [])
+    analysis = None
+    if statement is not None:
+        items = analysis_mod.erp_items(kept, data, je_reconciled)
+        analysis = analysis_mod.analyse(statement, items, head["gl"], data["register"])
+        analysis["items"] = items
+    return {"head": head, "kept": kept, "data": data, "removed": removed, "from_date": from_date, "prog": prog,
+            "statement": statement, "analysis": analysis, "t_start": t_start, "account": account}
+
+
+def finish(g: dict, out_dir: Path, closing: float | None, *, dashboard_rows: list[dict] | None = None,
+           bank_info: dict | None = None, file_stem: str | None = None) -> dict:
+    """Write the workbook of a gathered bank. With a statement its closing balance is the closing balance, and the
+    workbook gets the Dashboard (first sheet), the Bank summary and the statement sheets."""
+    head, kept, data, removed, prog = g["head"], g["kept"], g["data"], g["removed"], g["prog"]
+    from_date, statement, analysis = g["from_date"], g["statement"], g["analysis"]
+    if statement is not None:
+        closing = statement.closing
+    if closing is None:  # no statement: nothing to compare the ERP balance with
+        closing = head["gl"]
     prog.start("workbook")
     out_dir.mkdir(parents=True, exist_ok=True)
-    filename = output_filename(head["num"], head["as_of"])
-    path = out_dir / f"{time.time_ns()}_{safe_name(head['num'])}.xlsx"
-    totals = workbook.write(path, head, kept, data, closing)
+    filename = output_filename(head["num"], head["as_of"], head["from_date"])
+    path = out_dir / f"{time.time_ns()}_{file_stem or safe_name(head['num'])}.xlsx"
+    front = back = None
+    if dashboard_rows is not None:
+        def front(wb):
+            st = dashboard_mod.Styles(wb)
+            dashboard_mod.write_dashboard(wb, st, dashboard_rows, head["as_of"], highlight=(bank_info or {}).get("name"))
+            dashboard_mod.write_bank_summary(wb, st, bank_info)
+
+        def back(wb):
+            if statement is not None:
+                dashboard_mod.write_statement_sheets(wb, dashboard_mod.Styles(wb), statement, analysis,
+                                                     {it.key: it for it in analysis["items"]})
+    totals = workbook.write(path, head, kept, data, closing, front=front, back=back)
     prog.finish("workbook")
 
     counts = {workbook.S_NEG: len(kept["negotiable"]), workbook.S_REC: len(kept["remitted"]),
@@ -475,12 +510,13 @@ def _run(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, closing: f
         "gl_account": head["account"], "currency": head["curr"],
         "period": head["period"], "period_start": f"{head['start']:%Y-%m-%d}",
         "period_end": f"{head['period_end']:%Y-%m-%d}", "cutoff": f"{head['as_of']:%Y-%m-%d}",
+        "from_date": None if from_date is None else f"{from_date:%Y-%m-%d}",
         "totals": totals,
         "removed": [{"rule": r, "what": w, "lines": n, "amount": a} for r, w, n, a in removed],
         "sheets": counts,
         "added_payments": sum(1 for x in kept["negotiable"] if x.get("ADDED")),
         "lone_reversals": kept["lone_reversals"],
         "rows_read": {STEPS[k][0]: len(v) for k, v in data.items() if k in STEPS},
-        "seconds": round(time.monotonic() - t_start, 1),
+        "seconds": round(time.monotonic() - g["t_start"], 1),
         "step_seconds": {STEPS[k][0]: v for k, v in prog.took.items()},
     }

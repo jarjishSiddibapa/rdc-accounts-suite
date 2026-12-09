@@ -741,6 +741,8 @@ read-only queries, `service` review and final check, `models`).
   preselected. An ERP account whose number or IFSC is malformed (there are about a hundred) is refused. `/generate`
   also refuses (409) an invoice that went into another file after it was checked (`earlier_files` sent back by the
   page). File codes are unique (DB unique `active_code`); removing a file soft-deletes it and frees the code.
+  The series number is never typed (product decision): `/generate` takes the location only, gives the next number
+  and moves on if another user took it at the same moment; the page reads the final code from cell C1.
   Download and removal are limited to the maker and administrators. The page clears its rows after a download so the
   same invoices are not put into two files by a second click, and is locked while the ERP is read or the file is made
   (an edit made during that time once left the old amount in the check).

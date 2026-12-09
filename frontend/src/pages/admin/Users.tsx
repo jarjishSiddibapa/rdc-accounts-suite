@@ -50,6 +50,7 @@ export default function Users() {
   const [apps, setApps] = useState<AppInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const debouncedUserSearch = useDebouncedValue(userSearch)
 
   const [addOpen, setAddOpen] = useState(false)
@@ -125,7 +126,8 @@ export default function Users() {
     }
     setSaving(true)
     try {
-      await post('/admin/users', {
+      setNotice(null)
+      const created = await post<{ email: string; welcome_email: { sent: boolean; message: string } }>('/admin/users', {
         first_name: newFirstName,
         last_name: newLastName,
         email: newEmail,
@@ -139,6 +141,12 @@ export default function Users() {
       setNewPassword('')
       setNewRole('user')
       await loadUsers()
+      setNotice({
+        ok: created.welcome_email.sent,
+        text: created.welcome_email.sent
+          ? `Account created. ${created.welcome_email.message}`
+          : `Account created, but the welcome email was not sent: ${created.welcome_email.message} Give ${created.email} their temporary password yourself.`,
+      })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not create user.')
     } finally {
@@ -325,6 +333,19 @@ export default function Users() {
           </div>
 
           {error && <ErrorBanner>{error}</ErrorBanner>}
+          {notice && (
+            <p
+              role="status"
+              className={cn(
+                'rounded-xl border px-3 py-2 text-sm',
+                notice.ok
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-700',
+              )}
+            >
+              {notice.text}
+            </p>
+          )}
 
           <div className="subpanel flex flex-col gap-3 p-3 lg:flex-row lg:items-center">
             <div className="flex items-center gap-2 text-sm font-semibold text-ink-dim lg:pr-2">
@@ -591,6 +612,10 @@ export default function Users() {
               onChange={(e) => setNewPassword(e.target.value)}
             />
             <PasswordStrengthMeter password={newPassword} />
+            <span className="text-xs text-ink-faint">
+              This is a temporary password and is not emailed. The person gets an email with their sign-in ID and a
+              link to set their own password, and must choose one at their first sign-in.
+            </span>
           </label>
           <label className="flex flex-col gap-1.5 text-sm">
             <span className="font-medium text-ink-dim">Role</span>
@@ -702,6 +727,9 @@ export default function Users() {
               onChange={(e) => setResetPassword(e.target.value)}
             />
             <PasswordStrengthMeter password={resetPassword} />
+            <span className="text-xs text-ink-faint">
+              Give them this password yourself. They will be asked to choose their own the next time they sign in.
+            </span>
           </label>
           <div className="mt-2 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
             <Button type="button" variant="secondary" onClick={() => setResetTarget(null)}>

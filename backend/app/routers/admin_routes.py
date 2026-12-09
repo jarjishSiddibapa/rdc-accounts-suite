@@ -1,9 +1,10 @@
 """Admin-only user management routes."""
 
 import json
+import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +17,7 @@ from app.permissions import (
     APP_COMPANIES, APP_KEYS, APP_LABELS, REPORT_RECIPIENT_APP_KEYS, parse_allowed_apps,
 )
 from app.regional import to_ist_iso
+from app.routers.auth_routes import _reset_link_base
 from app.secret_reveal import reveal_secret
 from app.services.mailer_shared import (
     get_report_recipient_defaults,
@@ -24,6 +26,7 @@ from app.services.mailer_shared import (
 from app.validation import normalize_email, normalize_optional_name, validate_password
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+logger = logging.getLogger(__name__)
 
 
 class CreateUserBody(BaseModel):
@@ -288,7 +291,7 @@ def list_users(
 
 
 @router.post("/users", dependencies=[Depends(auth.require_admin)])
-def create_user(body: CreateUserBody, db: Session = Depends(get_db)):
+def create_user(body: CreateUserBody, request: Request, db: Session = Depends(get_db)):
     email = body.email
     # Checked against ALL users, including soft-deleted ones: the email
     # column stays uniquely reserved even after a soft delete (nothing is
@@ -304,6 +307,8 @@ def create_user(body: CreateUserBody, db: Session = Depends(get_db)):
         password_hash=auth.hash_password(body.password),
         role=body.role,
         allowed_apps=None if body.role == "admin" else json.dumps([]),
+        # The admin chose this password, so the person must choose their own at first sign-in.
+        must_change_password=True,
     )
     db.add(user)
     try:
@@ -312,7 +317,24 @@ def create_user(body: CreateUserBody, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=409, detail="A user with that email already exists") from exc
     db.refresh(user)
-    return _user_dict(user)
+    result = _user_dict(user)
+    result["welcome_email"] = _send_welcome_email(db, user, request)
+    return result
+
+
+def _send_welcome_email(db: Session, user: User, request: Request) -> dict:
+    """Tell a newly created person their account exists. Never raises: the account is already saved,
+    so a mail that cannot go out is reported to the admin, not an error."""
+    try:
+        base_url = _reset_link_base(request)
+        link = None
+        if base_url is not None:
+            link = f"{base_url}/reset-password?token={auth.create_reset_token(user, welcome=True)}"
+        ok, message = system_mailer.send_welcome_email(db, user.email, user.first_name, base_url, link)
+    except Exception:  # noqa: BLE001
+        logger.exception("Welcome email failed for a new user")
+        ok, message = False, "The welcome email could not be sent."
+    return {"sent": ok, "message": f"Welcome email sent to {user.email}." if ok else message}
 
 
 @router.put("/users/{user_id}/profile", dependencies=[Depends(auth.require_admin)])
@@ -365,6 +387,8 @@ def reset_password(user_id: int, body: ResetPasswordBody, db: Session = Depends(
         raise HTTPException(status_code=404, detail="User not found")
 
     user.password_hash = auth.hash_password(body.password)
+    # The admin chose it, so the person is asked for a password of their own at their next sign-in.
+    user.must_change_password = True
     db.commit()
     return {"ok": True}
 

@@ -101,6 +101,8 @@ def _me_dict(user: User) -> dict:
         # Admins are inherently unrestricted. Regular users always receive
         # their explicit grants; legacy NULL values fail closed to [].
         "allowed_apps": None if user.role == "admin" else parse_allowed_apps(user),
+        # The page shows nothing but "choose a new password" while this is true.
+        "must_change_password": bool(user.must_change_password),
     }
 
 
@@ -136,14 +138,14 @@ def logout(response: Response):
 
 
 @router.post("/activity")
-def activity(response: Response, user: User = Depends(auth.get_current_user)):
+def activity(response: Response, user: User = Depends(auth.get_user_who_may_still_change_password)):
     """Refresh the signed idle timestamp after genuine browser activity."""
     auth.create_session(response, user)
     return {"ok": True}
 
 
 @router.get("/me")
-def me(user: User = Depends(auth.get_current_user)):
+def me(user: User = Depends(auth.get_user_who_may_still_change_password)):
     return _me_dict(user)
 
 
@@ -185,5 +187,6 @@ def reset_password(body: ResetPasswordBody, request: Request, db: Session = Depe
         raise HTTPException(status_code=400, detail="This reset link is invalid or has expired.")
 
     user.password_hash = auth.hash_password(body.new_password)
+    user.must_change_password = False  # they chose this one themselves
     db.commit()
     return {"ok": True}

@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from filelock import FileLock, Timeout
 
-from app import audit_middleware, backup
+from app import audit_middleware, backup, backup_mail
 from app import jobs
 from app.config import DATA_DIR, SCRATCH_DIR
 from app.database import SessionLocal
@@ -140,6 +140,7 @@ def _tick() -> None:
         if settings.backup_time != current_time:
             return
         max_backups = settings.max_backups
+        mail_recipients = settings.mail_recipients
     finally:
         db.close()
 
@@ -149,7 +150,14 @@ def _tick() -> None:
                 return
             _last_run_path.write_text(today, encoding="utf-8")
             ok, message = backup.run_backup_and_prune(max_backups)
-            audit_middleware.log_event("backup.run", details={"ok": ok, "message": message})
+            mail_note = ""
+            if mail_recipients:
+                mail_db = SessionLocal()
+                try:
+                    _, mail_note = backup_mail.mail_backup(mail_db, mail_recipients, ok, message)
+                finally:
+                    mail_db.close()
+            audit_middleware.log_event("backup.run", details={"ok": ok, "message": message, "mail": mail_note})
     except Timeout:
         return
 

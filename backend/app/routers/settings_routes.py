@@ -104,7 +104,7 @@ def change_password(
     body: ChangePasswordBody,
     response: Response,
     db: Session = Depends(get_db),
-    user: User = Depends(auth.get_current_user),
+    user: User = Depends(auth.get_user_who_may_still_change_password),
 ):
     """Change the signed-in user's own login password. The current password is
     required, so a left-open browser can't be used to take over the account."""
@@ -115,6 +115,7 @@ def change_password(
         raise HTTPException(status_code=400, detail="Choose a password different from your current one.")
 
     user.password_hash = auth.hash_password(body.new_password)
+    user.must_change_password = False
     db.commit()
     # The session cookie is tied to the old password; issue a fresh one so this
     # browser stays signed in (any other session of this account is signed out).

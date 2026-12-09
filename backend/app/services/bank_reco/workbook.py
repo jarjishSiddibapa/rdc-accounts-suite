@@ -62,8 +62,10 @@ def _sheet_top(ws, st, title, head):
     ws.write_string(0, 0, title, st.title)
     ws.write_string(1, 0, f"Bank account: {head['num']} - {head['name']} ({head['bank']}, {head['branch']})   "
                           f"GL cash account: {head['account']}")
+    # a from date narrows the listing: say so on every sheet (without one the line is the script's, word for word)
+    from_text = f"   From date: {head['from_date']:%d-%b-%Y}" if head.get("from_date") else ""
     ws.write_string(2, 0, f"Period: {head['period']} ({head['start']:%d-%b-%Y} to {head['period_end']:%d-%b-%Y})   "
-                          f"Cut-off date: {head['as_of']:%d-%b-%Y}", st.bold)
+                          f"Cut-off date: {head['as_of']:%d-%b-%Y}{from_text}", st.bold)
 
 
 class _ExactNumbers(Worksheet):
@@ -107,6 +109,18 @@ def _table(ws, st, cols, rows, total_label="Total"):
             ws.write_blank(row, c, None, st.total)
 
 
+def _bt_how(x) -> str:
+    """How a journal line was recognised as a bank account transfer."""
+    how = x.get("TRANSFER_MATCH")
+    if how == "ERP transfer number":
+        return "Transfer number (ERP register)"
+    if how == "Amount + date":
+        return "Amount + date (ERP register)"
+    if how == "Cash Management":
+        return "Cash Management journal"
+    return "Journal category Bank Transfers"
+
+
 def totals(head, kept, closing):
     neg_t = sum(num(r["C_AP_AMOUNT"]) for r in kept["negotiable"])
     rec_t = sum(num(r["C_AR_AMOUNT"]) for r in kept["remitted"])
@@ -117,10 +131,13 @@ def totals(head, kept, closing):
                 adjusted=adjusted, difference=head["gl"] - adjusted)
 
 
-def write(path, head, kept, data, closing):
-    """Saves the workbook. -> the totals."""
+def write(path, head, kept, data, closing, front=None, back=None):
+    """Saves the workbook. -> the totals. ``front(wb)`` adds sheets before the ERP sheets (the Dashboard and the bank
+    summary), ``back(wb)`` after them (the statement sheets)."""
     wb = xlsxwriter.Workbook(str(path), {"strings_to_numbers": False, "strings_to_formulas": False,
                                          "strings_to_urls": False})
+    if front is not None:
+        front(wb)
     st = _Styles(wb)
     status_on = (f"Status on {head['as_of']:%d-%b-%Y}", "ERP_STATUS", 16, "text")
     now = ("Status in ERP today", "NOW_STATUS", 16, "text")
@@ -158,7 +175,14 @@ def write(path, head, kept, data, closing):
     ws = wb.add_worksheet(S_BT, _ExactNumbers)
     _sheet_top(ws, st, "Unreconciled bank transfer journals (Cash Management bank account transfers; Settled ones "
                        "removed)", head)
-    _table(ws, st, je_cols + [("Transfer Number", "TRANSFER_NO", 16, "text")], kept["transfers"])
+    _table(ws, st, je_cols + [("Transfer Number", "TRANSFER_NO", 16, "text"),
+                              ("Transfer Date", "TRANSFER_DATE", 13, "date"),
+                              ("Direction", "TRANSFER_DIRECTION", 10, "text"),
+                              ("From bank account", "TRANSFER_FROM", 44, "text"),
+                              ("To bank account", "TRANSFER_TO", 44, "text"),
+                              ("Transfer narration", "TRANSFER_NARRATION", 34, "text"),
+                              ("Transfer status in ERP", "TRANSFER_STATUS", 16, "text"),
+                              ("Identified by", lambda x: _bt_how(x), 30, "text")], kept["transfers"])
 
     if kept["errors"]:
         ws = wb.add_worksheet(S_ERR, _ExactNumbers)
@@ -173,21 +197,24 @@ def write(path, head, kept, data, closing):
                         ("Accounted Amount", "C_ERROR_AMOUNT", 18, "num")], kept["errors"])
 
     period = ("Period", lambda _r: head["period"], 9, "text")
+    frm = f"{head['from_date']:%d-%b-%Y}" if head.get("from_date") else "the period start"
     stmt = [("Status in ERP today", "STATUS", 14, "text"), ("Cleared Date", "CLEARED_DATE", 13, "date"),
             ("Statement Number", "STATEMENT_NUMBER", 24, "text"), ("Statement Date", "STATEMENT_DATE", 13, "date"),
             ("Statement Line", "STATEMENT_LINE", 9, "text")]
     ws = wb.add_worksheet(S_RECON_P, _ExactNumbers)
-    _sheet_top(ws, st, "Payments reconciled to bank statements dated from the period start to the cut-off date", head)
+    _sheet_top(ws, st, f"Payments reconciled to bank statements dated from {frm} to the cut-off date", head)
     _table(ws, st, [period, ("Payment Number", "CHECK_NUMBER", 16, "text"), ("Payment Date", "CHECK_DATE", 13, "date"),
                     ("Supplier Name", "VENDOR_NAME", 40, "text"), ("Payment Method", "PAYMENT_METHOD", 16, "text"),
                     ("Currency", "CURRENCY_CODE", 9, "text"), ("Amount", "AMOUNT", 18, "num"),
                     ("Accounted Amount", "ACCOUNTED_AMOUNT", 18, "num")] + stmt, data["recon_pay"])
     ws = wb.add_worksheet(S_CLEARED_R, _ExactNumbers)
-    _sheet_top(ws, st, "Receipts cleared against bank statements dated from the period start to the cut-off date", head)
+    _sheet_top(ws, st, f"Receipts cleared against bank statements dated from {frm} to the cut-off date", head)
     _table(ws, st, [period, ("Receipt Number", "RECEIPT_NUMBER", 22, "text"), ("Receipt Date", "RECEIPT_DATE", 13, "date"),
                     ("Customer Name", "CUSTOMER_NAME", 40, "text"), ("Payment Method", "PAYMENT_METHOD", 30, "text"),
                     ("Currency", "CURRENCY_CODE", 9, "text"), ("Amount", "AMOUNT", 18, "num"),
                     ("Accounted Amount", "ACCOUNTED_AMOUNT", 18, "num")] + stmt, data["cleared_rec"])
 
+    if back is not None:
+        back(wb)
     wb.close()
     return totals(head, kept, closing)

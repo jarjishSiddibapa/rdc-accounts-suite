@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import time
+from datetime import datetime, timezone
 
 import bcrypt
 import itsdangerous
@@ -59,6 +60,9 @@ _reset_serializer = itsdangerous.URLSafeTimedSerializer(
 SESSION_MAX_AGE = 60 * 60 * 24 * 7  # Absolute signed-token validity.
 SESSION_IDLE_TIMEOUT = 30 * 60
 RESET_TOKEN_MAX_AGE = 60 * 60  # 1 hour
+# The "set your password" link in the mail a new user gets lives longer: nobody can be expected
+# to open a welcome mail within the hour.
+WELCOME_TOKEN_MAX_AGE = 60 * 60 * 24 * 7  # 7 days
 
 
 def create_session(response: Response, user: User) -> None:
@@ -126,7 +130,7 @@ def get_session_identity(request: Request) -> tuple[int | None, str | None]:
     return (user_id if isinstance(user_id, int) else None, email if isinstance(email, str) else None)
 
 
-def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
+def _signed_in_user(request: Request, db: Session) -> User:
     data = _load_session_data(request)
     if data is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -145,25 +149,48 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     return user
 
 
+def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
+    user = _signed_in_user(request, db)
+    if user.must_change_password:
+        # The password was chosen by an admin: nothing but choosing a new one (see
+        # get_user_who_may_still_change_password) is open until the person has done so.
+        raise HTTPException(status_code=403, detail="Choose a new password before continuing.")
+    return user
+
+
+def get_user_who_may_still_change_password(request: Request, db: Session = Depends(get_db)) -> User:
+    """Like get_current_user, but also lets through someone who must still choose a new password.
+    Only the few endpoints that are how they do that (and the ones that tell the page who they are)
+    use this."""
+    return _signed_in_user(request, db)
+
+
 def require_admin(user: User = Depends(get_current_user)) -> User:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin only")
     return user
 
 
-def create_reset_token(user: User) -> str:
-    return _reset_serializer.dumps(
-        {"user_id": user.id, "credential": _credential_marker(user)}
-    )
+def create_reset_token(user: User, welcome: bool = False) -> str:
+    payload = {"user_id": user.id, "credential": _credential_marker(user)}
+    if welcome:
+        payload["welcome"] = True
+    return _reset_serializer.dumps(payload)
 
 
 def verify_reset_token(token: str) -> dict | None:
-    """Return the signed reset payload, or ``None`` if invalid/expired."""
+    """Return the signed reset payload, or ``None`` if invalid/expired. A welcome link is good for
+    WELCOME_TOKEN_MAX_AGE, an ordinary "forgot password" link for RESET_TOKEN_MAX_AGE."""
     try:
-        data = _reset_serializer.loads(token, max_age=RESET_TOKEN_MAX_AGE)
+        data, issued_at = _reset_serializer.loads(token, max_age=WELCOME_TOKEN_MAX_AGE, return_timestamp=True)
     except (itsdangerous.BadSignature, itsdangerous.SignatureExpired):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    age = (datetime.now(timezone.utc) - issued_at).total_seconds()
+    if not data.get("welcome") and age > RESET_TOKEN_MAX_AGE:
+        return None
+    return data
 
 
 def reset_token_matches_user(data: dict, user: User) -> bool:

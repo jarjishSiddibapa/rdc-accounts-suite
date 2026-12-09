@@ -15,10 +15,11 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
-from app import auth, backup
+from app import auth, backup, backup_mail
 from app.database import get_db
 from app.models import AuditLog, BackupSettings, User
 from app.regional import IST, to_ist_iso
+from app.validation import normalize_email
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -30,6 +31,16 @@ class BackupSettingsBody(BaseModel):
     backup_time: str
     max_backups: int
     scratch_cleanup_minutes: int
+    # Addresses each new backup is mailed to; empty = no mail.
+    mail_recipients: list[str] = []
+
+    @field_validator("mail_recipients")
+    @classmethod
+    def _validate_mail_recipients(cls, v: list[str]) -> list[str]:
+        clean = list(dict.fromkeys(normalize_email(item) for item in v if item.strip()))
+        if len(clean) > backup_mail.MAX_RECIPIENTS:
+            raise ValueError(f"At most {backup_mail.MAX_RECIPIENTS} email addresses")
+        return clean
 
     @field_validator("backup_time")
     @classmethod
@@ -59,6 +70,7 @@ def _settings_dict(settings: BackupSettings) -> dict:
         "backup_time": settings.backup_time,
         "max_backups": settings.max_backups,
         "scratch_cleanup_minutes": settings.scratch_cleanup_minutes,
+        "mail_recipients": backup_mail.split_recipients(settings.mail_recipients),
     }
 
 
@@ -187,6 +199,7 @@ def put_backup_settings(body: BackupSettingsBody, db: Session = Depends(get_db))
     settings.backup_time = body.backup_time
     settings.max_backups = body.max_backups
     settings.scratch_cleanup_minutes = body.scratch_cleanup_minutes
+    settings.mail_recipients = ",".join(body.mail_recipients) or None
     db.commit()
     db.refresh(settings)
     return _settings_dict(settings)
@@ -196,6 +209,14 @@ def put_backup_settings(body: BackupSettingsBody, db: Session = Depends(get_db))
 def run_backup_now(db: Session = Depends(get_db)):
     settings = _get_or_create_settings(db)
     ok, message = backup.run_backup_and_prune(settings.max_backups)
+    mailed, mail_message = backup_mail.mail_backup(db, settings.mail_recipients, ok, message)
+    return {"ok": ok, "message": message, "mailed": mailed, "mail_message": mail_message}
+
+
+@router.post("/backup-settings/test-mail", dependencies=[Depends(auth.require_admin)])
+def send_backup_test_mail(db: Session = Depends(get_db)):
+    settings = _get_or_create_settings(db)
+    ok, message = backup_mail.send_test_mail(db, settings.mail_recipients)
     return {"ok": ok, "message": message}
 
 

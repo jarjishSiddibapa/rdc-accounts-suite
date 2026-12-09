@@ -147,6 +147,20 @@ class _CollectingLogQueue:
         self.messages.append(item)
 
 
+def _locations_without_incharge(*frames) -> list:
+    """Locations that rows carry (from the supplier's ERP region or the site mapping) but that have no Accounts
+    Incharge on file. The report would otherwise go out with a blank Accounts Incharge for them, so the user is
+    asked to assign one - the same way an unmapped supplier site is asked for."""
+    found = set()
+    for frame in frames:
+        if frame is None or frame.empty or "Location" not in frame.columns or "Accounts Incharge" not in frame.columns:
+            continue
+        loc = frame["Location"].fillna("").astype(str).str.strip()
+        inc = frame["Accounts Incharge"].fillna("").astype(str).str.strip()
+        found.update(loc[(loc != "") & (inc == "")].unique().tolist())
+    return sorted(found, key=str.lower)
+
+
 def _cpu_phase_process_unaccounted(paths: list, supplier_regions: dict | None = None):
     log_q = _CollectingLogQueue()
     df, total_rows, input_cols, matched = processing.process_report_multi(paths, log_q, supplier_regions)
@@ -204,17 +218,23 @@ def _job_unaccounted(
             df[df["Location"].astype(str).str.strip() == ""]["Supplier Site"]
             .map(str).unique().tolist()
         )
-        if unmapped:
-            log_messages.append(("warn", f"Unmapped supplier sites: {len(unmapped)}"))
+        no_incharge = _locations_without_incharge(df)
+        if no_incharge:
+            log_messages.append(("warn", "No Accounts Incharge on file for: " + ", ".join(no_incharge)))
+        if unmapped or no_incharge:
+            if unmapped:
+                log_messages.append(("warn", f"Unmapped supplier sites: {len(unmapped)}"))
             if not allow_unmapped:
                 return {
                     "needs_mapping_fix": True,
                     "total_rows": total_rows,
                     "input_cols": input_cols,
                     "unmapped_sites": unmapped,
+                    "missing_incharge_locations": no_incharge,
                     "log": log_messages,
                 }
-            log_messages.append(("warn", "Writing the report anyway - unmapped sites keep a blank Location."))
+            log_messages.append(("warn", "Writing the report anyway - unmapped sites keep a blank Location "
+                                         "and locations without an incharge keep a blank Accounts Incharge."))
         run_cpu_phase(_cpu_phase_write_unaccounted, df, output_path, progress_cb=progress_cb)
     finally:
         for path in paths:
@@ -229,6 +249,7 @@ def _job_unaccounted(
         "matched": matched,
         "unmatched": total_rows - matched,
         "unmapped_sites": unmapped,
+        "missing_incharge_locations": no_incharge,
         "output_path": output_path,
         "download_name": download_name,
         "log": log_messages,
@@ -257,17 +278,23 @@ def _job_mrn(
             df[df["Location"].astype(str).str.strip() == ""][MRN_SITE_COL]
             .map(str).unique().tolist()
         )
-        if unmapped:
-            log_messages.append(("warn", f"Unmapped supplier sites: {len(unmapped)}"))
+        no_incharge = _locations_without_incharge(df)
+        if no_incharge:
+            log_messages.append(("warn", "No Accounts Incharge on file for: " + ", ".join(no_incharge)))
+        if unmapped or no_incharge:
+            if unmapped:
+                log_messages.append(("warn", f"Unmapped supplier sites: {len(unmapped)}"))
             if not allow_unmapped:
                 return {
                     "needs_mapping_fix": True,
                     "total_rows": total_rows,
                     "input_cols": input_cols,
                     "unmapped_sites": unmapped,
+                    "missing_incharge_locations": no_incharge,
                     "log": log_messages,
                 }
-            log_messages.append(("warn", "Writing the report anyway - unmapped sites keep a blank Location."))
+            log_messages.append(("warn", "Writing the report anyway - unmapped sites keep a blank Location "
+                                         "and locations without an incharge keep a blank Accounts Incharge."))
         run_cpu_phase(_cpu_phase_write_mrn, df, output_path, progress_cb=progress_cb)
     finally:
         Path(path).unlink(missing_ok=True)
@@ -281,6 +308,7 @@ def _job_mrn(
         "matched": matched,
         "unmatched": total_rows - matched,
         "unmapped_sites": unmapped,
+        "missing_incharge_locations": no_incharge,
         "output_path": output_path,
         "download_name": download_name,
         "log": log_messages,
@@ -311,17 +339,23 @@ def _job_po(
             sorted(unmapped_df[PO_SITE_COL].map(str).unique().tolist())
             if PO_SITE_COL in unmapped_df.columns else []
         )
-        if unmapped:
-            log_messages.append(("warn", f"Unmapped supplier sites: {len(unmapped)}"))
+        no_incharge = _locations_without_incharge(main_df, moved_df)
+        if no_incharge:
+            log_messages.append(("warn", "No Accounts Incharge on file for: " + ", ".join(no_incharge)))
+        if unmapped or no_incharge:
+            if unmapped:
+                log_messages.append(("warn", f"Unmapped supplier sites: {len(unmapped)}"))
             if not allow_unmapped:
                 return {
                     "needs_mapping_fix": True,
                     "total_rows": total_rows,
                     "input_cols": input_cols,
                     "unmapped_sites": unmapped,
+                    "missing_incharge_locations": no_incharge,
                     "log": log_messages,
                 }
-            log_messages.append(("warn", "Writing the report anyway - unmapped sites are listed on their own sheet."))
+            log_messages.append(("warn", "Writing the report anyway - unmapped sites are listed on their own sheet "
+                                         "and locations without an incharge keep a blank Accounts Incharge."))
         run_cpu_phase(
             _cpu_phase_write_po, main_df, moved_df, unmapped_df, output_path, progress_cb=progress_cb,
         )
@@ -337,6 +371,7 @@ def _job_po(
         "matched": matched,
         "unmatched": total_rows - matched,
         "unmapped_sites": unmapped,
+        "missing_incharge_locations": no_incharge,
         "output_path": output_path,
         "download_name": download_name,
         "log": log_messages,
@@ -880,6 +915,7 @@ def _job_mail_send(
 ) -> dict:
     log_q = _LogQueue(progress_cb)
     unmapped_all: dict[str, list] = {}
+    no_incharge_all: dict[str, list] = {}
     ua_out = mrn_out = po_out = None
     output_dir = SCRATCH_DIR / f"mail-{uuid.uuid4()}"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -902,6 +938,8 @@ def _job_mail_send(
             )
             if unmapped:
                 unmapped_all["unaccounted"] = unmapped
+            if _locations_without_incharge(df_ua):
+                no_incharge_all["unaccounted"] = _locations_without_incharge(df_ua)
             ua_out = str(output_dir / f"Unaccounted {safe_month_ua} as on {safe_date}.xlsx")
             excel_writers.write_formatted_excel(df_ua, ua_out)
 
@@ -914,6 +952,8 @@ def _job_mail_send(
             )
             if unmapped:
                 unmapped_all["mrn"] = unmapped
+            if _locations_without_incharge(df_mrn):
+                no_incharge_all["mrn"] = _locations_without_incharge(df_mrn)
             mrn_out = str(output_dir / f"Pending MRN till {safe_month_mrn} as on {safe_date}.xlsx")
             excel_writers.write_formatted_mrn_excel(df_mrn, mrn_out)
 
@@ -928,6 +968,8 @@ def _job_mail_send(
             )
             if unmapped:
                 unmapped_all["po"] = unmapped
+            if _locations_without_incharge(main_df, moved_df):
+                no_incharge_all["po"] = _locations_without_incharge(main_df, moved_df)
             po_out = str(output_dir / f"Uninvoiced Expense Report till {safe_month_po} as on {safe_date}.xlsx")
             excel_writers.write_formatted_po_excel(main_df, moved_df, unmapped_df, po_out)
     finally:
@@ -949,10 +991,11 @@ def _job_mail_send(
         if po_path:
             Path(po_path).unlink(missing_ok=True)
 
-    if unmapped_all and not force_send:
+    if (unmapped_all or no_incharge_all) and not force_send:
         return {
             "status": "needs_mapping_fix",
             "unmapped_sites": unmapped_all,
+            "missing_incharge_locations": no_incharge_all,
             "output_paths": {"unaccounted": ua_out, "mrn": mrn_out, "po": po_out},
             "log": log_q.messages,
         }
@@ -1015,6 +1058,7 @@ def _job_mail_send(
         "attachments": attachments,
         "output_paths": {"unaccounted": ua_out, "mrn": mrn_out, "po": po_out},
         "unmapped_sites": unmapped_all,
+        "missing_incharge_locations": no_incharge_all,
         "log": log_q.messages,
     }
 

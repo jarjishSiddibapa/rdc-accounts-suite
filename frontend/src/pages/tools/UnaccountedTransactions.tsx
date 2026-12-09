@@ -124,6 +124,8 @@ interface ReportJobResult {
   matched?: number
   unmatched?: number
   unmapped_sites: string[]
+  /** Locations the rows carry (e.g. from the supplier's ERP region) that have no Accounts Incharge yet. */
+  missing_incharge_locations?: string[]
   output_path?: string
   log: [string, string][]
 }
@@ -213,16 +215,101 @@ function ResultSummary({ result, onDownload }: { result: ReportJobResult; onDown
   )
 }
 
+// ── missing Accounts Incharge for a Location (e.g. a new ERP region) ──
+
+function MissingInchargeRows({
+  locations,
+  saved,
+  onSaved,
+}: {
+  locations: string[]
+  saved: Record<string, boolean>
+  onSaved: (location: string) => void
+}) {
+  const [forms, setForms] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [knownIncharges, setKnownIncharges] = useState<string[]>([])
+
+  useEffect(() => {
+    void get<string[]>(`${BASE}/mappings/known-incharges`)
+      .then(setKnownIncharges)
+      .catch(() => {
+        // Non-critical: the field still takes free text.
+      })
+  }, [])
+
+  async function handleSave(location: string) {
+    const incharge = forms[location]?.trim()
+    if (!incharge) return
+    setSaving(location)
+    setError(null)
+    try {
+      await post(`${BASE}/mappings/location-incharge`, { location, accounts_incharge: incharge })
+      onSaved(location)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save the Accounts Incharge.')
+    } finally {
+      setSaving(null)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm text-ink-dim">
+        These Locations are in the report but have no Accounts Incharge yet (for example a new region
+        in the ERP). Pick or type who looks after each; it is saved under Mappings → Location →
+        Incharge, where you can change it later.
+      </p>
+      {error && <ErrorBanner>{error}</ErrorBanner>}
+      {locations.map((location) => (
+        <div
+          key={location}
+          className="subpanel flex flex-col items-stretch gap-2 px-3 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:py-2"
+        >
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink sm:min-w-[10rem]">{location}</span>
+          <CreatableCombobox
+            placeholder="Accounts Incharge"
+            value={forms[location] ?? ''}
+            options={knownIncharges}
+            disabled={saved[location]}
+            onChange={(value) => setForms((prev) => ({ ...prev, [location]: value }))}
+            ariaLabel={`Accounts Incharge for location ${location}`}
+            suggestionLabel="Existing incharges"
+            className="w-full sm:w-64"
+          />
+          {saved[location] ? (
+            <span className="inline-flex items-center gap-1 text-sm text-emerald-500">
+              <CheckCircle2 className="h-4 w-4" /> Saved
+            </span>
+          ) : (
+            <Button
+              variant="secondary"
+              loading={saving === location}
+              disabled={!forms[location]?.trim()}
+              onClick={() => void handleSave(location)}
+            >
+              Save
+            </Button>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 // ── missing-mapping fix flow (Location only; Incharge derived server-side) ──
 
 function UnmappedSitesFix({
   sites,
+  missingIncharge = [],
   knownLocations,
   onRegenerate,
   onDownloadAnyway,
   regenerating,
 }: {
   sites: string[]
+  missingIncharge?: string[]
   knownLocations: string[]
   onRegenerate: () => void
   onDownloadAnyway: () => void
@@ -232,6 +319,7 @@ function UnmappedSitesFix({
   const [fixed, setFixed] = useState<Record<string, boolean>>({})
   const [fixing, setFixing] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [inchargeSaved, setInchargeSaved] = useState<Record<string, boolean>>({})
   const pagination = usePagination(sites, 10)
 
   async function handleFix(site: string) {
@@ -249,20 +337,39 @@ function UnmappedSitesFix({
     }
   }
 
-  const allFixed = sites.length > 0 && sites.every((s) => fixed[s])
+  const allFixed =
+    (sites.length > 0 || missingIncharge.length > 0) &&
+    sites.every((s) => fixed[s]) &&
+    missingIncharge.every((l) => inchargeSaved[l])
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
       <div className="flex items-center gap-2 text-amber-600">
         <AlertTriangle className="h-4 w-4" />
         <h4 className="font-display text-sm font-semibold">
-          Missing mappings ({formatIndianNumber(sites.length)} supplier site{sites.length === 1 ? '' : 's'})
+          Missing mappings
+          {sites.length > 0 &&
+            ` (${formatIndianNumber(sites.length)} supplier site${sites.length === 1 ? '' : 's'})`}
+          {missingIncharge.length > 0 &&
+            ` (${formatIndianNumber(missingIncharge.length)} location${missingIncharge.length === 1 ? '' : 's'} without an Accounts Incharge)`}
         </h4>
       </div>
+      {missingIncharge.length > 0 && (
+        <MissingInchargeRows
+          locations={missingIncharge}
+          saved={inchargeSaved}
+          onSaved={(l) => setInchargeSaved((prev) => ({ ...prev, [l]: true }))}
+        />
+      )}
+      {sites.length > 0 && (
+        <p className="text-sm text-ink-dim">
+          Pick a Location for each unmapped Supplier Site. Accounts Incharge is filled in
+          automatically from the Location table.
+        </p>
+      )}
       <p className="text-sm text-ink-dim">
-        Pick a Location for each unmapped Supplier Site. Accounts Incharge is filled in
-        automatically from the Location table. Missing a few? Use Download anyway: the report is
-        written now and those sites keep a blank Location.
+        Missing a few? Use Download anyway: the report is written now and those rows keep a blank
+        Location or Accounts Incharge.
       </p>
       {error && <ErrorBanner>{error}</ErrorBanner>}
       <div className="flex flex-col gap-2">
@@ -299,6 +406,7 @@ function UnmappedSitesFix({
           </div>
         ))}
       </div>
+      {sites.length > 0 && (
       <Pagination
         page={pagination.page}
         pageCount={pagination.pageCount}
@@ -308,6 +416,7 @@ function UnmappedSitesFix({
         onPageChange={pagination.setPage}
         onPageSizeChange={pagination.setPageSize}
       />
+      )}
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <Button
           variant="secondary"
@@ -412,9 +521,10 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
         <div className="flex flex-col gap-4">
           <ResultSummary result={result} onDownload={handleDownload} />
           <LogPanel log={result.log} />
-          {result.unmapped_sites.length > 0 && (
+          {(result.unmapped_sites.length > 0 || (result.missing_incharge_locations?.length ?? 0) > 0) && (
             <UnmappedSitesFix
               sites={result.unmapped_sites}
+              missingIncharge={result.missing_incharge_locations ?? []}
               knownLocations={knownLocations}
               regenerating={submitting}
               onRegenerate={() => void handleRun()}
@@ -588,9 +698,10 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
         <div className="flex flex-col gap-4">
           <ResultSummary result={result} onDownload={handleDownload} />
           <LogPanel log={result.log} />
-          {result.unmapped_sites.length > 0 && (
+          {(result.unmapped_sites.length > 0 || (result.missing_incharge_locations?.length ?? 0) > 0) && (
             <UnmappedSitesFix
               sites={result.unmapped_sites}
+              missingIncharge={result.missing_incharge_locations ?? []}
               knownLocations={knownLocations}
               regenerating={submitting}
               onRegenerate={() => void handleRun()}
@@ -772,9 +883,10 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
         <div className="flex flex-col gap-4">
           <ResultSummary result={result} onDownload={handleDownload} />
           <LogPanel log={result.log} />
-          {result.unmapped_sites.length > 0 && (
+          {(result.unmapped_sites.length > 0 || (result.missing_incharge_locations?.length ?? 0) > 0) && (
             <UnmappedSitesFix
               sites={result.unmapped_sites}
+              missingIncharge={result.missing_incharge_locations ?? []}
               knownLocations={knownLocations}
               regenerating={submitting}
               onRegenerate={() => void handleRun()}
@@ -894,6 +1006,7 @@ interface MailJobResult {
   cc?: string[]
   attachments?: string[]
   unmapped_sites?: Record<string, string[]>
+  missing_incharge_locations?: Record<string, string[]>
   output_paths?: Record<string, string | null>
   log: [string, string][]
 }
@@ -1066,6 +1179,7 @@ function MailTab({
   const [error, setError] = useState<string | null>(null)
   const [notConfigured, setNotConfigured] = useState(false)
   const [fixedSites, setFixedSites] = useState<Record<string, boolean>>({})
+  const [savedIncharge, setSavedIncharge] = useState<Record<string, boolean>>({})
   const [confirmSending, setConfirmSending] = useState(false)
   const [sentResult, setSentResult] = useState<{ subject: string; to: string[]; cc: string[] } | null>(
     null,
@@ -1299,9 +1413,11 @@ function MailTab({
   const canSend = canPrepareReports && !submitting && !confirmSending
 
   const unmappedGroups = jobResult?.status === 'needs_mapping_fix' ? jobResult.unmapped_sites ?? {} : {}
-  const allGroupsFixed = Object.entries(unmappedGroups).every(([key, sites]) =>
-    sites.every((s) => fixedSites[`${key}:${s}`]),
-  )
+  const inchargeGroups = jobResult?.status === 'needs_mapping_fix' ? jobResult.missing_incharge_locations ?? {} : {}
+  const inchargeLocations = Array.from(new Set(Object.values(inchargeGroups).flat()))
+  const allGroupsFixed =
+    Object.entries(unmappedGroups).every(([key, sites]) => sites.every((s) => fixedSites[`${key}:${s}`])) &&
+    inchargeLocations.every((l) => savedIncharge[l])
 
   return (
     <div className="flex flex-col gap-6">
@@ -1833,8 +1949,15 @@ function MailTab({
                 <h4 className="font-display text-sm font-semibold">Missing mappings found</h4>
               </div>
               <p className="text-sm text-ink-dim">
-                Fix each unmapped supplier site below, then resend without re-uploading files.
+                Fix each item below, then resend without re-uploading files.
               </p>
+              {inchargeLocations.length > 0 && (
+                <MissingInchargeRows
+                  locations={inchargeLocations}
+                  saved={savedIncharge}
+                  onSaved={(l) => setSavedIncharge((prev) => ({ ...prev, [l]: true }))}
+                />
+              )}
               {Object.entries(unmappedGroups).map(([key, sites]) => (
                 <MailUnmappedGroup
                   key={key}

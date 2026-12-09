@@ -4,6 +4,7 @@ Every row here is made up; no real bank, supplier or customer data is used. The 
 """
 
 import datetime as dt
+import io
 import re
 import shutil
 import tempfile
@@ -17,7 +18,7 @@ from fastapi import HTTPException
 from openpyxl import load_workbook
 
 from app.jobs import JobCancelled
-from app.services.bank_reco import engine, rules, workbook
+from app.services.bank_reco import banks as banks_mod, engine, rules, workbook
 from app.services.bank_reco import sql as q
 
 D = dt.datetime
@@ -175,6 +176,29 @@ class Workbook(unittest.TestCase):
         self.assertEqual(totals["adjusted"], -500.0 + 500.0 - 1010.0 + 285.0)
         self.assertEqual(totals["difference"], -1234.5 - totals["adjusted"])
 
+    def test_a_from_date_is_named_on_every_sheet_and_without_one_the_header_is_the_scripts(self):
+        path, _ = self._write()
+        wb = load_workbook(path)
+        for name in wb.sheetnames:
+            self.assertEqual(wb[name]["A3"].value,
+                             "Period: Nov-26 (01-Nov-2026 to 30-Nov-2026)   Cut-off date: 30-Nov-2026", name)
+        self.assertIn("dated from the period start to the cut-off date", wb[workbook.S_RECON_P]["A1"].value)
+        self.head["from_date"] = D(2026, 11, 10)
+        path, _ = self._write()
+        wb = load_workbook(path)
+        for name in wb.sheetnames:
+            self.assertEqual(wb[name]["A3"].value,
+                             "Period: Nov-26 (01-Nov-2026 to 30-Nov-2026)   Cut-off date: 30-Nov-2026   "
+                             "From date: 10-Nov-2026", name)
+        self.assertIn("dated from 10-Nov-2026 to the cut-off date", wb[workbook.S_RECON_P]["A1"].value)
+        self.assertIn("dated from 10-Nov-2026 to the cut-off date", wb[workbook.S_CLEARED_R]["A1"].value)
+
+    def test_output_file_name_with_and_without_a_from_date(self):
+        self.assertEqual(engine.output_filename("A/1", D(2026, 11, 30)),
+                         "RDC GL Reconciliation - A_1 - cut-off 30-Nov-2026.xlsx")
+        self.assertEqual(engine.output_filename("A/1", D(2026, 11, 30), D(2026, 11, 10)),
+                         "RDC GL Reconciliation - A_1 - from 10-Nov-2026 to cut-off 30-Nov-2026.xlsx")
+
     def test_numbers_and_widths_are_stored_as_the_script_stores_them(self):
         path, _ = self._write()
         xml = zipfile.ZipFile(path).read("xl/worksheets/sheet1.xml").decode()
@@ -183,35 +207,48 @@ class Workbook(unittest.TestCase):
         self.assertRegex(xml, r'<col min="8" max="9" width="18" customWidth="1"/>')  # 18 exactly, no padding
 
 
-class Closing(unittest.TestCase):
-    def test_parse_closing(self):
-        from app.routers.bank_reco import parse_closing
-
-        self.assertEqual(parse_closing("-12345678.90"), -12345678.90)
-        self.assertEqual(parse_closing("-1,23,45,678.90"), -12345678.90)
-        self.assertEqual(parse_closing(" 1 234.50 "), 1234.5)
-        self.assertEqual(parse_closing(12), 12.0)
-        for bad in ("", "abc", "1.2.3", "1e5", "nan", "inf", None, True):
-            with self.assertRaises(ValueError, msg=repr(bad)):
-                parse_closing(bad)
-
-
 class Routes(unittest.TestCase):
     def setUp(self):
+        import asyncio
+
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from app.database import Base
         from app.models import User
         from app.routers import bank_reco as routes
+        from app.services.bank_reco.models import BankRecoBank, BankRecoStatement, BankRecoStatementLine
 
-        self.routes = routes
+        self.asyncio, self.routes = asyncio, routes
         self.user = User(id=7, email="a@rdc.in", password_hash="x", role="user")
-        self.jobs = []
-        patcher = mock.patch.object(routes, "submit_job", lambda fn, *a, owner_id: self.jobs.append((fn, a, owner_id))
-                                    or "job-1")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.admin = User(id=1, email="boss@rdc.in", password_hash="x", role="admin")
+        from sqlalchemy.pool import StaticPool
 
-    def _run(self, **body):
-        body = {"account": "DEMO-0001", "cutoff": "2026-11-30", "closing": "-100.5", **body}
-        return self.routes.run(self.routes.RunBody(**body), self.user)
+        eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(eng, tables=[BankRecoBank.__table__, BankRecoStatement.__table__,
+                                              BankRecoStatementLine.__table__])
+        self.db = sessionmaker(bind=eng, expire_on_commit=False)()
+        self.addCleanup(self.db.close)
+        self.in_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.in_dir, True)
+        self.jobs = []
+        for patcher in (mock.patch.object(routes, "submit_job", lambda fn, *a, owner_id: self.jobs.append((fn, a, owner_id))
+                                          or "job-1"),
+                        mock.patch.object(routes, "_IN_DIR", self.in_dir)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _form(self, **fields):
+        data = {"scope": "all", "cutoff": "2026-11-30", **fields}
+
+        class Req:
+            async def form(self_inner):
+                return data
+
+        return Req()
+
+    def _run(self, **fields):
+        return self.asyncio.run(self.routes.run(self._form(**fields), self.user, self.db))
 
     def test_registered_under_its_app_key(self):
         from app import jobs, main, permissions
@@ -222,40 +259,200 @@ class Routes(unittest.TestCase):
         self.assertIn("app.routers.bank_reco:_run_job", jobs._ALLOWED_TASKS)
         self.assertEqual(jobs._RESOURCE_BY_TASK["app.routers.bank_reco:_run_job"], "oracle-gst")
         paths = {getattr(r, "path", "") for r in self.routes.router.routes}
-        for tail in ("/accounts", "/run", "/jobs/{job_id}", "/jobs/{job_id}/cancel", "/download/{job_id}"):
+        for tail in ("/accounts", "/banks", "/banks/{bank_id}", "/banks/add-erp", "/erp-banks", "/banks/{bank_id}/statements",
+                     "/statements/coverage", "/statements/{upload_id}", "/run",
+                     "/jobs/{job_id}", "/jobs/{job_id}/cancel", "/download/{job_id}"):
             self.assertIn("/api/tools/bank-reco" + tail, paths)
 
-    def test_run_submits_a_job_with_the_three_parameters(self):
-        self.assertEqual(self._run(account="  DEMO-0001 ", closing="-1,00.50"), {"job_id": "job-1"})
+    def test_only_the_dashboard_banks_are_active_and_the_rest_can_be_added_inactive(self):
+        listed = self.routes.list_banks(False, self.user, self.db)
+        self.assertEqual([b["name"] for b in listed["banks"]], [b[0] for b in banks_mod.DASHBOARD_BANKS])
+        self.assertFalse(listed["can_manage"])
+        added = self.routes.add_bank(self.routes.BankBody(name="Some Other Bank", gl_code="999999", is_active=False),
+                                     self.admin, self.db)
+        self.assertFalse(added["is_active"])
+        self.assertNotIn("Some Other Bank", [b["name"] for b in self.routes.list_banks(False, self.user, self.db)["banks"]])
+        everything = self.routes.list_banks(True, self.admin, self.db)
+        self.assertIn("Some Other Bank", [b["name"] for b in everything["banks"]])
+        self.assertTrue(everything["can_manage"])
+        # a non-admin cannot see the inactive ones even when asking for all
+        self.assertNotIn("Some Other Bank", [b["name"] for b in self.routes.list_banks(True, self.user, self.db)["banks"]])
+
+    def test_edit_activate_deactivate_and_refuse_bad_banks(self):
+        first = self.routes.list_banks(False, self.user, self.db)["banks"][0]
+        body = self.routes.BankBody(name=first["name"], gl_code=first["gl_code"], layout=first["layout"], is_active=False)
+        self.assertFalse(self.routes.edit_bank(first["id"], body, self.admin, self.db)["is_active"])
+        self.assertNotIn(first["name"], [b["name"] for b in self.routes.list_banks(False, self.user, self.db)["banks"]])
+        body.is_active = True
+        self.assertTrue(self.routes.edit_bank(first["id"], body, self.admin, self.db)["is_active"])
+        for bad, text in ((dict(name=" "), "Enter the bank's name"), (dict(name="X", layout="nope"), "layout"),
+                          (dict(name="X", gl_code="1 2;3"), "GL code"),
+                          (dict(name=first["name"]), "already a bank called")):
+            with self.assertRaises(HTTPException, msg=str(bad)) as ctx:
+                self.routes.add_bank(self.routes.BankBody(**bad), self.admin, self.db)
+            self.assertIn(text, ctx.exception.detail)
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.edit_bank(9999, body, self.admin, self.db)
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_managing_banks_is_for_admins(self):
+        from app.auth import require_admin
+
+        with self.assertRaises(HTTPException) as ctx:
+            require_admin(self.user)
+        self.assertEqual(ctx.exception.status_code, 403)
+        for route in self.routes.router.routes:
+            if getattr(route, "path", "").endswith(("/banks", "/banks/{bank_id}", "/banks/add-erp", "/erp-banks")) \
+                    and set(route.methods) & {"POST", "PUT"} or getattr(route, "path", "").endswith("/erp-banks"):
+                deps = [d.call for d in route.dependant.dependencies]
+                self.assertIn(require_admin, deps, route.path)
+
+    def test_company_wide_run_takes_every_active_bank_in_dashboard_order(self):
+        self.assertEqual(self._run(), {"job_id": "job-1"})
         fn, args, owner = self.jobs[0]
         self.assertIs(fn, self.routes._run_job)
-        self.assertEqual((args, owner), (("DEMO-0001", "2026-11-30", -100.5), 7))
+        cutoff, from_date, banks = args
+        self.assertEqual((cutoff, from_date, owner), ("2026-11-30", None, 7))
+        self.assertEqual([b["name"] for b in banks], [b[0] for b in banks_mod.DASHBOARD_BANKS])
+        self.assertEqual(banks[0]["gl_code"], "120104")
 
-    def test_bad_parameters_are_refused_with_a_plain_message(self):
-        future = (dt.date.today() + dt.timedelta(days=1)).isoformat()
-        for body, text in (({"account": " "}, "Choose the bank account."),
-                           ({"account": "X" * 81}, "too long"),
-                           ({"cutoff": "30-11-2026"}, "Choose the cut-off date."),
-                           ({"cutoff": future}, "cannot be after today"),
-                           ({"closing": "abc"}, "closing balance as a number")):
-            with self.assertRaises(HTTPException, msg=str(body)) as ctx:
-                self._run(**body)
+    def test_selected_and_single_bank_runs(self):
+        banks = self.routes.list_banks(False, self.user, self.db)["banks"]
+        ids = f"{banks[2]['id']},{banks[0]['id']}"
+        self._run(scope="selected", bank_ids=ids)
+        self.assertEqual([b["name"] for b in self.jobs[-1][1][2]], [banks[0]["name"], banks[2]["name"]])
+        self._run(scope="one", bank_ids=str(banks[1]["id"]))
+        self.assertEqual([b["name"] for b in self.jobs[-1][1][2]], [banks[1]["name"]])
+        before = len(self.jobs)
+        for fields, text in ((dict(scope="one", bank_ids=ids), "Choose the bank."),
+                             (dict(scope="selected", bank_ids=""), "at least one active bank"),
+                             (dict(scope="selected", bank_ids="abc"), "Choose the banks again"),
+                             (dict(scope="selected", bank_ids="99999"), "no longer exists"),
+                             (dict(scope="everything"), "all active banks")):
+            with self.assertRaises(HTTPException, msg=str(fields)) as ctx:
+                self._run(**fields)
             self.assertEqual(ctx.exception.status_code, 400)
             self.assertIn(text, ctx.exception.detail)
-        self.assertEqual(self.jobs, [])
+        self.assertEqual(len(self.jobs), before)
 
-    def test_download_only_serves_the_reco_folder(self):
+    def test_an_inactive_bank_is_left_out_of_a_company_wide_run(self):
+        first = self.routes.list_banks(False, self.user, self.db)["banks"][0]
+        self.routes.edit_bank(first["id"], self.routes.BankBody(name=first["name"], gl_code=first["gl_code"],
+                                                                layout=first["layout"], is_active=False), self.admin, self.db)
+        self._run()
+        self.assertNotIn(first["name"], [b["name"] for b in self.jobs[-1][1][2]])
+
+    def test_a_statement_sent_with_the_run_is_stored_not_only_used_once(self):
+        from starlette.datastructures import UploadFile
+
+        bank = next(b for b in self.routes.list_banks(False, self.user, self.db)["banks"] if b["name"] == "BOB")
+        csv = b"Date,Narration,Debit,Credit,Balance\n02/11/2026,NEFT CR 123456,,500.00,1500.00\n"
+        upload = UploadFile(io.BytesIO(csv), filename="my statement.csv")
+        self._run(scope="one", bank_ids=str(bank["id"]), **{f"statement_{bank['id']}": upload})
+        held = self.routes.bank_statements(bank["id"], self.user, self.db)
+        self.assertEqual([u["filename"] for u in held["uploads"]], ["my statement.csv"])
+        self.assertEqual(held["coverage"]["lines"], 1)
+        # a wrong kind of file is refused before anything is queued
+        before = len(self.jobs)
+        bad = UploadFile(io.BytesIO(b"x"), filename="statement.pdf")
+        with self.assertRaises(HTTPException) as ctx:
+            self._run(scope="one", bank_ids=str(bank["id"]), **{f"statement_{bank['id']}": bad})
+        self.assertIn("not a supported", ctx.exception.detail)
+        self.assertEqual(len(self.jobs), before)
+
+    def test_a_statement_can_be_uploaded_any_time_and_is_kept(self):
+        from starlette.datastructures import UploadFile
+
+        bank = next(b for b in self.routes.list_banks(False, self.user, self.db)["banks"] if b["name"] == "BOB")
+        csv = (b"Date,Narration,Debit,Credit,Balance\n02/11/2026,NEFT CR 123456,,500.00,1500.00\n"
+               b"03/12/2026,CHQ,200.00,,1300.00\n")
+        out = self.asyncio.run(self.routes.upload_statement(bank["id"], UploadFile(io.BytesIO(csv), filename="s.csv"),
+                                                            self.user, self.db))
+        self.assertEqual(out["upload"]["lines"], 2)
+        self.assertEqual(out["coverage"]["first"], "2026-11-02")
+        self.assertEqual(out["coverage"]["last"], "2026-12-03")
+        self.assertEqual(out["coverage"]["closing"], 1300.0)
+        # the period of a report sees only its own lines; the later one stays stored
+        cov = self.routes.statement_coverage("2026-11-30", None, self.user, self.db)
+        self.assertEqual(cov["period"][str(bank["id"])]["lines"], 1)
+        self.assertEqual(cov["total"][str(bank["id"])]["lines"], 2)
+        with self.assertRaises(HTTPException) as ctx:
+            self.asyncio.run(self.routes.upload_statement(bank["id"], UploadFile(io.BytesIO(b"nothing,useful\n1,2\n"),
+                                                                                  filename="bad.csv"), self.user, self.db))
+        self.assertEqual(ctx.exception.status_code, 400)
+        with self.assertRaises(HTTPException) as ctx:
+            self.asyncio.run(self.routes.upload_statement(9999, UploadFile(io.BytesIO(csv), filename="s.csv"),
+                                                          self.user, self.db))
+        self.assertEqual(ctx.exception.status_code, 404)
+        self.assertEqual(self.routes.delete_statement(out["upload"]["id"], self.admin, self.db)["bank_id"], bank["id"])
+        self.assertEqual(self.routes.bank_statements(bank["id"], self.user, self.db)["coverage"], None)
+        from app.auth import require_admin
+
+        for route in self.routes.router.routes:
+            if getattr(route, "path", "").endswith("/statements/{upload_id}"):
+                self.assertIn(require_admin, [d.call for d in route.dependant.dependencies])
+
+    def test_the_job_reads_the_stored_lines_of_the_period_and_runs_the_banks(self):
+        from app.services.bank_reco import statement_store, statements as stm
+
+        bank = next(b for b in self.routes.list_banks(False, self.user, self.db)["banks"] if b["name"] == "BOB")
+        st = stm.Statement(stm.GENERIC)
+        st.lines = [stm.Line(1, dt.date(2026, 11, 2), "A", "", 0.0, 500.0, 1500.0),
+                    stm.Line(2, dt.date(2026, 12, 3), "B", "", 200.0, 0.0, 1300.0)]
+        st.opening, st.closing = 1000.0, 1300.0
+        statement_store.store(self.db, bank["id"], st, "s.csv", 1)
+        with mock.patch.object(self.routes.runner, "run_banks", return_value={}) as run_banks, \
+                mock.patch.object(self.routes, "SessionLocal", lambda: self.db), \
+                mock.patch.object(self.routes, "_OUT_DIR", self.in_dir / "out"):
+            self.routes._run_job("2026-11-30", "2026-11-01", [{"id": bank["id"], "layout": "generic"}, {"id": 99999}])
+        args, kwargs = run_banks.call_args
+        stmts = args[2]
+        self.assertEqual(list(stmts), [bank["id"]])  # a bank with nothing stored has no statement
+        self.assertEqual([x.date for x in stmts[bank["id"]]["statement"].lines], [dt.date(2026, 11, 2)])
+        self.assertEqual(args[3], dt.date(2026, 11, 30))
+        self.assertEqual(kwargs["from_date"], dt.date(2026, 11, 1))
+
+    def test_the_period_is_checked(self):
+        future = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+        self._run(from_date="2026-11-10")
+        self.assertEqual(self.jobs[-1][1][1], "2026-11-10")
+        self._run(from_date="  ")  # cleared: not narrowed
+        self.assertIsNone(self.jobs[-1][1][1])
+        self._run(from_date="2026-11-30")  # one day: the same date twice is a valid period
+        before = len(self.jobs)
+        for fields, text in (({"from_date": "2026-12-01"}, "cannot be after the cut-off"),
+                             ({"from_date": "10-11-2026"}, "from date again"),
+                             ({"cutoff": "30-11-2026"}, "Choose the cut-off date."),
+                             ({"cutoff": future}, "cannot be after today")):
+            with self.assertRaises(HTTPException, msg=str(fields)) as ctx:
+                self._run(**fields)
+            self.assertEqual(ctx.exception.status_code, 400)
+            self.assertIn(text, ctx.exception.detail)
+        self.assertEqual(len(self.jobs), before)
+
+    def test_download_serves_the_run_files_and_only_from_the_reco_folder(self):
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        (out / "a.xlsx").write_bytes(b"a")
+        (out / "d.xlsx").write_bytes(b"d")
         outside = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, outside, True)
         (outside / "x.xlsx").write_bytes(b"x")
-        job = {"status": "done", "result": {"output_path": str(outside / "x.xlsx")}}
-        with mock.patch.object(self.routes, "get_job", return_value=job):
-            with self.assertRaises(HTTPException) as ctx:
-                self.routes.download("job-1", self.user)
-        self.assertEqual(ctx.exception.status_code, 404)
+        files = [{"name": "A.xlsx", "path": str(out / "a.xlsx"), "kind": "bank"},
+                 {"name": "Dash.xlsx", "path": str(out / "d.xlsx"), "kind": "dashboard"},
+                 {"name": "X.xlsx", "path": str(outside / "x.xlsx"), "kind": "bank"}]
+        job = {"status": "done", "result": {"output_path": str(out / "a.xlsx"), "download_filename": "A.xlsx", "files": files}}
+        with mock.patch.object(self.routes, "get_job", return_value=job), mock.patch.object(self.routes, "_OUT_DIR", out):
+            self.assertEqual(self.routes.download("job-1", None, self.user).filename, "A.xlsx")
+            self.assertEqual(self.routes.download("job-1", "dashboard", self.user).filename, "Dash.xlsx")
+            self.assertEqual(self.routes.download("job-1", "1", self.user).filename, "Dash.xlsx")
+            for bad in ("2", "9", "abc"):  # outside the folder, no such file, not a number
+                with self.assertRaises(HTTPException, msg=bad) as ctx:
+                    self.routes.download("job-1", bad, self.user)
+                self.assertEqual(ctx.exception.status_code, 404)
         with mock.patch.object(self.routes, "get_job", return_value={"status": "running", "result": None}):
             with self.assertRaises(HTTPException) as ctx:
-                self.routes.download("job-1", self.user)
+                self.routes.download("job-1", None, self.user)
         self.assertEqual(ctx.exception.status_code, 409)
 
 

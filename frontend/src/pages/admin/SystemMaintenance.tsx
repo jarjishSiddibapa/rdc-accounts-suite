@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { DatabaseBackup, Download, HardDriveDownload, PlayCircle } from 'lucide-react'
+import { DatabaseBackup, Download, HardDriveDownload, Mail, PlayCircle } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
@@ -12,6 +12,7 @@ interface BackupSettings {
   backup_time: string
   max_backups: number
   scratch_cleanup_minutes: number
+  mail_recipients: string[]
 }
 
 interface BackupFile {
@@ -35,6 +36,9 @@ export default function SystemMaintenance() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [runningNow, setRunningNow] = useState(false)
+  const [testingMail, setTestingMail] = useState(false)
+  // The addresses as typed; turned into a list when saved.
+  const [recipientsText, setRecipientsText] = useState('')
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
   const [backups, setBackups] = useState<BackupFile[]>([])
 
@@ -46,6 +50,7 @@ export default function SystemMaintenance() {
         get<BackupFile[]>('/admin/backups'),
       ])
       setSettings(s)
+      setRecipientsText(s.mail_recipients.join(', '))
       setBackups(b)
     } catch (err) {
       setMessage({ ok: false, text: err instanceof ApiError ? err.message : 'Failed to load backup settings.' })
@@ -58,18 +63,44 @@ export default function SystemMaintenance() {
     void loadAll()
   }, [])
 
+  // Saves the schedule and the mail list together; returns whether it worked.
+  async function saveSettings(): Promise<boolean> {
+    if (!settings) return false
+    try {
+      const updated = await put<BackupSettings>('/admin/backup-settings', {
+        ...settings,
+        mail_recipients: recipientsText.split(/[\s,;]+/).filter(Boolean),
+      })
+      setSettings(updated)
+      setRecipientsText(updated.mail_recipients.join(', '))
+      return true
+    } catch (err) {
+      setMessage({ ok: false, text: err instanceof ApiError ? err.message : 'Failed to save settings.' })
+      return false
+    }
+  }
+
   async function handleSave() {
-    if (!settings) return
     setSaving(true)
     setMessage(null)
     try {
-      const updated = await put<BackupSettings>('/admin/backup-settings', settings)
-      setSettings(updated)
-      setMessage({ ok: true, text: 'Settings saved.' })
-    } catch (err) {
-      setMessage({ ok: false, text: err instanceof ApiError ? err.message : 'Failed to save settings.' })
+      if (await saveSettings()) setMessage({ ok: true, text: 'Settings saved.' })
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function handleTestMail() {
+    setTestingMail(true)
+    setMessage(null)
+    try {
+      if (!(await saveSettings())) return
+      const res = await post<{ ok: boolean; message: string }>('/admin/backup-settings/test-mail')
+      setMessage({ ok: res.ok, text: res.message })
+    } catch (err) {
+      setMessage({ ok: false, text: err instanceof ApiError ? err.message : 'Could not send the test email.' })
+    } finally {
+      setTestingMail(false)
     }
   }
 
@@ -77,8 +108,11 @@ export default function SystemMaintenance() {
     setRunningNow(true)
     setMessage(null)
     try {
-      const res = await post<{ ok: boolean; message: string }>('/admin/backup-settings/run-now')
-      setMessage({ ok: res.ok, text: res.ok ? 'Backup completed.' : res.message })
+      const res = await post<{ ok: boolean; message: string; mailed: boolean; mail_message: string }>(
+        '/admin/backup-settings/run-now',
+      )
+      const base = res.ok ? 'Backup completed.' : res.message
+      setMessage({ ok: res.ok && (res.mailed || !res.mail_message), text: res.mail_message ? `${base} ${res.mail_message}` : base })
       await loadAll()
     } catch (err) {
       setMessage({ ok: false, text: err instanceof ApiError ? err.message : 'Backup failed.' })
@@ -175,6 +209,27 @@ export default function SystemMaintenance() {
                 </label>
               </div>
 
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="flex items-center gap-2 font-medium text-ink-dim">
+                  <Mail className="h-4 w-4" /> Email each new backup to
+                </span>
+                <input
+                  type="text"
+                  inputMode="email"
+                  value={recipientsText}
+                  onChange={(e) => setRecipientsText(e.target.value)}
+                  placeholder="name@rdc.in, other@rdc.in"
+                  className="field-control"
+                  aria-label="Email addresses to send each new backup to"
+                />
+                <span className="text-xs text-ink-faint">
+                  Up to 10 addresses, separated by commas. Each backup is mailed, zipped, from the system email as
+                  soon as it is created, whether it ran on schedule or from the button below. If it is too big to
+                  attach, the mail says so instead. A failed backup is mailed as a notice. Leave empty to send
+                  nothing. A backup holds all of the suite&apos;s data, so use only addresses that should see it.
+                </span>
+              </label>
+
               {message && (
                 <p className={message.ok ? 'text-sm text-emerald-600' : 'text-sm text-red-500'}>
                   {message.text}
@@ -182,6 +237,15 @@ export default function SystemMaintenance() {
               )}
 
               <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                <Button
+                  variant="secondary"
+                  icon={<Mail className="h-4 w-4" />}
+                  loading={testingMail}
+                  disabled={!recipientsText.trim()}
+                  onClick={() => void handleTestMail()}
+                >
+                  Send test email
+                </Button>
                 <Button
                   variant="secondary"
                   icon={<PlayCircle className="h-4 w-4" />}

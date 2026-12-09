@@ -36,6 +36,8 @@ export interface AuthUser {
   // Regular users receive only explicit grants (an empty list means no app
   // access). Null is reserved for admins, who always have full access.
   allowed_apps: string[] | null
+  // True while an administrator chose the password: the person must pick their own before the app opens.
+  must_change_password?: boolean
 }
 
 interface AuthContextValue {

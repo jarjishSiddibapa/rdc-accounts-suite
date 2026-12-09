@@ -116,6 +116,13 @@ def _apply_additive_schema_updates() -> None:
                 connection.execute(
                     text("ALTER TABLE `users` ADD COLUMN `allowed_apps` TEXT NULL")
                 )
+            if "must_change_password" not in user_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE `users` ADD COLUMN `must_change_password` "
+                        "BOOLEAN NOT NULL DEFAULT FALSE"
+                    )
+                )
             if "first_name" not in user_columns:
                 connection.execute(
                     text("ALTER TABLE `users` ADD COLUMN `first_name` VARCHAR(100) NULL")
@@ -165,6 +172,13 @@ def _apply_additive_schema_updates() -> None:
                     )
                 )
             backup_columns.add("scratch_cleanup_hours")
+
+        if "mail_recipients" not in backup_columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("ALTER TABLE `backup_settings` ADD COLUMN `mail_recipients` TEXT NULL")
+                )
+            backup_columns.add("mail_recipients")
 
         # Superseded by scratch_cleanup_minutes below (minute granularity -
         # the old hours-only column couldn't express e.g. "30 minutes", to
@@ -438,6 +452,7 @@ def _init_db_unlocked():
     from app.services.ultrafine_cashflow import models as _ultrafine_cashflow_models  # noqa: F401
     from app.services.hsbc_tradepay import models as _hsbc_tradepay_models  # noqa: F401
     from app.services.sales_invoices import models as _sales_invoices_models  # noqa: F401
+    from app.services.bank_reco import models as _bank_reco_models  # noqa: F401
 
     _rename_debtors_mail_plan_table()
     Base.metadata.create_all(bind=engine)
@@ -454,6 +469,7 @@ def _init_db_unlocked():
     from app.services.creditors_ageing import mapping_store as creditors_ageing_mappings
     from app.services.trial_balance_formatter import mapping_store as trial_balance_formatter_mappings
     from app.services.ultrafine_cashflow import seed as ultrafine_cashflow_seed
+    from app.services.bank_reco import banks as bank_reco_banks
     from app.services import mail_schedules
 
     db = SessionLocal()
@@ -473,6 +489,7 @@ def _init_db_unlocked():
         creditors_ageing_mappings.seed_missing_from_template(db)
         trial_balance_formatter_mappings.seed_missing_from_json(db)
         ultrafine_cashflow_seed.seed_missing_from_json(db)
+        bank_reco_banks.seed_missing(db)
         # A database-backed semaphore prevents separate worker processes from
         # multiplying the GST tool's own eight-connection Oracle pool. Slots
         # are never deleted; reducing the configured limit soft-deletes only

@@ -41,6 +41,11 @@ class User(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     is_deleted = Column(Boolean, default=False, nullable=False)
 
+    # True while the password was chosen by someone else (an admin creating the
+    # account or resetting it): the person must pick their own before anything
+    # else in the app opens (see auth.get_current_user). Cleared when they do.
+    must_change_password = Column(Boolean, default=False, nullable=False)
+
     # JSON-encoded list of app keys this user may use (see app/permissions.py
     # for the canonical key list). Regular users default to an empty list and
     # receive access only after an admin explicitly grants it. Legacy NULL
@@ -181,6 +186,9 @@ class BackupSettings(Base):
     enabled = Column(Boolean, default=True, nullable=False)
     backup_time = Column(String(5), default="03:00", nullable=False)  # "HH:MM", 24h, IST
     max_backups = Column(Integer, default=30, nullable=False)
+    # Comma-separated addresses that each new backup is mailed to (from the
+    # system sender) the moment it is created. Empty = nobody.
+    mail_recipients = Column(Text, nullable=True)
     # How long a job's scratch upload/output files sit under backend/data/scratch
     # before the scheduler's sweep deletes them (see app/scheduler.py's
     # _sweep_scratch) - a backstop for jobs whose own router cleanup never ran

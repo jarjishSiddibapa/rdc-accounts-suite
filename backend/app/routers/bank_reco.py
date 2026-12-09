@@ -1,31 +1,47 @@
 """RDC Bank Reco Application routes (stable app key: bank-reco).
 
-A port of manish-sir-reco's reco.py (RDC General Ledger Reconciliation with Manish sir's rules):
-same inputs (bank account number, cut-off date, bank statement closing balance), same workbook.
+A reconciliation of the bank GL accounts against the ERP (port of manish-sir-reco's reco.py) and, with each bank's own
+statement, against the bank: the Dashboard, a bank-wise summary and every statement line tagged.
 
-  GET  /accounts           bank account suggestions (number, name, bank) from the ERP; kept for 10 minutes
-  POST /run                {account, cutoff (YYYY-MM-DD), closing} -> {job_id}
-  GET  /jobs/{job_id}      progress; when done, the result holds the totals and the sheet counts
+  GET  /banks                 the banks (active ones; ?all=1 for admins: every bank, inactive too) + statement layouts
+  POST /banks                 (admin) add a bank
+  PUT  /banks/{id}            (admin) edit a bank / activate / deactivate
+  GET  /erp-banks             (admin) ERP bank accounts that are not on the list yet
+  POST /banks/add-erp         (admin) add ERP bank accounts to the list, inactive
+  GET  /accounts              bank account suggestions (number, name, bank) from the ERP; kept for 10 minutes
+  POST /banks/{id}/statements upload a bank statement (multipart: file) whenever you have it: its lines are stored
+                              for good and used by every report of their period
+  GET  /banks/{id}/statements the uploads of a bank
+  GET  /statements/coverage   what is stored per bank (?cutoff=&from_date= for the period of a report) and where lines
+                              seem to be missing
+  DELETE /statements/{id}     (admin) forget an upload and the lines it still holds
+  POST /run                   multipart: scope (all | selected | one), bank_ids, cutoff, from_date (optional) and,
+                              optionally, a statement_<bank id> file per bank (stored like an upload) -> {job_id}
+  GET  /jobs/{job_id}         progress; when done, the result holds each bank's Dashboard row, control totals, files
   POST /jobs/{job_id}/cancel
-  GET  /download/{job_id}  the reconciliation workbook (.xlsx)
+  GET  /download/{job_id}     the report: the bank's workbook, or the zip of all; ?file=dashboard the Dashboard
+                              workbook; ?file=<n> the n-th file of the run
 
-The ERP work is in app.services.bank_reco (engine.py: the run; sql.py: the SQL; rules.py; workbook.py).
+The work is in app.services.bank_reco (runner.py: the run; engine.py: the ERP side; matcher.py: the statement matching;
+statements.py: the bank statement readers; dashboard.py: the Dashboard sheets).
 """
 
 from __future__ import annotations
 
-import math
-import re
+import shutil
 import threading
 import time
+import uuid
 from datetime import date
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-from app.auth import get_current_user
+from app.auth import get_current_user, require_admin
 from app.config import (
     DATA_DIR,
     ORACLE_HOST,
@@ -36,11 +52,15 @@ from app.config import (
     ORACLE_USER,
     SCRATCH_DIR,
 )
+from app.database import SessionLocal, get_db
 from app.jobs import JobUserError, cancel_job, get_job, submit_job
 from app.models import User
 from app.permissions import require_app_access
-from app.services.bank_reco import engine
+from app.services import tabular_input
+from app.services.bank_reco import banks as banks_mod, engine, runner, statement_store, statements as stm
+from app.services.bank_reco.models import BankRecoBank, BankRecoStatement
 from app.services.unapplied_receipts import processor
+from app.uploads import save_upload
 
 router = APIRouter(
     prefix="/api/tools/bank-reco", tags=["bank-reco"],
@@ -52,85 +72,332 @@ _ORACLE_CFG = processor.OracleConfig(
     user=ORACLE_USER, password=ORACLE_PASSWORD, instant_client_dir=ORACLE_INSTANT_CLIENT_DIR,
 )
 _OUT_DIR = SCRATCH_DIR / "bank-reco"
+_IN_DIR = SCRATCH_DIR / "bank-reco-in"
 _TIMINGS = DATA_DIR / "bank_reco_timings.json"
 _KEEP_HOURS = 24
-_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_MEDIA = {".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".zip": "application/zip"}
+_STATEMENT_EXTENSIONS = tuple(sorted(set(tabular_input.SUPPORTED_EXTENSIONS) | {".csv", ".txt"}))
 
 _ACCOUNTS_TTL = 600
 _accounts_lock = threading.Lock()
 _accounts_cache: dict = {"at": 0.0, "rows": None}
 
 
-def _clean_old_outputs() -> None:
+def _clean_old(folder: Path) -> None:
     cutoff = time.time() - _KEEP_HOURS * 3600
     try:
-        for item in _OUT_DIR.iterdir():
-            if item.is_file() and item.stat().st_mtime < cutoff:
-                item.unlink(missing_ok=True)
+        for item in folder.iterdir():
+            if item.stat().st_mtime < cutoff:
+                shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
     except OSError:
         pass
 
 
-@router.get("/accounts")
-def accounts(user: User = Depends(get_current_user)):
-    """Bank accounts for the suggestions. Read from the ERP once every 10 minutes at most."""
+def _erp_accounts() -> list[dict]:
+    """The ERP's bank accounts (number, name, bank, GL code), read from the ERP at most every 10 minutes."""
     with _accounts_lock:
         if _accounts_cache["rows"] is not None and time.monotonic() - _accounts_cache["at"] < _ACCOUNTS_TTL:
-            return {"accounts": _accounts_cache["rows"]}
+            return _accounts_cache["rows"]
         try:
             rows = engine.list_accounts(_ORACLE_CFG)
         except JobUserError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         _accounts_cache.update(at=time.monotonic(), rows=rows)
-        return {"accounts": rows}
+        return rows
 
 
-class RunBody(BaseModel):
-    account: str
-    cutoff: str
-    closing: str | float
+@router.get("/accounts")
+def accounts(user: User = Depends(get_current_user)):
+    return {"accounts": _erp_accounts()}
 
 
-def parse_closing(value) -> float:
-    """'-12,345,678.90', '-12345678.90', ' 1 234.50 ' -> float; anything else -> ValueError."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        number = float(value)
-    else:
-        text = re.sub(r"[\s,]", "", str(value or ""))
-        if not re.fullmatch(r"[+-]?(\d+(\.\d*)?|\.\d+)", text):
-            raise ValueError(value)
-        number = float(text)
-    if not math.isfinite(number):
-        raise ValueError(value)
-    return number
+# ---- the banks -------------------------------------------------------------------------------------------------
+def _layouts() -> list[dict]:
+    return [{"key": k, "name": v} for k, v in stm.LAYOUTS.items()]
 
 
-def _run_job(account: str, cutoff: str, closing: float, progress_cb=None, cancel_event=None) -> dict:
+@router.get("/banks")
+def list_banks(all_banks: bool = Query(False, alias="all"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    banks_mod.seed_missing(db)
+    q = db.query(BankRecoBank).filter(BankRecoBank.is_deleted.is_(False))
+    if not (all_banks and (user.role == "admin")):
+        q = q.filter(BankRecoBank.is_active.is_(True))
+    rows = q.order_by(BankRecoBank.sort_order, BankRecoBank.id).all()
+    return {"banks": [banks_mod.serialise(b) for b in rows], "layouts": _layouts(),
+            "can_manage": bool((user.role == "admin"))}
+
+
+class BankBody(BaseModel):
+    name: str
+    gl_code: str | None = None
+    erp_account: str | None = None
+    layout: str = "generic"
+    is_active: bool = True
+    notes: str | None = None
+
+
+def _apply(bank: BankRecoBank, body: BankBody, db: Session) -> None:
+    try:
+        name, gl, layout = banks_mod.validate(body.name, body.gl_code, body.layout)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    clash = db.query(BankRecoBank).filter(BankRecoBank.name == name, BankRecoBank.id != (bank.id or 0)).first()
+    if clash is not None:
+        raise HTTPException(status_code=409, detail=f"There is already a bank called '{name}'.")
+    bank.name, bank.gl_code, bank.layout = name, gl, layout
+    bank.erp_account = (body.erp_account or "").strip()[:80] or None
+    bank.is_active = bool(body.is_active)
+    bank.notes = (body.notes or "").strip()[:2000] or None
+
+
+@router.post("/banks")
+def add_bank(body: BankBody, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    banks_mod.seed_missing(db)
+    last = db.query(BankRecoBank).order_by(BankRecoBank.sort_order.desc()).first()
+    bank = BankRecoBank(sort_order=(last.sort_order + 1) if last else 0)
+    _apply(bank, body, db)
+    db.add(bank)
+    db.commit()
+    return banks_mod.serialise(bank)
+
+
+@router.put("/banks/{bank_id}")
+def edit_bank(bank_id: int, body: BankBody, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    bank = db.query(BankRecoBank).filter(BankRecoBank.id == bank_id, BankRecoBank.is_deleted.is_(False)).first()
+    if bank is None:
+        raise HTTPException(status_code=404, detail="Bank not found.")
+    _apply(bank, body, db)
+    db.commit()
+    return banks_mod.serialise(bank)
+
+
+@router.get("/erp-banks")
+def erp_banks(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """ERP bank accounts that are not on the list yet (for 'Add other ERP bank accounts')."""
+    existing = db.query(BankRecoBank).filter(BankRecoBank.is_deleted.is_(False)).all()
+    erp = engine.Erp(_ORACLE_CFG, threading.Event())
+    try:
+        conn = erp.connect()
+        rows = erp.fetch(conn, banks_mod.ERP_BANKS_SQL, {}, "the bank accounts")
+    except JobUserError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        erp.close()
+    return {"accounts": banks_mod.addable_erp_banks(banks_mod.erp_bank_rows(rows), existing)}
+
+
+class AddErpBody(BaseModel):
+    gl_codes: list[str]
+
+
+@router.post("/banks/add-erp")
+def add_erp_banks(body: AddErpBody, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """The chosen ERP bank accounts join the list as inactive banks (layout: generic) for the admin to set up."""
+    existing = db.query(BankRecoBank).filter(BankRecoBank.is_deleted.is_(False)).all()
+    erp = engine.Erp(_ORACLE_CFG, threading.Event())
+    try:
+        conn = erp.connect()
+        rows = banks_mod.erp_bank_rows(erp.fetch(conn, banks_mod.ERP_BANKS_SQL, {}, "the bank accounts"))
+    except JobUserError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        erp.close()
+    want = {banks_mod.clean_gl(g) for g in body.gl_codes}
+    added = []
+    last = max([b.sort_order for b in existing] + [0])
+    taken = {b.name for b in existing}
+    for r in banks_mod.addable_erp_banks(rows, existing):
+        if r["gl_code"] not in want:
+            continue
+        name = (r["bank"] or r["name"] or r["num"]).strip()[:100] or r["num"]
+        if name in taken:
+            name = f"{name} {r['gl_code']}"
+        taken.add(name)
+        last += 1
+        db.add(BankRecoBank(name=name, gl_code=r["gl_code"], erp_account=r["num"], layout=stm.GENERIC, is_active=False,
+                            sort_order=last))
+        added.append(name)
+    db.commit()
+    return {"added": added}
+
+
+# ---- statements ------------------------------------------------------------------------------------------------
+def _statement_name(upload: UploadFile) -> str:
+    name = Path(upload.filename or "").name
+    if not name.lower().endswith(_STATEMENT_EXTENSIONS):
+        raise HTTPException(status_code=400, detail=f"'{name or 'The file'}' is not a supported bank statement file. "
+                                                    f"Upload {tabular_input.SUPPORTED_TEXT}.")
+    return name
+
+
+def _json_safe(value):
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
+def _bank_or_404(db: Session, bank_id: int) -> BankRecoBank:
+    bank = db.query(BankRecoBank).filter(BankRecoBank.id == bank_id, BankRecoBank.is_deleted.is_(False)).first()
+    if bank is None:
+        raise HTTPException(status_code=404, detail="Bank not found.")
+    return bank
+
+
+def _ingest(db: Session, bank: BankRecoBank, saved: Path, name: str, user_id: int) -> dict:
+    """Read an uploaded statement and keep its lines. -> what was kept."""
+    try:
+        st = stm.read_statement(saved, bank.layout)
+    except JobUserError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=f"'{name}' could not be read as a bank statement: {exc}") from exc
+    if not st.lines:
+        raise HTTPException(status_code=400, detail=f"'{name}' has no statement lines.")
+    earlier = db.query(BankRecoStatement.account_number).filter(BankRecoStatement.bank_id == bank.id).order_by(
+        BankRecoStatement.id.desc()).first()
+    old = "".join(c for c in str(earlier[0] if earlier else "") if c.isdigit())
+    new = "".join(c for c in (st.account_number or "") if c.isdigit())
+    if old and new and old[-6:] != new[-6:]:
+        st.warnings.append(f"This statement is of account {st.account_number}; the earlier uploads of {bank.name} "
+                           "were of a different account: check that it is the right bank.")
+    try:
+        return statement_store.store(db, bank.id, st, name, user_id)
+    except JobUserError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/banks/{bank_id}/statements")
+async def upload_statement(bank_id: int, file: UploadFile = File(...), user: User = Depends(get_current_user),
+                           db: Session = Depends(get_db)):
+    """Keeps a bank statement: its lines are stored whether or not a report is run, and used by the reports of their
+    period."""
+    bank = _bank_or_404(db, bank_id)
+    name = _statement_name(file)
+    _IN_DIR.mkdir(parents=True, exist_ok=True)
+    _clean_old(_IN_DIR)
+    folder = _IN_DIR / f"up_{uuid.uuid4().hex}"
+    folder.mkdir()
+    try:
+        saved = await save_upload(file, folder)
+        kept = await run_in_threadpool(_ingest, db, bank, saved, name, user.id)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return _json_safe({"upload": kept, "coverage": statement_store.coverage(db, [bank.id]).get(bank.id)})
+
+
+@router.get("/banks/{bank_id}/statements")
+def bank_statements(bank_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _bank_or_404(db, bank_id)
+    return _json_safe({"uploads": statement_store.uploads(db, bank_id),
+                       "coverage": statement_store.coverage(db, [bank_id]).get(bank_id)})
+
+
+def _opt_date(text: str | None, what: str) -> date | None:
+    if not (text or "").strip():
+        return None
+    try:
+        return date.fromisoformat(text.strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Choose the {what} again.")
+
+
+@router.get("/statements/coverage")
+def statement_coverage(cutoff: str | None = Query(None), from_date: str | None = Query(None),
+                       user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What is stored per bank: in all, and in the period of a report (from_date .. cutoff)."""
+    cut, frm = _opt_date(cutoff, "cut-off date"), _opt_date(from_date, "from date")
+    total = statement_store.coverage(db)
+    period = statement_store.coverage(db, None, cut, frm) if (cut or frm) else total
+    return _json_safe({"total": {str(k): v for k, v in total.items()}, "period": {str(k): v for k, v in period.items()}})
+
+
+@router.delete("/statements/{upload_id}")
+def delete_statement(upload_id: int, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    bank_id = statement_store.delete_upload(db, upload_id)
+    if bank_id is None:
+        raise HTTPException(status_code=404, detail="That upload no longer exists.")
+    return {"ok": True, "bank_id": bank_id}
+
+
+# ---- the run ---------------------------------------------------------------------------------------------------
+def _run_job(cutoff: str, from_date: str | None, banks: list, progress_cb=None, cancel_event=None) -> dict:
+    """The background job: each bank's stored statement lines of the period are read from the database."""
+    cut, frm = date.fromisoformat(cutoff), date.fromisoformat(from_date) if from_date else None
+    db = SessionLocal()
+    try:
+        statements = {}
+        for b in banks:
+            st = statement_store.load(db, b["id"], b.get("layout"), cut, frm)
+            if st is not None:
+                statements[b["id"]] = {"statement": st, "name": "Stored statement lines"}
+    finally:
+        db.close()
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
-    _clean_old_outputs()
-    return engine.run_reco(_ORACLE_CFG, account, date.fromisoformat(cutoff), closing, _OUT_DIR,
-                           progress_cb=progress_cb, cancel_event=cancel_event, timings_path=_TIMINGS)
+    _clean_old(_OUT_DIR)
+    return runner.run_banks(_ORACLE_CFG, banks, statements, cut, _OUT_DIR, from_date=frm, progress_cb=progress_cb,
+                            cancel_event=cancel_event, timings_path=_TIMINGS)
 
 
 @router.post("/run")
-def run(body: RunBody, user: User = Depends(get_current_user)):
-    account = (body.account or "").strip()
-    if not account:
-        raise HTTPException(status_code=400, detail="Choose the bank account.")
-    if len(account) > 80:
-        raise HTTPException(status_code=400, detail="That bank account number is too long.")
+async def run(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    form = await request.form()
+    scope = str(form.get("scope") or "all").strip()
+    if scope not in ("all", "selected", "one"):
+        raise HTTPException(status_code=400, detail="Choose whether to run all active banks, selected banks or one bank.")
     try:
-        cutoff = date.fromisoformat((body.cutoff or "").strip())
+        cutoff = date.fromisoformat(str(form.get("cutoff") or "").strip())
     except ValueError:
         raise HTTPException(status_code=400, detail="Choose the cut-off date.")
     if cutoff > date.today():
         raise HTTPException(status_code=400, detail="The cut-off date cannot be after today.")
-    try:
-        closing = parse_closing(body.closing)
-    except ValueError:
-        raise HTTPException(status_code=400,
-                            detail="Enter the closing balance as a number, e.g. -12345678.90 or -1,23,45,678.90.")
-    job_id = submit_job(_run_job, account, cutoff.isoformat(), closing, owner_id=user.id)
+    from_date = None
+    if str(form.get("from_date") or "").strip():
+        try:
+            from_date = date.fromisoformat(str(form.get("from_date")).strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Choose the from date again, or clear it.")
+        if from_date > cutoff:
+            raise HTTPException(status_code=400, detail="The from date cannot be after the cut-off date.")
+
+    banks_mod.seed_missing(db)
+    q = db.query(BankRecoBank).filter(BankRecoBank.is_deleted.is_(False))
+    if scope == "all":
+        chosen = q.filter(BankRecoBank.is_active.is_(True)).order_by(BankRecoBank.sort_order, BankRecoBank.id).all()
+    else:
+        try:
+            ids = [int(x) for x in str(form.get("bank_ids") or "").split(",") if x.strip()]
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Choose the banks again.")
+        if scope == "one" and len(ids) != 1:
+            raise HTTPException(status_code=400, detail="Choose the bank.")
+        chosen = q.filter(BankRecoBank.id.in_(ids)).order_by(BankRecoBank.sort_order, BankRecoBank.id).all() if ids else []
+        if len(chosen) != len(set(ids)):
+            raise HTTPException(status_code=400, detail="One of the chosen banks no longer exists. Choose the banks again.")
+    if not chosen:
+        raise HTTPException(status_code=400, detail="There is no bank to run: choose at least one active bank.")
+
+    attached = [(b, form.get(f"statement_{b.id}")) for b in chosen]
+    attached = [(b, u) for b, u in attached if u is not None and not isinstance(u, str) and getattr(u, "filename", "")]
+    if attached:  # a statement sent with the run is stored like any upload
+        _IN_DIR.mkdir(parents=True, exist_ok=True)
+        _clean_old(_IN_DIR)
+        folder = _IN_DIR / f"run_{uuid.uuid4().hex}"
+        folder.mkdir()
+        try:
+            for b, upload in attached:
+                name = _statement_name(upload)
+                saved = await save_upload(upload, folder)
+                await run_in_threadpool(_ingest, db, b, saved, name, user.id)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    banks = [{"id": b.id, "name": b.name, "gl_code": b.gl_code or "", "erp_account": b.erp_account or "",
+              "layout": b.layout} for b in chosen]
+    job_id = submit_job(_run_job, cutoff.isoformat(), from_date.isoformat() if from_date else None, banks,
+                        owner_id=user.id)
     return {"job_id": job_id}
 
 
@@ -151,15 +418,27 @@ def cancel(job_id: str, user: User = Depends(get_current_user)):
 
 
 @router.get("/download/{job_id}")
-def download(job_id: str, user: User = Depends(get_current_user)):
+def download(job_id: str, file: str | None = Query(None), user: User = Depends(get_current_user)):
     job = get_job(job_id, owner_id=user.id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     if job["status"] != "done":
-        raise HTTPException(status_code=409, detail="The workbook is not ready yet.")
+        raise HTTPException(status_code=409, detail="The report is not ready yet.")
     result = job.get("result") or {}
-    path = Path(result.get("output_path", ""))
+    files = result.get("files") or []
+    if file in (None, ""):
+        path, name = Path(result.get("output_path", "")), result.get("download_filename") or "RDC Bank Reco.xlsx"
+    elif file == "dashboard":
+        hit = next((f for f in files if f.get("kind") == "dashboard"), None)
+        if hit is None:
+            raise HTTPException(status_code=404, detail="This run has no Dashboard file.")
+        path, name = Path(hit["path"]), hit["name"]
+    else:
+        try:
+            hit = files[int(file)]
+        except (ValueError, IndexError):
+            raise HTTPException(status_code=404, detail="File not found.")
+        path, name = Path(hit["path"]), hit["name"]
     if not path.is_file() or path.parent.resolve() != _OUT_DIR.resolve():
-        raise HTTPException(status_code=404, detail="This workbook is no longer available. Run the reconciliation again.")
-    return FileResponse(str(path), filename=result.get("download_filename") or "RDC GL Reconciliation.xlsx",
-                        media_type=_XLSX)
+        raise HTTPException(status_code=404, detail="This report is no longer available. Run the reconciliation again.")
+    return FileResponse(str(path), filename=name, media_type=_MEDIA.get(path.suffix.lower(), "application/octet-stream"))

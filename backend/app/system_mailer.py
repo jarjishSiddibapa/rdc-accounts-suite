@@ -5,6 +5,8 @@ a single admin-configured identity (SystemEmailSettings, see models.py)."""
 
 import logging
 import smtplib
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 from sqlalchemy.orm import Session
@@ -71,15 +73,25 @@ def send_system_email_to_recipients(
     cc_emails: list[str],
     subject: str,
     body_text: str,
+    attachments: list[tuple[str, bytes]] | None = None,
 ) -> tuple[bool, str]:
-    """Sends a plain-text system email (password reset, notifications).
-    Returns (ok, message). Never raises - callers should treat a failed
-    send as a soft error (log it, don't crash the request)."""
+    """Sends a plain-text system email (password reset, notifications), with
+    optional ``(filename, bytes)`` attachments. Returns (ok, message). Never
+    raises - callers should treat a failed send as a soft error (log it,
+    don't crash the request)."""
     settings = get_system_email_settings(db)
     if not settings["configured"]:
         return False, "System email is not configured yet - ask an admin to set it up."
 
-    msg = MIMEText(body_text, "plain")
+    if attachments:
+        msg = MIMEMultipart()
+        msg.attach(MIMEText(body_text, "plain"))
+        for filename, data in attachments:
+            part = MIMEApplication(data)
+            part.add_header("Content-Disposition", "attachment", filename=filename)
+            msg.attach(part)
+    else:
+        msg = MIMEText(body_text, "plain")
     msg["Subject"] = subject
     msg["From"] = settings["sender_email"]
     clean_to = list(dict.fromkeys(email.strip() for email in to_emails if email.strip()))
@@ -107,6 +119,33 @@ def send_system_email_to_recipients(
 
 def send_system_email(db: Session, to_email: str, subject: str, body_text: str) -> tuple[bool, str]:
     return send_system_email_to_recipients(db, [to_email], [], subject, body_text)
+
+
+def send_welcome_email(
+    db: Session, to_email: str, first_name: str | None, app_url: str | None, set_password_link: str | None,
+) -> tuple[bool, str]:
+    """Tells a person their account now exists. The password the admin chose is never put in the mail:
+    the person either signs in with the one the admin gives them (and is made to change it at once) or
+    follows the link and sets their own."""
+    lines = [f"Hello {first_name}," if first_name else "Hello,", "", "An account has been created for you on the RDC Accounts Suite."]
+    lines += ["", f"Your sign-in ID: {to_email}"]
+    if app_url:
+        lines += [f"Address: {app_url}"]
+    if set_password_link:
+        lines += [
+            "",
+            "Set your own password here (the link works for 7 days, once):",
+            set_password_link,
+            "",
+            "Or sign in with the temporary password your administrator gives you - you will be asked to "
+            "choose your own password straight away.",
+        ]
+    else:
+        lines += ["", "Your administrator will give you a temporary password. You will be asked to choose your own at your first sign-in."]
+    lines += ["", "If you were not expecting this, please tell your administrator."]
+    return send_system_email(
+        db, to_email, "Your RDC Accounts Suite account has been created", "\n".join(lines),
+    )
 
 
 def send_password_reset_email(db: Session, to_email: str, reset_link: str) -> tuple[bool, str]:

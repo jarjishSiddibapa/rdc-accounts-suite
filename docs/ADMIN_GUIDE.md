@@ -6,6 +6,13 @@ Open **Users** to create accounts, optionally provide first/last names, assign
 the administrator or user role, activate/deactivate accounts, archive users,
 reset passwords, and grant application access. Email is required and unique.
 
+Creating a user emails them (from the system email) their sign-in ID, the address of the suite and a link to set their
+own password, valid for 7 days and usable once. The password you type is only a temporary one and is never emailed:
+give it to them yourself if they do not use the link. Whoever signs in with a temporary password, whether from a new
+account or an administrator reset, must choose their own before anything else in the suite opens. If the system email is
+not set up, or the mail cannot be sent, the account is still created and the page tells you so. Set `APP_BASE_URL` in
+`.env` so the link carries the address users really open.
+
 Use the search, role/status filters, and pagination for larger directories.
 
 ## Central mappings and defaults
@@ -153,5 +160,11 @@ force that person out.
 ## Audit and maintenance
 
 Use **Audit log** to search by user, API/action, status, or date. Use **System
-maintenance** for backups and operational checks. Never delete rows directly in
+maintenance** for backups and operational checks.
+
+Under **System maintenance > Backup schedule**, *Email each new backup to* takes up to 10 addresses. Each backup, whether
+the daily one or **Run backup now**, is then mailed to them from the system email as soon as it is made, as a zip (a dump
+shrinks a lot). A backup too big to attach (about 18 MB zipped) is announced in the mail instead, and a failed backup
+is mailed as a notice. **Send test email** checks the setup. A backup holds all the suite's data, including account
+records, so only name people who should see it. Never delete rows directly in
 MySQL; the application’s soft-delete and restore flows preserve history.

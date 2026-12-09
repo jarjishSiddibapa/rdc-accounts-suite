@@ -116,6 +116,31 @@ class UnaccountedTests(_TempDirCase):
             if allow:
                 self.assertTrue(result["allowed_unmapped"])
 
+    def test_location_without_incharge_stops_the_report(self):
+        """A Location the rows carry (e.g. a new ERP region) with no Accounts Incharge must be asked for,
+        not silently written with a blank incharge."""
+        df = pd.DataFrame({
+            "Location": ["Nagpur", "RAJASTHAN", "RAJASTHAN"], "Accounts Incharge": ["Makrand Sir", "", " "],
+            "Supplier Site": ["S0", "S1", "S2"],
+        })
+        for allow in (False, True):
+            output = self.dir / f"inc{allow}.xlsx"
+            with patch.object(unaccounted_txn, "run_cpu_phase", _direct),                     patch.object(unaccounted_txn, "_cpu_phase_process_unaccounted",
+                                 return_value=(df, 3, 5, 3, [])),                     patch.object(unaccounted_txn, "_cpu_phase_write_unaccounted", self._writer):
+                result = unaccounted_txn._job_unaccounted(
+                    [self._input()], str(output), "n.xlsx", allow_unmapped=allow)
+            self.assertEqual(result["needs_mapping_fix"], not allow)
+            self.assertEqual(output.exists(), allow)
+            self.assertEqual(result["unmapped_sites"], [])
+            self.assertEqual(result["missing_incharge_locations"], ["RAJASTHAN"])
+
+    def test_locations_without_incharge_helper(self):
+        f = unaccounted_txn._locations_without_incharge
+        self.assertEqual(f(pd.DataFrame({"a": [1]})), [])
+        self.assertEqual(f(None, pd.DataFrame({"Location": ["", "X"], "Accounts Incharge": ["", "Y"]})), [])
+        self.assertEqual(
+            f(pd.DataFrame({"Location": ["b", "A", "A"], "Accounts Incharge": ["", None, ""]})), ["A", "b"])
+
     def test_mrn_report(self):
         from app.services.unaccounted.constants import MRN_SITE_COL
         df = pd.DataFrame({"Location": ["Nagpur", ""], MRN_SITE_COL: ["S0", "S1"]})

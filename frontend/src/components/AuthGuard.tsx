@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '@/lib/auth-context'
 import { LoadingNotice } from '@/components/LoadingNotice'
+
+const ChoosePassword = lazy(() => import('@/pages/ChoosePassword'))
 
 function ApplicationSkeleton() {
   return (
@@ -46,6 +48,14 @@ export function AuthGuard({ children }: { children: ReactNode }) {
 
   if (!user) {
     return <Navigate to="/login" replace state={{ from: location }} />
+  }
+
+  if (user.must_change_password) {
+    return (
+      <Suspense fallback={<ApplicationSkeleton />}>
+        <ChoosePassword />
+      </Suspense>
+    )
   }
 
   return <>{children}</>

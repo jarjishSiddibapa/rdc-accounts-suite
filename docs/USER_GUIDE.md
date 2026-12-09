@@ -6,6 +6,11 @@ Open the server's LAN URL, enter your assigned email and password, and choose
 an application from the dashboard. The sidebar can be collapsed with the
 hamburger control; the layout adapts to smaller screens.
 
+When an administrator creates your account you receive an email with your sign-in ID and a link to set your own
+password (the link works once, for 7 days). Or sign in with the temporary password the administrator gives you: you
+are then asked to choose your own before anything else opens. The same happens after an administrator resets your
+password. Forgotten it? Use **Forgot password** on the sign-in page.
+
 ## Reports
 
 Upload the source files requested by the selected tool, complete the visible
@@ -25,6 +30,12 @@ ERP holds a region for that supplier, that region is the row's Location. Otherwi
 Code mapping decides, as before. Only a row that neither knows is listed in the "mapping not found" popup. The report
 log says how many rows took their Location from the ERP and how many of those differ from the site mapping. If the ERP
 cannot be reached, the log says so and every row uses the site mapping.
+
+A Location that has no Accounts Incharge yet (for example a region the ERP has just started to use, such as
+RAJASTHAN) is asked for in the same popup: pick or type the incharge and press Save. It is stored under Mappings >
+Location -> Incharge, where it can be edited or removed like any other row, and the next run no longer asks. This
+applies to the Unaccounted, Pending MRN and Uninvoiced Expense PO reports and to the Mail tab. "Download anyway"
+writes the report with a blank Accounts Incharge for those rows.
 
 `HOME`, `OFFICE` and `TDS TAX Authori` are supplier sites like any other: a Location saved for one of them (from the
 popup or under Mappings > Supplier Site Overrides) applies to all its rows. Only while none is saved does the
@@ -112,8 +123,9 @@ hand.
 
 ### RDC HSBC Tradepay CSV Generation
 
-1. **File code.** Pick or type the location (2 or 3 letters, for example `HYD`). The next free series number is filled
-   in, giving a code such as `RDCCHYD01`. Each code can be used once.
+1. **File code.** Pick or type the location (2 or 3 letters, for example `HYD`). The series number is given
+   automatically, producing a code such as `RDCCHYD01`; it cannot be typed. Each code is used once.
+   Fields marked `*` on the page and in the Excel template are required.
 2. **Payments.** Choose **Download Excel template**, fill vendor code, invoice number and amount (net of TDS), and
    **Upload filled Excel** (it replaces the rows on the page). You can also type the rows, or copy those three columns
    in Excel and paste them into the first box. Then choose **Fetch details from ERP**.
@@ -216,8 +228,14 @@ The RDC General Ledger Reconciliation workbook (Manish sir's reco script), strai
 
 1. **Bank account**: start typing the number, name or bank and pick from the suggestions (all bank accounts in the
    ERP; closed ones are marked).
-2. **Cut-off date**: pick it in the calendar (it starts on the last day of last month; it cannot be after today).
-   The period is the one the date falls in.
+2. **From date (optional)** and **To date (cut-off)**: the to date is the cut-off, picked in the calendar (it starts on
+   the last day of last month; it cannot be after today); statuses are as on that date and the period is the one it
+   falls in. **Leave the from date empty** for the usual full reconciliation: everything since the cash book began, the
+   script's own result. Give a from date to list only lines dated on or after it (up to the cut-off; one day is fine
+   if both dates are the same). The two reconciled sheets then list statements from that date instead of from the
+   period start, so an early from date lists more there. The General Ledger balance is always the full balance on the
+   cut-off date, so with a from date the DIFFERENCE stays open by any older outstanding lines: the page says so, every
+   sheet names the from date, and the file name reads "- from <date> to cut-off <date>".
 3. **Bank statement closing balance** on that date, e.g. `-12345678.90` (commas are fine; negative for an overdraft).
 4. **Run the reconciliation**. The progress bar shows the % done, which ERP queries are running and the time left;
    **Cancel** stops it. A run takes about 20-30 seconds (the script took about 11 minutes).
@@ -225,6 +243,17 @@ The RDC General Ledger Reconciliation workbook (Manish sir's reco script), strai
    cheques not cleared, journals, adjusted balance and the DIFFERENCE), the lines on each sheet and what each rule
    removed. **Download the workbook** gives "RDC GL Reconciliation - <account> - cut-off <date>.xlsx": the script's
    reconciliation sheets with the same rows, amounts and totals. It has no "SQL queries" sheet.
+
+**Bank transfers.** Transfers between the company's own banks are recognised from the ERP's own transfer register (the
+list behind the "Interbank Transactions" report: transfer number, date, amount, status, source bank, destination bank,
+narration), not from the words "Bank Transfer". A journal line is a transfer when it carries a transfer number, or when
+it equals an unlinked transfer in amount, direction and date (and no other line does). The **Bank Transfer** sheet then
+shows, for every line, the transfer number and date, the direction (In / Out; "reversing line" for a line that undoes
+a leg), the from and to bank accounts, the transfer narration and status, and how the line was identified. With a bank
+statement, a transfer's bank line is matched by amount and date, using the transfer number or the other bank's account
+number in the bank narration to tell look-alike transfers apart; the statement sheets name the transfer
+("Bank transfer 7365: HSBC TO CC"). An unmatched bank line with the same amount as a transfer of the register (for
+example one not yet settled) carries a note on **In bank not in ERP**.
 
 ## IOCL monitor
 

@@ -100,6 +100,7 @@ def apply_rules(data: dict, je_info: dict):
             r["ERP_STATUS_CODE"], r["ERP_STATUS"] = "MIXED", f"Transfers {t[0].title()} / {t[1].title()}"
         else:
             r["ERP_STATUS_CODE"], r["ERP_STATUS"] = "UNRECONCILED", "Unreconciled"
+    link_transfers(je, data.get("register") or [])
     je_settled = [r for r in je if r["ERP_STATUS_CODE"] == "SETTLED"]
     drop("3", "Journal lines of CMS fund transfers (bank account transfers) with ERP status Settled", je_settled,
          "C_JE_AMOUNT")
@@ -118,8 +119,86 @@ def apply_rules(data: dict, je_info: dict):
 
     transfers = [r for r in journals if is_bt(r)]
     journals = [r for r in journals if not is_bt(r)]
+    # what the rules removed as Settled is already settled in the ERP: the statement matching needs it to recognise the
+    # bank's line of a transfer / payment / receipt the ERP considers done
     return {"negotiable": negotiable, "remitted": remitted, "journals": journals, "transfers": transfers,
-            "errors": data[ERR_ID], "lone_reversals": kept_rev}, removed
+            "errors": data[ERR_ID], "lone_reversals": kept_rev,
+            "settled": {"payments": settled, "receipts": rec_settled, "journals": je_settled}}, removed
+
+
+CANCELLED = {"CANCELED", "CANCELLED", "REJECTED", "VOIDED"}
+
+
+def bank_label(num_, name) -> str:
+    """'<account name> (<account number>)' of a bank account in the transfer register."""
+    num_, name = str(num_ or "").strip(), str(name or "").strip()
+    return f"{name} ({num_})" if name and num_ else name or num_
+
+
+def register_entries(register: list[dict], bank_id) -> list[dict]:
+    """The ERP's transfer register rows for one bank account, each with its direction from that bank's side:
+    signed amount (+ money in, when the bank is the destination; - money out, when it is the source), the other
+    bank account, and a date. Rows of other banks, or from a bank to itself, are left out."""
+    out = []
+    for r in register:
+        src, dst = str(r.get("SOURCE_ID") or ""), str(r.get("DEST_ID") or "")
+        me = str(bank_id)
+        if src == dst or me not in (src, dst):
+            continue
+        amt = abs(num(r.get("AMOUNT")))
+        incoming = dst == me
+        out.append({"no": str(r.get("TRANSFER_NO") or ""), "date": r.get("TRANSACTION_DATE"),
+                    "amount": amt if incoming else -amt, "status": str(r.get("STATUS") or "").upper(),
+                    "from": bank_label(r.get("SOURCE_NUM"), r.get("SOURCE_NAME")),
+                    "to": bank_label(r.get("DEST_NUM"), r.get("DEST_NAME")),
+                    "other_num": str((r.get("SOURCE_NUM") if incoming else r.get("DEST_NUM")) or ""),
+                    "narration": str(r.get("DESCRIPTION") or "").strip(),
+                    "direction": "In" if incoming else "Out"})
+    return out
+
+
+def link_transfers(je: list[dict], register: list[dict]) -> None:
+    """Puts the bank account transfer behind each journal line on the line (TRANSFER_* keys), from the ERP's transfer
+    register: first by the transfer number the journal's accounting carries (Cash Management journals); then a journal
+    line that carries none (a hand-made journal, another source) but equals a transfer that no journal line was linked
+    to, in amount, direction and date, is that transfer's line (TRANSFER_MATCH 'Amount + date'). A match is made only
+    when it is unique on both sides, so a look-alike never takes a transfer that is not its own."""
+    if not register:
+        for r in je:
+            r["TRANSFER_MATCH"] = "Cash Management" if r.get("TRANSFER_NO") else None
+        return
+    by_no = {x["no"]: x for x in register}
+    for r in je:
+        x = by_no.get(str(r.get("TRANSFER_NO") or ""))
+        if x:
+            _put_transfer(r, x, "ERP transfer number")
+        else:
+            r["TRANSFER_MATCH"] = "Cash Management" if r.get("TRANSFER_NO") else None
+    linked = {str(r["TRANSFER_NO"]) for r in je if r.get("TRANSFER_NO")}
+    key = lambda d, a: (str(d)[:10], round(a, 2))  # noqa: E731
+    free_reg = collections.defaultdict(list)
+    for x in register:
+        if x["no"] not in linked and x["status"] not in CANCELLED and x.get("date") is not None:
+            free_reg[key(x["date"], x["amount"])].append(x)
+    free_je = collections.defaultdict(list)
+    for r in je:
+        if not r.get("TRANSFER_NO") and r.get("C_JE_EFFECTIVE_DATE") is not None:
+            free_je[key(r["C_JE_EFFECTIVE_DATE"], num(r["C_JE_AMOUNT"]))].append(r)
+    for k, lines in free_je.items():
+        cands = free_reg.get(k, [])
+        if len(lines) == 1 and len(cands) == 1:
+            _put_transfer(lines[0], cands[0], "Amount + date")
+
+
+def _put_transfer(r: dict, x: dict, how: str) -> None:
+    r["TRANSFER_NO"] = x["no"]
+    r["TRANSFER_DATE"], r["TRANSFER_FROM"], r["TRANSFER_TO"] = x["date"], x["from"], x["to"]
+    r["TRANSFER_DIRECTION"], r["TRANSFER_NARRATION"], r["TRANSFER_STATUS"] = x["direction"], x["narration"], x["status"].title()
+    line_in = num(r.get("C_JE_AMOUNT")) > 0
+    if num(r.get("C_JE_AMOUNT")) and line_in != (x["direction"] == "In"):
+        r["TRANSFER_DIRECTION"] += " (reversing line)"  # the line goes against the transfer: it undoes a leg of it
+    r["TRANSFER_MATCH"] = how
+    r["TRANSFER_OTHER_NUM"] = x.get("other_num", "")
 
 
 def norm_name(x) -> str:
