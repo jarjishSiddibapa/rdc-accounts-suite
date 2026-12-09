@@ -26,6 +26,10 @@ Code mapping decides, as before. Only a row that neither knows is listed in the 
 log says how many rows took their Location from the ERP and how many of those differ from the site mapping. If the ERP
 cannot be reached, the log says so and every row uses the site mapping.
 
+`HOME`, `OFFICE` and `TDS TAX Authori` are supplier sites like any other: a Location saved for one of them (from the
+popup or under Mappings > Supplier Site Overrides) applies to all its rows. Only while none is saved does the
+Unaccounted report give such a row the Location of the person who created it.
+
 ### Loans & Advance, IOCL, TDS Report Generator
 
 Upload the Oracle ERP workbook and select the GL cutoff month and year. The

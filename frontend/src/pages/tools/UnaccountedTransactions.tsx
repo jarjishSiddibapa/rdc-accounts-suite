@@ -1188,6 +1188,7 @@ function MailTab({
     if (!forceSend) {
       setJobId(null)
       setJobResult(null)
+      setFixedSites({}) // a site this run asks for again must not still read "Saved"
     }
     try {
       const fd = new FormData()

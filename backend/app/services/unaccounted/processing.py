@@ -36,17 +36,9 @@ def _resolve_incharge(loc: str, stored_inc: str, loc_incharge_map: dict) -> str:
     return loc_incharge_map.get(loc, stored_inc) or stored_inc
 
 
-# Sites that carry no location of their own: the row's Location / Incharge is
-# always inferred from its Created By (see process_report). A saved site
-# override for one of these would short-circuit that inference for every row.
+# Supplier sites that name no place. They are mapped like any other site; only while no mapping is saved
+# for one does a row take the Location of whoever created it (see process_report).
 SPECIAL_SITES = {"OFFICE", "HOME", "TDS TAX Authori"}
-
-
-def _effective_site_map(site_overrides: dict) -> dict:
-    """Built-in site table plus saved site overrides, minus any override for a
-    SPECIAL_SITES name so those sites always resolve through Created By."""
-    usable = {k: v for k, v in site_overrides.items() if str(k).strip() not in SPECIAL_SITES}
-    return {**SITE_MAPPING, **usable}
 
 
 def _table_not_found(path: str, label: str, anchor: str) -> JobUserError:
@@ -180,8 +172,8 @@ def process_report(input_path: str, log_q, supplier_regions: dict | None = None)
     # Load custom overrides + persistent creator map from mappings.json
     site_overrides, creator_map = _load_custom_mappings()
     loc_incharge_map = _load_location_incharge()
-    # Effective site mapping: hardcoded base (1131 entries) + JSON overrides
-    eff_site = _effective_site_map(site_overrides)
+    # Effective site mapping: hardcoded base (1131 entries) + saved site mappings
+    eff_site = {**SITE_MAPPING, **site_overrides}
 
     df["Location"]          = df[COL_MOVE_TO_END].apply(
         lambda s: eff_site.get(str(s).strip(), ("", ""))[0])
@@ -194,7 +186,7 @@ def process_report(input_path: str, log_q, supplier_regions: dict | None = None)
     if site_overrides:
         log_q.put(("info", f"Applied {len(site_overrides)} custom site override(s)"))
 
-    # For OFFICE / HOME / TDS TAX Authori: first check persistent creator_map,
+    # OFFICE / HOME / TDS TAX Authori rows still without a Location: first check persistent creator_map,
     # then fall back to a dynamic lookup from this file's already-resolved rows.
     special_no_loc = (df["Supplier Site"].astype(str).str.strip().isin(SPECIAL_SITES)
                       & (df["Location"] == ""))
@@ -324,7 +316,7 @@ def process_report_multi(input_paths: list, log_q, supplier_regions: dict | None
     # Load custom overrides + persistent creator map from mappings.json
     site_overrides, creator_map = _load_custom_mappings()
     loc_incharge_map = _load_location_incharge()
-    eff_site = _effective_site_map(site_overrides)
+    eff_site = {**SITE_MAPPING, **site_overrides}
 
     df["Location"]          = df[COL_MOVE_TO_END].apply(
         lambda s: eff_site.get(str(s).strip(), ("", ""))[0])
