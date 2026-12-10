@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from sqlalchemy.orm import Session
 
-from app import audit_middleware, security
+from app import audit_middleware, dev_mode, security
 from app.database import SessionLocal
 from app.models import (
     InvoiceBookingTrackerCheck,
@@ -867,7 +867,8 @@ def run_check_job(trigger: str = "scheduled", progress_cb=None) -> dict[str, Any
             settings.last_error = None
             settings.updated_at = _utcnow()
             notification_id = None
-            if trigger == "scheduled" and settings.scheduled_email_enabled:
+            # Dev mode: the day's tracker mail is neither made nor sent.
+            if trigger == "scheduled" and settings.scheduled_email_enabled and not dev_mode.is_on():
                 today = now_ist().date()
                 key = f"scheduled:{today.isoformat()}"
                 notification = db.query(InvoiceBookingTrackerNotification).filter_by(notification_key=key).first()

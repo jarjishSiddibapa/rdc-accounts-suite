@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from sqlalchemy import Boolean, Column, Date, DateTime, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy.dialects.mysql import LONGTEXT
 
 from app.database import Base
 
@@ -81,3 +82,29 @@ class BankRecoStatementLine(Base):
     debit = Column(Numeric(18, 2), nullable=False, default=0)
     credit = Column(Numeric(18, 2), nullable=False, default=0)
     balance = Column(Numeric(18, 2), nullable=True)
+
+
+class BankRecoDashboard(Base):
+    """The Dashboard of a finished run, kept so the page can show the last one (and offer its Excel) without a new run.
+
+    ``rows_json`` is the page's row of every bank (figures, status, note...). Only the latest few are kept.
+    """
+
+    __tablename__ = "bank_reco_dashboards"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    cutoff = Column(Date, nullable=False)
+    from_date = Column(Date, nullable=True)
+    rows_json = Column(Text, nullable=False)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class BankRecoDashboardDetail(Base):
+    """The open items of every bank behind a stored Dashboard (the company-wide reconciliation workbook is rebuilt
+    from them). Kept apart from the Dashboard row because it can be large: LONGTEXT on MySQL."""
+
+    __tablename__ = "bank_reco_dashboard_details"
+
+    dashboard_id = Column(Integer, primary_key=True, autoincrement=False)
+    details_json = Column(Text().with_variant(LONGTEXT(), "mysql"), nullable=False)

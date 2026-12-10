@@ -1,6 +1,7 @@
 import { createContext, Suspense, useContext, useEffect, useLayoutEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { AppErrorBoundary } from '@/components/AppErrorBoundary'
+import { DevModeBanner } from '@/components/DevModeBanner'
 import { Footer } from '@/components/Footer'
 import { LoadingNotice } from '@/components/LoadingNotice'
 import { Sidebar } from '@/components/Sidebar'
@@ -106,6 +107,7 @@ export function ShellLayout() {
         />
         <div className="flex min-w-0 flex-1 flex-col gap-4 xl:gap-5">
           <TopBar title={title} onMenuClick={() => setNavigationOpen(true)} />
+          <DevModeBanner />
           {/* Keyed by path so one page's crash never sticks to the next page. */}
           <AppErrorBoundary key={location.pathname}>
             <Suspense

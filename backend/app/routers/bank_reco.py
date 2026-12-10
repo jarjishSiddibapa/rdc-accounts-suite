@@ -11,12 +11,17 @@ statement, against the bank: the Dashboard, a bank-wise summary and every statem
   GET  /accounts              bank account suggestions (number, name, bank) from the ERP; kept for 10 minutes
   POST /banks/{id}/statements upload a bank statement (multipart: file) whenever you have it: its lines are stored
                               for good and used by every report of their period
-  GET  /banks/{id}/statements the uploads of a bank
+  GET  /banks/{id}/statements the uploads of a bank (with who uploaded each)
+  GET  /banks/{id}/statement-lines  the stored lines, one page (?upload_id=&from_date=&to_date=&q=&offset=&limit=)
   GET  /statements/coverage   what is stored per bank (?cutoff=&from_date= for the period of a report) and where lines
                               seem to be missing
   DELETE /statements/{id}     (admin) forget an upload and the lines it still holds
   POST /run                   multipart: scope (all | selected | one), bank_ids, cutoff, from_date (optional) and,
-                              optionally, a statement_<bank id> file per bank (stored like an upload) -> {job_id}
+                              optionally, a statement_<bank id> file per bank (stored like an upload) and a closing_<bank id> (the bank's
+                              closing balance typed in; used only for a bank with no statement in the period) -> {job_id}
+  GET  /dashboard/last        the Dashboard of the last finished run (kept in the database), for the page
+  GET  /dashboard/last/download  its Excel (the Dashboard workbook, written from the stored rows)
+  GET  /dashboard/last/company   its company-wide reconciliation workbook (every bank's open items behind the figures)
   GET  /jobs/{job_id}         progress; when done, the result holds each bank's Dashboard row, control totals, files
   POST /jobs/{job_id}/cancel
   GET  /download/{job_id}     the report: the bank's workbook, or the zip of all; ?file=dashboard the Dashboard
@@ -28,6 +33,7 @@ statements.py: the bank statement readers; dashboard.py: the Dashboard sheets).
 
 from __future__ import annotations
 
+import logging
 import shutil
 import threading
 import time
@@ -57,7 +63,7 @@ from app.jobs import JobUserError, cancel_job, get_job, submit_job
 from app.models import User
 from app.permissions import require_app_access
 from app.services import tabular_input
-from app.services.bank_reco import banks as banks_mod, engine, runner, statement_store, statements as stm
+from app.services.bank_reco import banks as banks_mod, dashboard_store, engine, runner, statement_store, statements as stm
 from app.services.bank_reco.models import BankRecoBank, BankRecoStatement
 from app.services.unapplied_receipts import processor
 from app.uploads import save_upload
@@ -188,11 +194,12 @@ def erp_banks(user: User = Depends(require_admin), db: Session = Depends(get_db)
 
 class AddErpBody(BaseModel):
     gl_codes: list[str]
+    activate: bool = False  # True: the banks join the reports at once; False: as inactive banks to set up first
 
 
 @router.post("/banks/add-erp")
 def add_erp_banks(body: AddErpBody, user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """The chosen ERP bank accounts join the list as inactive banks (layout: generic) for the admin to set up."""
+    """The chosen ERP bank accounts join the list (layout: generic): active at once when asked, else inactive."""
     existing = db.query(BankRecoBank).filter(BankRecoBank.is_deleted.is_(False)).all()
     erp = engine.Erp(_ORACLE_CFG, threading.Event())
     try:
@@ -214,7 +221,7 @@ def add_erp_banks(body: AddErpBody, user: User = Depends(require_admin), db: Ses
             name = f"{name} {r['gl_code']}"
         taken.add(name)
         last += 1
-        db.add(BankRecoBank(name=name, gl_code=r["gl_code"], erp_account=r["num"], layout=stm.GENERIC, is_active=False,
+        db.add(BankRecoBank(name=name, gl_code=r["gl_code"], erp_account=r["num"], layout=stm.GENERIC, is_active=body.activate,
                             sort_order=last))
         added.append(name)
     db.commit()
@@ -296,6 +303,24 @@ def bank_statements(bank_id: int, user: User = Depends(get_current_user), db: Se
                        "coverage": statement_store.coverage(db, [bank_id]).get(bank_id)})
 
 
+@router.get("/banks/{bank_id}/statement-lines")
+def bank_statement_lines(bank_id: int, upload_id: int | None = Query(None), from_date: str | None = Query(None),
+                         to_date: str | None = Query(None), q: str | None = Query(None),
+                         offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
+                         user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The stored lines of a bank, one page: all of them, those of one upload, a date range, or those whose narration /
+    reference holds the text asked for. ``total`` / ``credits`` / ``debits`` are of everything found, not of the page."""
+    bank = _bank_or_404(db, bank_id)
+    if upload_id is not None:
+        up = db.query(BankRecoStatement).filter(BankRecoStatement.id == upload_id,
+                                                BankRecoStatement.bank_id == bank.id).first()
+        if up is None:
+            raise HTTPException(status_code=404, detail="That upload no longer exists.")
+    out = statement_store.lines(db, bank.id, upload_id, _opt_date(from_date, "from date"), _opt_date(to_date, "to date"),
+                                q, offset, limit)
+    return _json_safe({"bank": bank.name, **out})
+
+
 def _opt_date(text: str | None, what: str) -> date | None:
     if not (text or "").strip():
         return None
@@ -324,7 +349,8 @@ def delete_statement(upload_id: int, user: User = Depends(require_admin), db: Se
 
 
 # ---- the run ---------------------------------------------------------------------------------------------------
-def _run_job(cutoff: str, from_date: str | None, banks: list, progress_cb=None, cancel_event=None) -> dict:
+def _run_job(cutoff: str, from_date: str | None, banks: list, user_id: int | None = None, progress_cb=None,
+             cancel_event=None) -> dict:
     """The background job: each bank's stored statement lines of the period are read from the database."""
     cut, frm = date.fromisoformat(cutoff), date.fromisoformat(from_date) if from_date else None
     db = SessionLocal()
@@ -338,8 +364,55 @@ def _run_job(cutoff: str, from_date: str | None, banks: list, progress_cb=None, 
         db.close()
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     _clean_old(_OUT_DIR)
-    return runner.run_banks(_ORACLE_CFG, banks, statements, cut, _OUT_DIR, from_date=frm, progress_cb=progress_cb,
-                            cancel_event=cancel_event, timings_path=_TIMINGS)
+    result = runner.run_banks(_ORACLE_CFG, banks, statements, cut, _OUT_DIR, from_date=frm, progress_cb=progress_cb,
+                              cancel_event=cancel_event, timings_path=_TIMINGS)
+    items = result.pop("details", None)  # large: stored with the Dashboard, not in the job's result
+    db = SessionLocal()
+    try:  # keep this Dashboard as "the last one": the run itself is fine even if keeping it fails
+        dashboard_store.save(db, cut, frm, result["banks"], user_id, items)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logging.getLogger(__name__).exception("The Bank Reco dashboard could not be stored")
+    finally:
+        db.close()
+    return result
+
+
+@router.get("/dashboard/last")
+def last_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The Dashboard of the last finished run, whoever ran it: {dashboard: {...} | null}."""
+    return {"dashboard": _json_safe(dashboard_store.last(db))}
+
+
+@router.get("/dashboard/last/download")
+def last_dashboard_download(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    saved = dashboard_store.last(db)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="No Dashboard has been generated yet.")
+    _OUT_DIR.mkdir(parents=True, exist_ok=True)
+    _clean_old(_OUT_DIR)
+    path = _OUT_DIR / f"{uuid.uuid4().hex[:10]}_last_dashboard.xlsx"
+    dashboard_store.write_excel(path, saved)
+    name = dashboard_store.filename(date.fromisoformat(saved["cutoff"]))
+    return FileResponse(str(path), filename=name, media_type=_MEDIA[".xlsx"])
+
+
+@router.get("/dashboard/last/company")
+def last_company_download(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The company-wide reconciliation workbook of the last Dashboard: every bank's open items behind its figures."""
+    saved = dashboard_store.last(db)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="No Dashboard has been generated yet.")
+    items = dashboard_store.details(db, saved["id"])
+    if items is None:
+        raise HTTPException(status_code=404, detail="This Dashboard was made before the company-wide workbook existed. "
+                                                    "Run the reconciliation again to get it.")
+    _OUT_DIR.mkdir(parents=True, exist_ok=True)
+    _clean_old(_OUT_DIR)
+    path = _OUT_DIR / f"{uuid.uuid4().hex[:10]}_last_company.xlsx"
+    dashboard_store.write_company_excel(path, saved, items)
+    name = runner.company_filename(date.fromisoformat(saved["cutoff"]), len(saved["banks"]))
+    return FileResponse(str(path), filename=name, media_type=_MEDIA[".xlsx"])
 
 
 @router.post("/run")
@@ -380,6 +453,19 @@ async def run(request: Request, user: User = Depends(get_current_user), db: Sess
     if not chosen:
         raise HTTPException(status_code=400, detail="There is no bank to run: choose at least one active bank.")
 
+    typed: dict[int, float] = {}
+    for b in chosen:  # the optional closing balance typed in for a bank
+        raw = str(form.get(f"closing_{b.id}") or "").strip().replace(",", "").replace("₹", "").replace(" ", "")
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"The closing balance of {b.name} is not a number.")
+        if value != value or abs(value) >= 1e13:
+            raise HTTPException(status_code=400, detail=f"The closing balance of {b.name} is not a usable number.")
+        typed[b.id] = round(value, 2)
+
     attached = [(b, form.get(f"statement_{b.id}")) for b in chosen]
     attached = [(b, u) for b, u in attached if u is not None and not isinstance(u, str) and getattr(u, "filename", "")]
     if attached:  # a statement sent with the run is stored like any upload
@@ -395,8 +481,8 @@ async def run(request: Request, user: User = Depends(get_current_user), db: Sess
         finally:
             shutil.rmtree(folder, ignore_errors=True)
     banks = [{"id": b.id, "name": b.name, "gl_code": b.gl_code or "", "erp_account": b.erp_account or "",
-              "layout": b.layout} for b in chosen]
-    job_id = submit_job(_run_job, cutoff.isoformat(), from_date.isoformat() if from_date else None, banks,
+              "layout": b.layout, "manual_closing": typed.get(b.id)} for b in chosen]
+    job_id = submit_job(_run_job, cutoff.isoformat(), from_date.isoformat() if from_date else None, banks, user.id,
                         owner_id=user.id)
     return {"job_id": job_id}
 

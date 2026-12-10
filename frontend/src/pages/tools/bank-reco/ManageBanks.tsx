@@ -1,10 +1,12 @@
-import { useState } from 'react'
-import { Plus, Save } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Pencil, Plus, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { GlassCard } from '@/components/GlassCard'
+import { SearchBox } from '@/components/SearchBox'
 import { get, post, put } from '@/lib/api'
 import { formatIndianNumber } from '@/lib/regional'
+import { cn } from '@/utils/cn'
 import { Field, message } from '../hsbc/parts'
 import type { Bank, Layout } from './types'
 
@@ -15,27 +17,61 @@ interface Draft { name: string; gl_code: string; erp_account: string; layout: st
 
 const toDraft = (b: Bank): Draft => ({ name: b.name, gl_code: b.gl_code, erp_account: b.erp_account, layout: b.layout, is_active: b.is_active, notes: b.notes })
 const EMPTY: Draft = { name: '', gl_code: '', erp_account: '', layout: 'generic', is_active: true, notes: '' }
+const erpName = (r: ErpBank) => (r.bank || r.name || r.num).trim()
 
-/** Admin only: add and edit the banks, activate / deactivate them, and pick up other ERP bank accounts. */
+/** An on/off switch that saves at once. */
+function Switch({ on, label, disabled, onChange }: { on: boolean; label: string; disabled?: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
+      className={cn('relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50', on ? 'bg-accent' : 'bg-border')}>
+      <span className={cn('absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all', on ? 'left-[22px]' : 'left-0.5')} />
+    </button>
+  )
+}
+
+/** Admin only: every bank in one list. Switch a bank on to put it in the reports; ERP bank accounts not added yet are listed too. */
 export function ManageBanks({ banks, layouts, onChanged }: { banks: Bank[]; layouts: Layout[]; onChanged: () => void }) {
-  const [drafts, setDrafts] = useState<Record<number, Draft>>({})
-  const [adding, setAdding] = useState<Draft>(EMPTY)
-  const [busy, setBusy] = useState<number | 'new' | 'erp' | null>(null)
+  const [search, setSearch] = useState('')
+  const [editing, setEditing] = useState<number | 'new' | null>(null)
+  const [draft, setDraft] = useState<Draft>(EMPTY)
+  const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [erpList, setErpList] = useState<ErpBank[] | null>(null)
-  const [picked, setPicked] = useState<Set<string>>(new Set())
   const [notice, setNotice] = useState<string | null>(null)
+  const [erp, setErp] = useState<ErpBank[] | null>(null)
+  const [erpState, setErpState] = useState<'loading' | 'ok' | 'error'>('loading')
+  const [erpError, setErpError] = useState('')
 
-  const draftOf = (b: Bank) => drafts[b.id] ?? toDraft(b)
-  const patch = (b: Bank, p: Partial<Draft>) => setDrafts((d) => ({ ...d, [b.id]: { ...draftOf(b), ...p } }))
-  const dirty = (b: Bank) => drafts[b.id] !== undefined && JSON.stringify(drafts[b.id]) !== JSON.stringify(toDraft(b))
-
-  async function save(b: Bank) {
-    setBusy(b.id); setError(null); setNotice(null)
+  const loadErp = useCallback(async () => {
+    setErpState('loading')
     try {
-      await put(`${BASE}/banks/${b.id}`, draftOf(b))
-      setDrafts((d) => { const n = { ...d }; delete n[b.id]; return n })
-      setNotice(`${draftOf(b).name} saved.`)
+      const r = await get<{ accounts: ErpBank[] }>(`${BASE}/erp-banks`)
+      setErp(r.accounts)
+      setErpState('ok')
+    } catch (err) {
+      setErpError(message(err, 'The ERP bank accounts could not be read.'))
+      setErpState('error')
+    }
+  }, [])
+  useEffect(() => { void loadErp() }, [loadErp])
+
+  const match = (...parts: string[]) => {
+    const q = search.trim().toLowerCase()
+    return !q || parts.some((p) => p.toLowerCase().includes(q))
+  }
+  const on = useMemo(() => banks.filter((b) => b.is_active && match(b.name, b.gl_code, b.erp_account)), [banks, search]) // eslint-disable-line react-hooks/exhaustive-deps
+  const off = useMemo(() => banks.filter((b) => !b.is_active && match(b.name, b.gl_code, b.erp_account)), [banks, search]) // eslint-disable-line react-hooks/exhaustive-deps
+  const others = useMemo(() => (erp ?? []).filter((r) => match(erpName(r), r.gl_code, r.num)), [erp, search]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  function startEdit(b: Bank) { setEditing(b.id); setDraft(toDraft(b)); setError(null); setNotice(null) }
+  function startNew() { setEditing('new'); setDraft(EMPTY); setError(null); setNotice(null) }
+
+  async function save() {
+    setBusy('save'); setError(null); setNotice(null)
+    try {
+      if (editing === 'new') await post(`${BASE}/banks`, draft)
+      else await put(`${BASE}/banks/${editing}`, draft)
+      setNotice(`${draft.name} ${editing === 'new' ? 'added' : 'saved'}.`)
+      setEditing(null)
       onChanged()
     } catch (err) {
       setError(message(err, 'The bank could not be saved.'))
@@ -44,12 +80,25 @@ export function ManageBanks({ banks, layouts, onChanged }: { banks: Bank[]; layo
     }
   }
 
-  async function add() {
-    setBusy('new'); setError(null); setNotice(null)
+  async function setActive(b: Bank, active: boolean) {
+    setBusy(`bank-${b.id}`); setError(null); setNotice(null)
     try {
-      await post(`${BASE}/banks`, adding)
-      setNotice(`${adding.name} added.`)
-      setAdding(EMPTY)
+      await put(`${BASE}/banks/${b.id}`, { ...toDraft(b), is_active: active })
+      setNotice(active ? `${b.name} is now in the reports.` : `${b.name} is switched off: it is left out of the reports.`)
+      onChanged()
+    } catch (err) {
+      setError(message(err, 'The bank could not be changed.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function addFromErp(r: ErpBank) {
+    setBusy(`erp-${r.gl_code}`); setError(null); setNotice(null)
+    try {
+      const res = await post<{ added: string[] }>(`${BASE}/banks/add-erp`, { gl_codes: [r.gl_code], activate: true })
+      setErp((list) => (list ?? []).filter((x) => x.gl_code !== r.gl_code))
+      setNotice(`${res.added.join(', ') || erpName(r)} added and switched on. It reads statements as "Any other bank"; use Edit if it needs another layout.`)
       onChanged()
     } catch (err) {
       setError(message(err, 'The bank could not be added.'))
@@ -58,128 +107,119 @@ export function ManageBanks({ banks, layouts, onChanged }: { banks: Bank[]; layo
     }
   }
 
-  async function loadErp() {
-    setBusy('erp'); setError(null); setNotice(null)
-    try {
-      const r = await get<{ accounts: ErpBank[] }>(`${BASE}/erp-banks`)
-      setErpList(r.accounts)
-      setPicked(new Set())
-      if (!r.accounts.length) setNotice('Every ERP bank account is already on the list.')
-    } catch (err) {
-      setError(message(err, 'The ERP bank accounts could not be read.'))
-    } finally {
-      setBusy(null)
-    }
-  }
+  const form = (
+    <div className="flex flex-col gap-3 rounded-xl border border-border bg-bg-soft p-4" data-testid="bank-form">
+      <h4 className="text-sm font-semibold text-ink">{editing === 'new' ? 'Add a bank' : `Edit ${toName(banks, editing)}`}</h4>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Bank name"><input className="field-control w-full" value={draft.name} maxLength={120} aria-label="Bank name"
+          onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
+        <Field label="ERP GL code" note="The 5th part of the bank's cash account, e.g. 120104.">
+          <input className="field-control w-full" value={draft.gl_code} maxLength={40} aria-label="ERP GL code"
+            onChange={(e) => setDraft({ ...draft, gl_code: e.target.value })} /></Field>
+        <Field label="ERP bank account (only if one GL code has several accounts)">
+          <input className="field-control w-full" value={draft.erp_account} maxLength={80} aria-label="ERP bank account"
+            onChange={(e) => setDraft({ ...draft, erp_account: e.target.value })} /></Field>
+        <Field label="How to read its statement">
+          <select className="field-control w-full" value={draft.layout} aria-label="Statement layout"
+            onChange={(e) => setDraft({ ...draft, layout: e.target.value })}>
+            {layouts.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
+          </select></Field>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={!draft.name.trim() || busy !== null} loading={busy === 'save'} onClick={() => void save()}>
+          {editing === 'new' ? 'Add the bank' : 'Save'}</Button>
+        <Button variant="secondary" disabled={busy !== null} onClick={() => setEditing(null)}>Cancel</Button>
+      </div>
+    </div>
+  )
 
-  async function addErp() {
-    setBusy('erp'); setError(null); setNotice(null)
-    try {
-      const r = await post<{ added: string[] }>(`${BASE}/banks/add-erp`, { gl_codes: [...picked] })
-      setNotice(`${formatIndianNumber(r.added.length)} bank(s) added as inactive: ${r.added.join(', ')}. Set their statement layout and activate them below.`)
-      setErpList(null)
-      onChanged()
-    } catch (err) {
-      setError(message(err, 'The ERP bank accounts could not be added.'))
-    } finally {
-      setBusy(null)
-    }
-  }
+  const bankRow = (b: Bank) => (
+    <li key={b.id} className="flex flex-col gap-3 py-3" data-testid={`bank-row-${b.id}`}>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 basis-full sm:basis-0 sm:flex-1">
+          <p className="font-medium text-ink">{b.name}</p>
+          <p className="text-xs text-ink-dim">
+            {b.gl_code ? `GL ${b.gl_code}` : <span className="text-amber-700 dark:text-amber-400">No ERP GL code yet: use Edit to set it</span>}
+            {b.erp_account ? ` · account ${b.erp_account}` : ''} · {b.layout_name}
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <Button variant="secondary" className="!w-auto" icon={<Pencil className="h-4 w-4" />} disabled={busy !== null} onClick={() => startEdit(b)}
+            aria-label={`Edit ${b.name}`}>Edit</Button>
+          <label className="flex items-center gap-2 text-sm text-ink-dim">
+            <Switch on={b.is_active} label={`${b.name} in the reports`} disabled={busy !== null} onChange={(v) => void setActive(b, v)} />
+            <span className="w-16">{b.is_active ? 'In reports' : 'Off'}</span>
+          </label>
+        </div>
+      </div>
+      {editing === b.id && form}
+    </li>
+  )
 
-  const layoutSelect = (value: string, onChange: (v: string) => void, label: string) => (
-    <select className="field-control w-full" value={value} aria-label={label} onChange={(e) => onChange(e.target.value)}>
-      {layouts.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-    </select>
+  const group = (title: string, hint: string, rows: React.ReactNode[], count: number) => count > 0 && (
+    <section className="flex flex-col gap-1">
+      <div>
+        <h4 className="text-sm font-semibold text-ink">{title} <span className="font-normal text-ink-faint">({formatIndianNumber(count)})</span></h4>
+        <p className="text-xs text-ink-dim">{hint}</p>
+      </div>
+      <ul className="divide-y divide-border">{rows}</ul>
+    </section>
   )
 
   return (
-    <GlassCard padding="lg" className="flex flex-col gap-5" data-testid="bank-reco-manage">
-      <div>
-        <h3 className="font-display text-lg font-semibold text-ink">Manage banks</h3>
-        <p className="text-sm text-ink-dim">
-          Only active banks are in the company-wide report. The ERP GL code (the 5th part of the cash account) finds the bank's
-          ERP account; fill in the ERP bank account number only when one GL code has several accounts. The layout tells the app
-          how to read that bank's statement.
-        </p>
+    <GlassCard padding="lg" className="flex min-w-0 flex-col gap-5" data-testid="bank-reco-manage">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="font-display text-lg font-semibold text-ink">Banks</h3>
+          <p className="text-sm text-ink-dim">
+            Every bank account in one list. Switch a bank <b>on</b> to include it in the reports; <b>Add</b> brings a bank account
+            from the ERP into the list.
+          </p>
+        </div>
+        <Button variant="secondary" icon={<Plus className="h-4 w-4" />} disabled={busy !== null} onClick={startNew}>Add a bank by hand</Button>
       </div>
       {error && <ErrorBanner>{error}</ErrorBanner>}
       {notice && <p className="text-sm text-emerald-600 dark:text-emerald-400" role="status">{notice}</p>}
+      {editing === 'new' && form}
+      <SearchBox value={search} onChange={setSearch} placeholder="Search by bank name, GL code or account number" aria-label="Search the banks" className="max-w-md" />
 
-      <div className="overflow-x-auto rounded-xl border border-border">
-        <table className="w-full min-w-[900px] text-left text-sm">
-          <thead className="bg-bg-soft text-xs text-ink-dim">
-            <tr><th className="px-3 py-2">Active</th><th className="px-3 py-2">Bank name</th><th className="px-3 py-2">ERP GL code</th>
-              <th className="px-3 py-2">ERP bank account (optional)</th><th className="px-3 py-2">Statement layout</th><th className="px-3 py-2" /></tr>
-          </thead>
-          <tbody>
-            {banks.map((b) => {
-              const d = draftOf(b)
-              return (
-                <tr key={b.id} className="border-t border-border align-top">
-                  <td className="px-3 py-2">
-                    <input type="checkbox" className="h-4 w-4 accent-accent" checked={d.is_active} aria-label={`${b.name} active`}
-                      onChange={(e) => patch(b, { is_active: e.target.checked })} />
-                  </td>
-                  <td className="px-3 py-2"><input className="field-control w-full" value={d.name} aria-label={`${b.name} name`} maxLength={120}
-                    onChange={(e) => patch(b, { name: e.target.value })} /></td>
-                  <td className="px-3 py-2"><input className="field-control w-full" value={d.gl_code} aria-label={`${b.name} ERP GL code`} maxLength={40}
-                    onChange={(e) => patch(b, { gl_code: e.target.value })} /></td>
-                  <td className="px-3 py-2"><input className="field-control w-full" value={d.erp_account} aria-label={`${b.name} ERP bank account`} maxLength={80}
-                    onChange={(e) => patch(b, { erp_account: e.target.value })} /></td>
-                  <td className="px-3 py-2">{layoutSelect(d.layout, (v) => patch(b, { layout: v }), `${b.name} statement layout`)}</td>
-                  <td className="px-3 py-2">
-                    <Button variant="secondary" icon={<Save className="h-4 w-4" />} disabled={!dirty(b) || busy !== null}
-                      loading={busy === b.id} onClick={() => void save(b)}>Save</Button>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
+      {group('In the reports', 'These are in the company-wide report and in the bank lists.', on.map(bankRow), on.length)}
+      {group('Switched off', 'Kept on the list with their statements, but left out of the reports.', off.map(bankRow), off.length)}
 
-      <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
-        <h4 className="text-sm font-semibold text-ink">Add a bank</h4>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Bank name"><input className="field-control w-full" value={adding.name} maxLength={120}
-            onChange={(e) => setAdding({ ...adding, name: e.target.value })} aria-label="New bank name" /></Field>
-          <Field label="ERP GL code"><input className="field-control w-full" value={adding.gl_code} maxLength={40}
-            onChange={(e) => setAdding({ ...adding, gl_code: e.target.value })} aria-label="New bank ERP GL code" /></Field>
-          <Field label="ERP bank account (optional)"><input className="field-control w-full" value={adding.erp_account} maxLength={80}
-            onChange={(e) => setAdding({ ...adding, erp_account: e.target.value })} aria-label="New bank ERP bank account" /></Field>
-          <Field label="Statement layout">{layoutSelect(adding.layout, (v) => setAdding({ ...adding, layout: v }), 'New bank statement layout')}</Field>
+      <section className="flex flex-col gap-1" data-testid="erp-banks">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-semibold text-ink">
+              Other bank accounts in the ERP {erpState === 'ok' && <span className="font-normal text-ink-faint">({formatIndianNumber(others.length)})</span>}
+            </h4>
+            <p className="text-xs text-ink-dim">In the ERP but not on the list yet. <b>Add</b> puts one in the reports straight away.</p>
+          </div>
+          <Button variant="secondary" icon={<RefreshCw className="h-4 w-4" />} loading={erpState === 'loading'} disabled={busy !== null}
+            onClick={() => void loadErp()}>Refresh</Button>
         </div>
-        <label className="flex items-center gap-3 text-sm font-medium text-ink">
-          <input type="checkbox" className="h-4 w-4 accent-accent" checked={adding.is_active}
-            onChange={(e) => setAdding({ ...adding, is_active: e.target.checked })} /> Active
-        </label>
-        <div><Button icon={<Plus className="h-4 w-4" />} disabled={!adding.name.trim() || busy !== null} loading={busy === 'new'}
-          onClick={() => void add()}>Add the bank</Button></div>
-      </div>
-
-      <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
-        <h4 className="text-sm font-semibold text-ink">Other ERP bank accounts</h4>
-        <p className="text-sm text-ink-dim">Reads the ERP's bank accounts that are not on this list. The ones you tick join the list as inactive banks.</p>
-        <div><Button variant="secondary" disabled={busy !== null} loading={busy === 'erp' && !erpList} onClick={() => void loadErp()}>
-          Find other ERP bank accounts</Button></div>
-        {erpList && erpList.length > 0 && (
-          <>
-            <ul className="flex flex-col gap-1.5">
-              {erpList.map((r) => (
-                <li key={r.gl_code}>
-                  <label className="flex items-center gap-3 text-sm text-ink">
-                    <input type="checkbox" className="h-4 w-4 accent-accent" checked={picked.has(r.gl_code)}
-                      onChange={(e) => setPicked((p) => { const n = new Set(p); if (e.target.checked) n.add(r.gl_code); else n.delete(r.gl_code); return n })} />
-                    <span>{r.bank || r.name} <span className="text-ink-faint">— GL {r.gl_code}, account {r.num}</span></span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-            <div><Button disabled={picked.size === 0 || busy !== null} loading={busy === 'erp'} onClick={() => void addErp()}>
-              Add the {picked.size} ticked as inactive</Button></div>
-          </>
+        {erpState === 'loading' && !erp && <p className="py-3 text-sm text-ink-dim" role="status">Reading the ERP's bank accounts…</p>}
+        {erpState === 'error' && <p className="py-3 text-sm text-red-600 dark:text-red-400" role="alert">{erpError} Use Refresh to try again.</p>}
+        {erpState === 'ok' && erp && erp.length === 0 && <p className="py-3 text-sm text-ink-dim">Every ERP bank account is already on the list.</p>}
+        {erpState === 'ok' && erp && erp.length > 0 && others.length === 0 && <p className="py-3 text-sm text-ink-dim">No ERP bank account matches your search.</p>}
+        {others.length > 0 && (
+          <ul className="divide-y divide-border">
+            {others.map((r) => (
+              <li key={r.gl_code} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-0 basis-full sm:basis-0 sm:flex-1">
+                  <p className="font-medium text-ink">{erpName(r)}</p>
+                  <p className="text-xs text-ink-dim">GL {r.gl_code} · account {r.num}</p>
+                </div>
+                <Button className="!w-auto" icon={<Plus className="h-4 w-4" />} disabled={busy !== null} loading={busy === `erp-${r.gl_code}`}
+                  aria-label={`Add ${erpName(r)} GL ${r.gl_code}`} onClick={() => void addFromErp(r)}>Add</Button>
+              </li>
+            ))}
+          </ul>
         )}
-      </div>
+      </section>
     </GlassCard>
   )
+}
+
+function toName(banks: Bank[], id: number | 'new' | null) {
+  return banks.find((b) => b.id === id)?.name ?? 'bank'
 }

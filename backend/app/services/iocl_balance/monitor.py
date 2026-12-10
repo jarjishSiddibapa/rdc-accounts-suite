@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app import audit_middleware, security
+from app import audit_middleware, dev_mode, security
 from app.database import SessionLocal
 from app.models import IoclBalanceCheck, IoclBalanceNotification, IoclBalanceSettings
 from app.regional import format_indian_number, now_ist
@@ -974,14 +974,16 @@ def run_check_job(trigger: str = "scheduled", progress_cb=None) -> dict:
             settings.last_check_status = "success"
             settings.last_error = None
             settings.updated_at = _utcnow()
-            if trigger == "scheduled":
+            alerts = not dev_mode.is_on()
+            if trigger == "scheduled" and alerts:
                 # A manual "Check balance now" click is someone looking up
                 # today's number on demand - it must never fire the once-a-day
                 # morning mail (that already surprised a user in production).
                 # Threshold alerts still fire on a manual check too, since a
                 # real crossing is worth knowing about immediately.
                 _add_or_refresh_daily_notification(db, settings, check, balance)
-            _add_threshold_notifications(db, settings, check, previous, balance)
+            if alerts:
+                _add_threshold_notifications(db, settings, check, previous, balance)
             db.commit()
             check_id = check.id
         finally:
@@ -989,7 +991,8 @@ def run_check_job(trigger: str = "scheduled", progress_cb=None) -> dict:
 
         db = SessionLocal()
         try:
-            notification_ids = [
+            # Dev mode: no alert is created above and none waiting is sent.
+            notification_ids = [] if not alerts else [
                 row.id for row in db.query(IoclBalanceNotification).filter(
                     IoclBalanceNotification.status.in_(["pending", "failed"]),
                     IoclBalanceNotification.is_deleted.is_(False),

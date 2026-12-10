@@ -225,9 +225,12 @@ class Routes(unittest.TestCase):
         from sqlalchemy.pool import StaticPool
 
         eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(eng, tables=[BankRecoBank.__table__, BankRecoStatement.__table__,
+        Base.metadata.create_all(eng, tables=[User.__table__, BankRecoBank.__table__, BankRecoStatement.__table__,
                                               BankRecoStatementLine.__table__])
         self.db = sessionmaker(bind=eng, expire_on_commit=False)()
+        self.user.first_name, self.user.last_name = "Asha", "Rao"
+        self.db.add_all([self.user, self.admin])
+        self.db.commit()
         self.addCleanup(self.db.close)
         self.in_dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.in_dir, True)
@@ -260,7 +263,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(jobs._RESOURCE_BY_TASK["app.routers.bank_reco:_run_job"], "oracle-gst")
         paths = {getattr(r, "path", "") for r in self.routes.router.routes}
         for tail in ("/accounts", "/banks", "/banks/{bank_id}", "/banks/add-erp", "/erp-banks", "/banks/{bank_id}/statements",
-                     "/statements/coverage", "/statements/{upload_id}", "/run",
+                     "/statements/coverage", "/statements/{upload_id}", "/run", "/dashboard/last", "/dashboard/last/download",
                      "/jobs/{job_id}", "/jobs/{job_id}/cancel", "/download/{job_id}"):
             self.assertIn("/api/tools/bank-reco" + tail, paths)
 
@@ -277,6 +280,32 @@ class Routes(unittest.TestCase):
         self.assertTrue(everything["can_manage"])
         # a non-admin cannot see the inactive ones even when asking for all
         self.assertNotIn("Some Other Bank", [b["name"] for b in self.routes.list_banks(True, self.user, self.db)["banks"]])
+
+    def test_adding_erp_banks_can_switch_them_on_at_once(self):
+        class FakeErp:
+            def __init__(self, *a, **k): pass
+            def connect(self): return None
+            def fetch(self, *a, **k):
+                seg = lambda gl: f"01.000.000.000.{gl}.0000.000"
+                return [{"BANK_ACCOUNT_ID": 1, "BANK_ACCOUNT_NUM": "AC-1", "BANK_ACCOUNT_NAME": "", "BANK_NAME": "Kotak Test Bank",
+                         "END_DATE": None, "CONCATENATED_SEGMENTS": seg("777001")},
+                        {"BANK_ACCOUNT_ID": 2, "BANK_ACCOUNT_NUM": "AC-2", "BANK_ACCOUNT_NAME": "", "BANK_NAME": "Canara Test Bank",
+                         "END_DATE": None, "CONCATENATED_SEGMENTS": seg("777002")}]
+            def close(self): pass
+        original = self.routes.engine.Erp
+        self.routes.engine.Erp = FakeErp
+        try:
+            listed = self.routes.erp_banks(self.admin, self.db)["accounts"]
+            self.assertEqual({r["gl_code"] for r in listed}, {"777001", "777002"})
+            on = self.routes.add_erp_banks(self.routes.AddErpBody(gl_codes=["777001"], activate=True), self.admin, self.db)
+            off = self.routes.add_erp_banks(self.routes.AddErpBody(gl_codes=["777002"]), self.admin, self.db)
+        finally:
+            self.routes.engine.Erp = original
+        self.assertEqual(on["added"], ["Kotak Test Bank"])
+        self.assertEqual(off["added"], ["Canara Test Bank"])
+        active = {b["name"]: b["is_active"] for b in self.routes.list_banks(True, self.admin, self.db)["banks"]}
+        self.assertTrue(active["Kotak Test Bank"])
+        self.assertFalse(active["Canara Test Bank"])  # the old behaviour stays the default
 
     def test_edit_activate_deactivate_and_refuse_bad_banks(self):
         first = self.routes.list_banks(False, self.user, self.db)["banks"][0]
@@ -311,10 +340,79 @@ class Routes(unittest.TestCase):
         self.assertEqual(self._run(), {"job_id": "job-1"})
         fn, args, owner = self.jobs[0]
         self.assertIs(fn, self.routes._run_job)
-        cutoff, from_date, banks = args
-        self.assertEqual((cutoff, from_date, owner), ("2026-11-30", None, 7))
+        cutoff, from_date, banks, who = args
+        self.assertEqual((cutoff, from_date, owner, who), ("2026-11-30", None, 7, 7))
         self.assertEqual([b["name"] for b in banks], [b[0] for b in banks_mod.DASHBOARD_BANKS])
         self.assertEqual(banks[0]["gl_code"], "120104")
+
+    def test_a_closing_balance_can_be_typed_for_a_bank(self):
+        banks = self.routes.list_banks(False, self.user, self.db)["banks"]
+        a, b = banks[0], banks[1]
+        self._run(scope="selected", bank_ids=f"{a['id']},{b['id']}", **{f"closing_{a['id']}": "₹ 12,34,567.50",
+                                                                          f"closing_{b['id']}": "  "})
+        sent = {x["id"]: x["manual_closing"] for x in self.jobs[-1][1][2]}
+        self.assertEqual(sent, {a["id"]: 1234567.5, b["id"]: None})
+        for bad in ("abc", "nan", "1e99"):
+            with self.assertRaises(HTTPException, msg=bad) as ctx:
+                self._run(scope="one", bank_ids=str(a["id"]), **{f"closing_{a['id']}": bad})
+            self.assertEqual(ctx.exception.status_code, 400)
+            self.assertIn(a["name"], ctx.exception.detail)
+
+    def test_the_last_dashboard_is_kept_shown_and_downloadable(self):
+        import datetime as dt
+
+        from app.services.bank_reco import dashboard_store
+        from app.services.bank_reco.models import BankRecoDashboard, BankRecoDashboardDetail
+
+        BankRecoDashboard.__table__.create(self.db.get_bind(), checkfirst=True)
+        BankRecoDashboardDetail.__table__.create(self.db.get_bind(), checkfirst=True)
+        self.assertIsNone(self.routes.last_dashboard(self.user, self.db)["dashboard"])
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.last_dashboard_download(self.user, self.db)
+        self.assertEqual(ctx.exception.status_code, 404)
+        row = {"id": 1, "name": "Bank One", "gl_code": "120104", "note": "", "statement_closing": None,
+               "figures": {"erp": 10.0, "negotiable": 1.0, "remitted": 2.0, "bank_receipts": None, "bank_payments": None,
+                           "closing": 9.0, "statement": 9.0, "control": 0.0}}
+        row["statement"] = {"file": "s.csv", "layout": "generic", "first": "2026-11-02", "last": "2026-11-12", "opening": 1.0,
+                            "closing": 9.0, "credits": 8.0, "debits": 0.0, "proves": True, "proof_difference": 0.0, "lines": 3}
+        row["control"] = None
+        items = {"1": {"cheques": [["2026-11-20", "Payment", "CHQ 1", "A Supplier", "Payments", 1.0]],
+                       "remitted": [["2026-11-28", "Receipt", "R-9", "A Customer", "Receipts", 2.0]],
+                       "bank_in": [], "bank_out": []}}
+        dashboard_store.save(self.db, dt.date(2026, 10, 31), None, [row], 7, items)
+        self.assertTrue(self.routes.last_dashboard(self.user, self.db)["dashboard"]["has_company"])
+        dashboard_store.save(self.db, dt.date(2026, 11, 30), None, [row], 7)  # one saved without its items
+        self.assertFalse(self.routes.last_dashboard(self.user, self.db)["dashboard"]["has_company"])
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.last_company_download(self.user, self.db)
+        self.assertIn("Run the reconciliation again", ctx.exception.detail)
+        for k in range(dashboard_store.KEEP + 2):  # older ones are pruned, with their items
+            dashboard_store.save(self.db, dt.date(2026, 11, 30), dt.date(2026, 11, 1), [row], 1, items)
+        self.assertEqual(self.db.query(BankRecoDashboard).count(), dashboard_store.KEEP)
+        self.assertEqual(self.db.query(BankRecoDashboardDetail).count(), dashboard_store.KEEP)
+        company = self.routes.last_company_download(self.user, self.db)
+        self.addCleanup(lambda: Path(company.path).unlink(missing_ok=True))
+        self.assertEqual(company.filename, "RDC Bank Reco - Company-wide - 1 bank - cut-off 30-Nov-2026.xlsx")
+        import openpyxl
+
+        cwb = openpyxl.load_workbook(company.path)
+        self.assertEqual(cwb.sheetnames[:2], ["Dashboard", "Bank status"])
+        chq = [r for r in cwb["Chq issued not clear"].iter_rows(min_row=5, values_only=True) if r[0]]
+        self.assertEqual(chq[0][:2], ("Bank One", "120104"))
+        self.assertIsInstance(chq[0][2], dt.datetime)
+        self.assertEqual((chq[0][4], chq[0][7]), ("CHQ 1", 1.0))
+        self.assertEqual(chq[1][0], "Total Bank One (1 item)")
+        got = self.routes.last_dashboard(self.user, self.db)["dashboard"]
+        self.assertEqual((got["cutoff"], got["from_date"], got["created_by_name"]), ("2026-11-30", "2026-11-01", "boss@rdc.in"))
+        self.assertEqual(got["banks"][0]["figures"]["control"], 0.0)
+        resp = self.routes.last_dashboard_download(self.user, self.db)
+        self.addCleanup(lambda: Path(resp.path).unlink(missing_ok=True))
+        self.assertTrue(resp.filename.endswith("30-Nov-2026.xlsx"))
+        import openpyxl
+
+        ws = openpyxl.load_workbook(resp.path)["Dashboard"]
+        self.assertEqual((ws["B3"].value, ws["E3"].value, ws["K3"].value), ("Bank One", 10.0, 9.0))
+        self.assertIsInstance(ws["D3"].value, dt.datetime)
 
     def test_selected_and_single_bank_runs(self):
         banks = self.routes.list_banks(False, self.user, self.db)["banks"]

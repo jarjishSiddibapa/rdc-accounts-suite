@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from filelock import FileLock, Timeout
 
-from app import audit_middleware, backup, backup_mail
+from app import audit_middleware, backup, backup_mail, dev_mode
 from app import jobs
 from app.config import DATA_DIR, SCRATCH_DIR
 from app.database import SessionLocal
@@ -151,7 +151,9 @@ def _tick() -> None:
             _last_run_path.write_text(today, encoding="utf-8")
             ok, message = backup.run_backup_and_prune(max_backups)
             mail_note = ""
-            if mail_recipients:
+            if mail_recipients and dev_mode.is_on():
+                mail_note = "Not mailed: dev mode is on."
+            elif mail_recipients:
                 mail_db = SessionLocal()
                 try:
                     _, mail_note = backup_mail.mail_backup(mail_db, mail_recipients, ok, message)
@@ -245,14 +247,16 @@ def _loop() -> None:
             _sweep_database_runtime_state()
         except Exception:  # noqa: BLE001 - one bad sweep must not stop scheduling
             logger.exception("[scheduler] runtime-state sweep failed")
+        # Dev mode (an admin switch, per server): nothing that checks a portal or mails people starts by itself.
+        automatic = not dev_mode.is_on()
         try:
-            job_id = iocl_monitor.enqueue_due_check()
+            job_id = iocl_monitor.enqueue_due_check() if automatic else None
             if job_id:
                 logger.info("[scheduler] queued the IOCL balance check %s", job_id)
         except Exception:  # noqa: BLE001 - portal scheduling must not stop other duties
             logger.exception("[scheduler] IOCL balance scheduling failed")
         try:
-            job_id = invoice_booking_monitor.enqueue_due_check()
+            job_id = invoice_booking_monitor.enqueue_due_check() if automatic else None
             if job_id:
                 logger.info("[scheduler] queued the invoice booking tracker check %s", job_id)
         except Exception:  # noqa: BLE001 - tracker scheduling must not stop other duties
@@ -264,7 +268,7 @@ def _loop() -> None:
         except Exception:  # noqa: BLE001 - the customer list refresh must not stop other duties
             logger.exception("[scheduler] Sales Invoices customer refresh scheduling failed")
         try:
-            started = scheduled_report_mail.enqueue_due_checks()
+            started = scheduled_report_mail.enqueue_due_checks() if automatic else []
             if started:
                 logger.info("[scheduler] queued the automatic report mail for %s", ", ".join(started))
         except Exception:  # noqa: BLE001 - report mail scheduling must not stop other duties

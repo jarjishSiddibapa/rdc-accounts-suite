@@ -224,25 +224,61 @@ What is filled (the fields are separated by " - "):
 
 ### RDC Bank Reco Application
 
-The RDC General Ledger Reconciliation workbook (Manish sir's reco script), straight from the ERP.
+The RDC General Ledger Reconciliation (Manish sir's reco script), straight from the ERP, for one bank or for all of the
+company's banks at once. The page has tabs; the first one open is the **Dashboard** when one has been generated,
+otherwise **Run a reconciliation**.
 
-1. **Bank account**: start typing the number, name or bank and pick from the suggestions (all bank accounts in the
-   ERP; closed ones are marked).
-2. **From date (optional)** and **To date (cut-off)**: the to date is the cut-off, picked in the calendar (it starts on
-   the last day of last month; it cannot be after today); statuses are as on that date and the period is the one it
-   falls in. **Leave the from date empty** for the usual full reconciliation: everything since the cash book began, the
-   script's own result. Give a from date to list only lines dated on or after it (up to the cut-off; one day is fine
-   if both dates are the same). The two reconciled sheets then list statements from that date instead of from the
-   period start, so an early from date lists more there. The General Ledger balance is always the full balance on the
-   cut-off date, so with a from date the DIFFERENCE stays open by any older outstanding lines: the page says so, every
-   sheet names the from date, and the file name reads "- from <date> to cut-off <date>".
-3. **Bank statement closing balance** on that date, e.g. `-12345678.90` (commas are fine; negative for an overdraft).
-4. **Run the reconciliation**. The progress bar shows the % done, which ERP queries are running and the time left;
-   **Cancel** stops it. A run takes about 20-30 seconds (the script took about 11 minutes).
-5. The result shows the same summary as the script (GL cash account balance, closing balance, received not credited,
-   cheques not cleared, journals, adjusted balance and the DIFFERENCE), the lines on each sheet and what each rule
-   removed. **Download the workbook** gives "RDC GL Reconciliation - <account> - cut-off <date>.xlsx": the script's
-   reconciliation sheets with the same rows, amounts and totals. It has no "SQL queries" sheet.
+**Dashboard tab.** Shows the last Dashboard that anyone generated: when and by whom, the totals, the bank-by-bank table
+(balance as per ERP, cheques issued but not clear, receipts remitted, receipts and payments in bank not in ERP, closing
+balance, balance as per bank statement, control total) and a short summary for every bank.
+
+- **Company-wide reco (Excel)**: one workbook for the whole company. It has the Dashboard, a **Bank status** sheet (each
+  bank's status, control total and warnings), and one sheet per Dashboard column listing **every open item of every
+  bank** behind it: *Chq issued not clear*, *Receipts remitted*, *Receipts in bank not in ERP*, *Payments in bank not in
+  ERP*. Each bank has its own subtotal, which equals its figure on the Dashboard, and there is a total for all banks.
+  Anyone with the app can download it at any time, until the next run replaces the Dashboard.
+- **Dashboard only (Excel)**: the Dashboard table and the bank summaries, without the item lists.
+- Right after a run, the person who ran it also gets each bank's own workbook and **All bank reports (zip)** (kept for
+  24 hours); the zip includes the company-wide workbook.
+
+The Dashboard stays on the site, for everyone, until the next one replaces it. A closing balance that was typed in (see
+below) is marked "typed in".
+
+**Bank statements tab.** Statements are kept per bank, so first **choose the bank** from the list; that bank's own panel
+opens. It shows what is stored (lines, from and to dates, opening and closing balance), warns when the running balance
+shows that a stretch is missing ("upload the statement that covers it"), and lets you **add statements**: drop or
+choose **several files at once**, in any order. A line already stored is not stored twice, so overlapping files are
+fine. A file the bank's layout cannot read is refused with the reason, and the others still go in. Each upload is listed
+with who uploaded it and when. **View** opens the stored lines (search, 50 per page; for one upload it shows what that
+upload added), and **Forget** removes one upload's lines.
+
+**Run a reconciliation tab.**
+
+1. **Banks**: *Company-wide* takes every active bank, or choose the banks yourself.
+2. **Period**: **To date (cut-off)** is the cut-off, picked in the calendar (it starts on the last day of last month; it
+   cannot be after today); statuses are as on that date and the period is the one it falls in. **Leave the from date
+   empty** for the usual full reconciliation: everything since the cash book began, the script's own result. Give a
+   from date to list only lines dated on or after it (up to the cut-off). The two reconciled sheets then list
+   statements from that date instead of from the period start. The General Ledger balance is always the full balance on
+   the cut-off date, so with a from date the DIFFERENCE stays open by any older outstanding lines: the page says so,
+   every sheet names the from date, and the file name reads "- from <date> to cut-off <date>".
+3. **Statements and closing balances**: for each bank, the **stored statement's closing balance** on the cut-off date is
+   used first. A bank with no statement for the period has an **optional box** where you can type its closing balance
+   (commas are fine; negative for an overdraft); left empty, that bank is reconciled on its ERP side only. A typed
+   figure is never used for a bank that has a statement.
+4. **Run**. The progress bar shows the % done, which ERP queries are running and the time left; **Cancel** stops it.
+   When it finishes, the Dashboard tab opens with the new Dashboard.
+
+**Manage banks tab (administrators).** One list of every bank. Each bank has a switch: **on** puts it in the
+company-wide report and the bank lists, **off** leaves it out (its statements stay stored). **Edit** changes its name,
+ERP GL code, ERP account and the layout used to read its statements. Below the list are **the other bank accounts in
+the ERP** that are not on the list yet: **Add** puts one in the reports straight away (read as "Any other bank"; use
+Edit if it needs another layout). **Add a bank by hand** is for a bank that is not in the ERP. The search box narrows the
+whole list by name, GL code or account number. A bank marked "No ERP GL code yet" needs it set under Edit before it can be
+reconciled.
+
+Each bank's workbook has the script's reconciliation sheets with the same rows, amounts and totals, and no "SQL
+queries" sheet.
 
 **Bank transfers.** Transfers between the company's own banks are recognised from the ERP's own transfer register (the
 list behind the "Interbank Transactions" report: transfer number, date, amount, status, source bank, destination bank,

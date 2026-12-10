@@ -17,7 +17,7 @@ import datetime as dt
 import json
 from collections import Counter
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.jobs import JobUserError
@@ -104,22 +104,63 @@ def store(db: Session, bank_id: int, st: stm.Statement, filename: str, user_id: 
                for r in db.query(L).filter(L.bank_id == bank_id, L.line_date == d)]
         db.bulk_update_mappings(L, [{"id": r["id"], "day_seq": i} for i, r in enumerate(_day_order(day), start=1)])
     db.commit()
-    return upload_row(rec)
+    return upload_row(rec, user_names(db, [user_id]))
 
 
-def upload_row(r: BankRecoStatement) -> dict:
+def user_names(db: Session, ids) -> dict[int, str]:
+    """User id -> the name shown for it ('First Last', else the email); accounts that were removed are still named."""
+    from app.models import User
+
+    ids = {int(i) for i in ids if i}
+    if not ids:
+        return {}
+    out = {}
+    for u in db.query(User).filter(User.id.in_(ids)).all():
+        out[u.id] = " ".join(x for x in (u.first_name, u.last_name) if x and x.strip()).strip() or u.email
+    return out
+
+
+def upload_row(r: BankRecoStatement, names: dict[int, str] | None = None) -> dict:
     return {"id": r.id, "bank_id": r.bank_id, "filename": r.filename, "first": r.first_date, "last": r.last_date,
             "opening": _f(r.opening), "closing": _f(r.closing), "credits": _f(r.total_credits),
             "debits": _f(r.total_debits), "proves": bool(r.proves), "proof_difference": _f(r.proof_difference),
             "lines": r.uploaded_lines, "added_lines": r.line_count, "already_stored_lines": r.already_stored_lines,
             "warnings": json.loads(r.warnings_json or "[]"), "uploaded_at": r.uploaded_at,
-            "uploaded_by": r.uploaded_by}
+            "uploaded_by": r.uploaded_by, "uploaded_by_name": (names or {}).get(r.uploaded_by, "")}
 
 
 def uploads(db: Session, bank_id: int) -> list[dict]:
     rows = db.query(BankRecoStatement).filter(BankRecoStatement.bank_id == bank_id).order_by(
         BankRecoStatement.uploaded_at.desc(), BankRecoStatement.id.desc()).all()
-    return [upload_row(r) for r in rows]
+    names = user_names(db, [r.uploaded_by for r in rows])
+    return [upload_row(r, names) for r in rows]
+
+
+def lines(db: Session, bank_id: int, upload_id: int | None = None, from_date: dt.date | None = None,
+          to_date: dt.date | None = None, text: str | None = None, offset: int = 0, limit: int = 50) -> dict:
+    """The stored lines of a bank (of one upload, a date range, lines whose narration / reference holds ``text``),
+    oldest first, one page of them, with the totals of everything that was found."""
+    q = db.query(L).filter(L.bank_id == bank_id)
+    if upload_id is not None:
+        q = q.filter(L.statement_id == upload_id)
+    if from_date is not None:
+        q = q.filter(L.line_date >= from_date)
+    if to_date is not None:
+        q = q.filter(L.line_date <= to_date)
+    text = (text or "").strip()
+    if text:
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        q = q.filter(or_(L.narration.like(like, escape="\\"), L.reference.like(like, escape="\\")))
+    total, credits, debits = q.with_entities(func.count(L.id), func.coalesce(func.sum(L.credit), 0),
+                                             func.coalesce(func.sum(L.debit), 0)).one()
+    page = q.order_by(L.line_date, L.day_seq, L.id).offset(max(0, offset)).limit(max(1, min(limit, 500))).all()
+    files = {r.id: r.filename for r in db.query(BankRecoStatement.id, BankRecoStatement.filename).filter(
+        BankRecoStatement.id.in_({x.statement_id for x in page}))} if page else {}
+    return {"total": int(total), "credits": _f(credits), "debits": _f(debits),
+            "lines": [{"id": x.id, "date": x.line_date, "time": x.line_time or "", "narration": x.narration or "",
+                       "reference": x.reference or "", "debit": _f(x.debit), "credit": _f(x.credit),
+                       "balance": _f(x.balance), "upload_id": x.statement_id, "file": files.get(x.statement_id, "")}
+                      for x in page]}
 
 
 def delete_upload(db: Session, upload_id: int) -> int | None:

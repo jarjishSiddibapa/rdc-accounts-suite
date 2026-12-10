@@ -402,6 +402,24 @@ class RunMailJobTests(_DbCase):
         self.sent.assert_not_called()
         self.assertEqual((self.row().last_status, self.row().last_error), ("held", "3 unmapped"))
 
+    def test_in_dev_mode_a_scheduled_run_is_held_without_building_or_sending(self):
+        from app import dev_mode
+        dev_mode.set_on(True)
+        build = MagicMock()
+        result = mail.run_mail_job(APP, "scheduled", build)
+        self.assertEqual(result["status"], "held")
+        build.assert_not_called()
+        self.sent.assert_not_called()
+        self.assertEqual((self.row().last_status, self.row().last_error), ("held", dev_mode.HELD_MESSAGE))
+        self.assertIsNone(self.row().running_since)
+
+    def test_in_dev_mode_a_mail_sent_by_hand_still_goes(self):
+        from app import dev_mode
+        dev_mode.set_on(True)
+        result = mail.run_mail_job(APP, "manual", lambda *a: mail.MailPayload(values={"date": "d"}))
+        self.assertEqual(result["status"], "sent")
+        self.sent.assert_called_once()
+
     def test_a_failing_build_is_recorded_and_releases_the_run(self):
         def build(*_):
             raise RuntimeError("ERP down")

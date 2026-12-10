@@ -364,3 +364,136 @@ def write_dashboard_file(path, rows: list[dict], cutoff: dt.date) -> None:
     write_dashboard(wb, st, rows, cutoff)
     write_control_sheet(wb, st, rows)
     wb.close()
+
+
+# ---- the company-wide reconciliation workbook ------------------------------------------------------------------
+# One workbook for the whole run: the Dashboard, every bank's status, and one sheet per Dashboard column listing the
+# open items of every bank behind it, with a subtotal per bank that ties to that bank's Dashboard figure.
+ITEM_SHEETS = [
+    # (detail key, sheet name, Dashboard figure, Dashboard column heading)
+    ("cheques", "Chq issued not clear", "negotiable", "Chq Issued but not clear/Negotiable"),
+    ("remitted", "Receipts remitted", "remitted", "Receipts Remitted"),
+    ("bank_in", "Receipts in bank not in ERP", "bank_receipts", "Receipts In Bank not in ERP"),
+    ("bank_out", "Payments in bank not in ERP", "bank_payments", "Payments in Bank not in ERP"),
+]
+_KIND = {m.RECEIPT: "Receipt", m.PAYMENT: "Payment", m.TRANSFER: "Transfer / journal"}
+
+
+def bank_details(analysis: dict, statement) -> dict:
+    """The open items behind a bank's Dashboard figures, JSON-safe (dates as text):
+    cheques / remitted: [date, type, number, party, ERP sheet, amount]; bank_in / bank_out: [date, narration, reference,
+    amount, note]. Same split as analysis.analyse, so each list adds up to its Dashboard figure."""
+    def day(d):
+        return d.isoformat() if d else None
+
+    out = {"cheques": [], "remitted": [], "bank_in": [], "bank_out": []}
+    for it in analysis.get("unmatched_items") or []:
+        incoming = it.kind == m.RECEIPT or (it.kind == m.TRANSFER and it.amount > 0)
+        row = [day(it.date), _KIND.get(it.kind, it.kind), str(it.number or ""), str(it.party or ""), it.sheet or "",
+               round(it.amount if incoming else -it.amount, 2)]
+        out["remitted" if incoming else "cheques"].append(row)
+    if statement is not None and analysis.get("match") is not None:
+        tags = analysis["match"].tags
+        for x in statement.lines:
+            t = tags.get(x.no)
+            if t is None:
+                continue
+            if t.tag == m.T_BANK_IN:
+                out["bank_in"].append([day(x.date), x.narration, x.reference, round(x.credit, 2), t.note])
+            elif t.tag == m.T_BANK_OUT:
+                out["bank_out"].append([day(x.date), x.narration, x.reference, round(x.debit, 2), t.note])
+    for key in ("cheques", "remitted", "bank_in", "bank_out"):
+        out[key].sort(key=lambda r: (r[0] or "", r[2] if key in ("cheques", "remitted") else r[1]))
+    return out
+
+
+def _write_items(wb, st: Styles, rows: list[dict], details: dict, key: str, name: str, fig: str, heading: str,
+                 cutoff: dt.date) -> None:
+    erp_side = key in ("cheques", "remitted")
+    heads = (["Bank Name", "ERP GL code", "Date", "Type", "Number", "Party", "ERP sheet", "Amount"] if erp_side else
+             ["Bank Name", "ERP GL code", "Date", "Narration", "Reference", "Amount", "Note"])
+    widths = [18, 12, 13, 18, 24, 40, 22, 18] if erp_side else [18, 12, 13, 60, 24, 18, 50]
+    amt = heads.index("Amount")
+    ws = wb.add_worksheet(name)
+    ws.write_string(0, 0, f"{heading} - all banks - as of {cutoff:%d-%b-%Y}", st.title)
+    ws.write_string(1, 0, f"Each bank's total equals its '{heading}' on the Dashboard.", st.small)
+    for c, (h, w) in enumerate(zip(heads, widths)):
+        ws.write_string(3, c, h, st.head)
+        ws.set_column(c, c, w)
+    ws.freeze_panes(4, 1)
+    r = 4
+    subtotals = []
+    for b in rows:
+        items = (details.get(str(b["id"])) or {}).get(key) or []
+        if not items:
+            continue
+        top = r
+        for it in items:
+            ws.write_string(r, 0, b["name"], st.text)
+            ws.write_string(r, 1, str(b.get("gl_code") or ""), st.text)
+            if it[0]:
+                ws.write_datetime(r, 2, dt.datetime.combine(dt.date.fromisoformat(it[0][:10]), dt.time()), st.date)
+            else:
+                ws.write_blank(r, 2, None, st.date)
+            vals = it[1:]
+            for c, v in enumerate(vals, start=3):
+                if c == amt:
+                    ws.write_number(r, c, float(v or 0.0), st.num)
+                else:
+                    ws.write_string(r, c, str(v or ""), st.wrap if c in (3, len(heads) - 1) and not erp_side else st.text)
+            r += 1
+        total = round(sum(float(it[amt - 2] or 0.0) for it in items), 2)
+        ws.write_string(r, 0, f"Total {b['name']} ({len(items):,} item{'' if len(items) == 1 else 's'})", st.total_t)
+        for c in range(1, len(heads)):
+            if c != amt:
+                ws.write_blank(r, c, None, st.total_t)
+        col = _col(amt)
+        ws.write_formula(r, amt, f"=SUM({col}{top + 1}:{col}{r})", st.total_n, total)
+        subtotals.append((r, total))
+        r += 2
+    if not subtotals:
+        ws.write_string(r, 0, "No items: nothing open in this column for any bank.", st.small)
+        return
+    ws.write_string(r, 0, "Total, all banks", st.total_t)
+    for c in range(1, len(heads)):
+        if c != amt:
+            ws.write_blank(r, c, None, st.total_t)
+    col = _col(amt)
+    ws.write_formula(r, amt, "=" + "+".join(f"{col}{x + 1}" for x, _ in subtotals), st.total_n,
+                     round(sum(t for _, t in subtotals), 2))
+
+
+def _write_status(wb, st: Styles, rows: list[dict]) -> None:
+    ws = wb.add_worksheet("Bank status")
+    heads = ["Bank Name", "ERP GL code", "ERP bank account", "Status", "Control total", "ERP items not yet in bank", "Note / warnings"]
+    for c, (h, w) in enumerate(zip(heads, [18, 12, 20, 44, 16, 16, 90])):
+        ws.write_string(0, c, h, st.head)
+        ws.set_column(c, c, w)
+    ws.freeze_panes(1, 1)
+    for k, b in enumerate(rows, start=1):
+        f = b.get("figures") or {}
+        ws.write_string(k, 0, b["name"], st.text)
+        ws.write_string(k, 1, str(b.get("gl_code") or ""), st.text)
+        ws.write_string(k, 2, str(b.get("erp_account") or ""), st.text)
+        ws.write_string(k, 3, b.get("status") or "", st.wrap)
+        if f.get("control") is None:
+            ws.write_blank(k, 4, None, st.num)
+        else:
+            ws.write_number(k, 4, f["control"], st.ctl_ok if abs(f["control"]) < 0.005 else st.ctl_bad)
+        ws.write_number(k, 5, sum(n for _, n, _ in (b.get("unmatched") or [])), st.int)
+        text = "; ".join([x for x in [b.get("note") or ""] + list(b.get("warnings") or []) if x])
+        ws.write_string(k, 6, text, st.wrap)
+
+
+def write_company_file(path, rows: list[dict], cutoff: dt.date, details: dict) -> None:
+    """The company-wide reconciliation: Dashboard, Bank status, Statement check, then the open items of every bank
+    behind each Dashboard column. details: bank id (text) -> bank_details(...)."""
+    wb = xlsxwriter.Workbook(str(path), {"strings_to_numbers": False, "strings_to_formulas": False,
+                                         "strings_to_urls": False})
+    st = Styles(wb)
+    write_dashboard(wb, st, rows, cutoff)
+    _write_status(wb, st, rows)
+    for key, name, fig, heading in ITEM_SHEETS:
+        _write_items(wb, st, rows, details, key, name, fig, heading, cutoff)
+    write_control_sheet(wb, st, rows)
+    wb.close()

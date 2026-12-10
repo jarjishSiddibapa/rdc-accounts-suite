@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.jobs import JobUserError
+from app.models import User
 from app.services.bank_reco import statement_store as store, statements as stm
 from app.services.bank_reco.models import BankRecoStatement, BankRecoStatementLine
 
@@ -28,8 +29,11 @@ def stmt(rows):
 class Store(unittest.TestCase):
     def setUp(self):
         eng = create_engine("sqlite://")
-        Base.metadata.create_all(eng, tables=[BankRecoStatement.__table__, BankRecoStatementLine.__table__])
+        Base.metadata.create_all(eng, tables=[User.__table__, BankRecoStatement.__table__, BankRecoStatementLine.__table__])
         self.db = sessionmaker(bind=eng, expire_on_commit=False)()
+        self.db.add_all([User(id=5, email="asha@rdc.in", first_name="Asha", last_name="Rao", password_hash="x", role="user"),
+                         User(id=6, email="only.email@rdc.in", password_hash="x", role="user")])
+        self.db.commit()
         self.addCleanup(self.db.close)
         self.nov = stmt([(D(2026, 11, 2), 0, 500, 1500), (D(2026, 11, 20), 200, 0, 1300), (D(2026, 11, 30), 0, 100, 1400)])
         self.dec = stmt([(D(2026, 12, 1), 0, 2500000, 2501400), (D(2026, 12, 4), 400, 0, 2501000)])
@@ -137,3 +141,27 @@ class Store(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_who_uploaded_each_statement_is_named(self):
+        a = store.store(self.db, 1, self.nov, "nov.csv", 5)
+        store.store(self.db, 1, self.dec, "dec.csv", 6)
+        store.store(self.db, 1, stmt([(D(2026, 12, 9), 0, 1, 2)]), "old.csv", 99)  # an account that no longer exists
+        self.assertEqual(a["uploaded_by_name"], "Asha Rao")
+        names = {u["filename"]: u["uploaded_by_name"] for u in store.uploads(self.db, 1)}
+        self.assertEqual(names, {"nov.csv": "Asha Rao", "dec.csv": "only.email@rdc.in", "old.csv": ""})
+
+    def test_stored_lines_can_be_viewed_by_upload_date_and_text_one_page_at_a_time(self):
+        a = store.store(self.db, 1, self.nov, "nov.csv", 5)
+        b = store.store(self.db, 1, self.dec, "dec.csv", 5)
+        store.store(self.db, 2, stmt([(D(2026, 11, 3), 0, 9, 9)]), "other bank.csv", 5)
+        every = store.lines(self.db, 1)
+        self.assertEqual((every["total"], every["credits"], every["debits"]), (5, 2500600.0, 600.0))
+        self.assertEqual([x["date"] for x in every["lines"]], sorted(x["date"] for x in every["lines"]))
+        mine = store.lines(self.db, 1, upload_id=b["id"])
+        self.assertEqual([x["file"] for x in mine["lines"]], ["dec.csv", "dec.csv"])
+        self.assertEqual(store.lines(self.db, 1, upload_id=a["id"])["total"], 3)
+        self.assertEqual(store.lines(self.db, 1, from_date=D(2026, 11, 20), to_date=D(2026, 12, 1))["total"], 3)
+        paged = store.lines(self.db, 1, offset=3, limit=2)
+        self.assertEqual((paged["total"], len(paged["lines"])), (5, 2))
+        self.assertEqual(store.lines(self.db, 1, text="line 2")["total"], 2)  # 'line 2' of each statement
+        self.assertEqual(store.lines(self.db, 1, text="100%")["total"], 0)  # % is a letter, not a wildcard

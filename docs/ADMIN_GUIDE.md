@@ -156,6 +156,14 @@ force that person out.
   background job sharing the ERP job slots (`ORACLE_GST_JOB_CONCURRENCY`). Nothing to configure; no Excel needed.
 - The workbook is kept for 24 hours in `data/scratch/bank-reco/`; the step timings that drive the time-left
   estimate are in `data/bank_reco_timings.json` (safe to delete). The bank-account list is read once per 10 minutes.
+- **Manage banks** (administrators only) holds the bank list: name, GL code, ERP account, active flag and the statement layout used to
+  read that bank's files. Changing a layout affects only files uploaded afterwards.
+- Statements are stored line by line in the database (tables `bank_reco_statements`, `bank_reco_statement_lines`), with
+  the uploader's name; any user of the app can view the lines, **Forget** removes one upload's lines.
+- The last generated Dashboard is stored in `bank_reco_dashboards` (the latest 10 are kept) and shown to every user of
+  the app, with an Excel download rebuilt from the stored figures. The open items behind it (for the company-wide
+  reco workbook) are in `bank_reco_dashboard_details`, pruned with their Dashboard. Bank statements and dashboards hold bank data:
+  they are part of the backups, so keep backups to the named recipients only.
 
 ## Audit and maintenance
 
@@ -168,3 +176,20 @@ shrinks a lot). A backup too big to attach (about 18 MB zipped) is announced in 
 is mailed as a notice. **Send test email** checks the setup. A backup holds all the suite's data, including account
 records, so only name people who should see it. Never delete rows directly in
 MySQL; the application’s soft-delete and restore flows preserve history.
+
+### Dev mode (test and development servers)
+
+A test or development server usually runs on a copy of the real database, which carries the real portal logins, mail
+settings and recipients. Tick **System maintenance > Dev mode** on such a server, before anything else. While it is on,
+that server:
+
+- starts no automatic IOCL balance check and no automatic invoice booking tracker check;
+- sends no IOCL balance alert or daily balance mail, and no invoice booking tracker mail, even from a check started
+  with the Check button;
+- sends no scheduled report mail (one already queued is held, and its log says why);
+- still makes the daily backup, but does not mail it.
+
+A mail a person sends on purpose (a report mailed from its page, a test mail, **Run backup now**) still goes. Admins see a
+banner on every page while dev mode is on. The setting is saved in `backend/data/dev_mode.json` on that server, not in
+the database, so restoring a production backup does not turn it off, and it never reaches production. Every change is
+in the audit log (`admin.dev_mode`).

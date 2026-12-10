@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { DatabaseBackup, Download, HardDriveDownload, Mail, PlayCircle } from 'lucide-react'
+import { DatabaseBackup, Download, FlaskConical, HardDriveDownload, Mail, PlayCircle } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { LoadingNotice } from '@/components/LoadingNotice'
 import { ApiError, apiUrl, get, put, post } from '@/lib/api'
-import { formatIndianDate, formatIndianNumber } from '@/lib/regional'
+import { formatIndianDate, formatIndianDateTime, formatIndianNumber } from '@/lib/regional'
+import { setDevMode, useDevMode } from '@/lib/devMode'
 
 interface BackupSettings {
   enabled: boolean
@@ -29,6 +30,69 @@ function formatBytes(bytes: number): string {
   if (mb < 1024) return `${(Math.round(mb * 10) / 10).toLocaleString('en-IN')} MB`
   const gb = mb / 1024
   return `${(Math.round(gb * 100) / 100).toLocaleString('en-IN')} GB`
+}
+
+/** The dev mode tickbox: saved the moment it is ticked or unticked. */
+function DevModeCard() {
+  const status = useDevMode(true)
+  // The tick shows at once; if saving fails it goes back and says why.
+  const [pending, setPending] = useState<boolean | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  async function toggle(on: boolean) {
+    setPending(on)
+    setError(null)
+    try {
+      await setDevMode(on)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not change dev mode.')
+    } finally {
+      setPending(null)
+    }
+  }
+
+  return (
+    <GlassCard padding="lg" data-testid="dev-mode-card">
+      <div className="flex items-start gap-3">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-500/10 text-amber-600">
+          <FlaskConical className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="font-display text-lg font-semibold text-ink">Dev mode</h3>
+          <p className="mt-1 text-sm text-ink-dim">
+            For a test or development server that runs on a copy of the real database. While it is on, this server
+            sends no automatic alerts or scheduled mails: no IOCL balance alerts or daily balance mail, no invoice
+            booking tracker mail, no scheduled report mails, and the daily backup is not mailed. The automatic IOCL
+            and DMS portal checks stop too. A mail you send yourself still goes.
+          </p>
+          {!status ? (
+            <LoadingNotice className="mt-4 justify-start py-1" />
+          ) : (
+            <>
+              <label className="mt-4 flex items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={pending ?? status.on}
+                  disabled={pending !== null}
+                  onChange={(e) => void toggle(e.target.checked)}
+                  className="h-4 w-4 accent-accent"
+                />
+                <span className="font-medium text-ink">Dev mode: stop all automatic alerts on this server</span>
+              </label>
+              <p className="mt-2 text-xs text-ink-faint">
+                Saved at once, for this server only: it is not kept in the database, so restoring a backup does not
+                change it and it never travels to another server.
+                {status.changed_by && status.changed_at && (
+                  <> Last changed by {status.changed_by} on {formatIndianDateTime(status.changed_at)}.</>
+                )}
+              </p>
+            </>
+          )}
+          {error && <p className="mt-2 text-sm text-red-500">{error}</p>}
+        </div>
+      </div>
+    </GlassCard>
+  )
 }
 
 export default function SystemMaintenance() {
@@ -163,6 +227,8 @@ export default function SystemMaintenance() {
             </div>
           </div>
         </GlassCard>
+
+        <DevModeCard />
 
         <GlassCard padding="lg">
           <h3 className="font-display text-lg font-semibold text-ink">Backup schedule</h3>

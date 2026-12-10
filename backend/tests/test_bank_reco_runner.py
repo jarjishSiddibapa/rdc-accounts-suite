@@ -141,6 +141,30 @@ class RunnerTest(unittest.TestCase):
                 ws = openpyxl.load_workbook(f["path"])["Dashboard"]
                 self.assertEqual([ws.cell(r, 2).value for r in (3, 4, 5)], ["Bank One", "Bank Two", "Wallet"])
 
+    def test_the_company_wide_workbook_lists_every_open_item_and_ties_to_the_dashboard(self):
+        res = self.run_it(self.banks, {1: {"path": self.stmt, "name": "one.csv"}})
+        company = next(f for f in res["files"] if f["kind"] == "company")
+        self.assertEqual(company["name"], res["company_filename"])
+        self.assertIn("Company-wide - 3 banks", company["name"])
+        with zipfile.ZipFile(res["output_path"]) as z:
+            self.assertIn(company["name"], z.namelist())
+        self.assertEqual(set(res["details"]), {"1", "2"})  # the wallet has no ERP side
+        wb = openpyxl.load_workbook(company["path"])
+        self.assertEqual(wb.sheetnames, ["Dashboard", "Bank status", "Chq issued not clear", "Receipts remitted",
+                                         "Receipts in bank not in ERP", "Payments in bank not in ERP", "Bank summaries"])
+        figures = {b["name"]: b["figures"] for b in res["banks"] if b["figures"]}
+        for sheet, key, amount_col in (("Chq issued not clear", "negotiable", 7), ("Receipts remitted", "remitted", 7),
+                                       ("Receipts in bank not in ERP", "bank_receipts", 5),
+                                       ("Payments in bank not in ERP", "bank_payments", 5)):
+            rows = [r for r in wb[sheet].iter_rows(min_row=5, values_only=True) if r[0]]
+            for name, f in figures.items():
+                items = [r[amount_col] for r in rows if r[0] == name]
+                self.assertAlmostEqual(round(sum(items), 2), round(f[key] or 0.0, 2), msg=f"{sheet} / {name}")
+        # the bank's own items are listed one by one (the statement's unmatched credit is there)
+        bank_in = [r for r in wb["Receipts in bank not in ERP"].iter_rows(min_row=5, values_only=True)
+                   if r[0] == "Bank One"]
+        self.assertTrue(bank_in and bank_in[0][3])
+
     def test_a_bank_without_a_statement_has_only_the_erp_side(self):
         res = self.run_it(self.banks[:2], {1: {"path": self.stmt, "name": "one.csv"}})
         two = res["banks"][1]["figures"]
@@ -148,6 +172,28 @@ class RunnerTest(unittest.TestCase):
         self.assertIsNone(two["bank_receipts"])
         self.assertIsNone(two["statement"])
         self.assertIsNone(two["control"])
+
+    def test_a_typed_closing_balance_stands_in_for_a_missing_statement(self):
+        banks = [dict(self.banks[0]), {**self.banks[1], "manual_closing": 1_050_000.0}]
+        res = self.run_it(banks, {})
+        f = res["banks"][1]["figures"]  # Bank Two: ERP 1,032,000 + 27,000 - 59,000 = 1,000,000
+        self.assertEqual((f["closing"], f["statement"], f["control"]), (1000000.0, 1050000.0, 50000.0))
+        self.assertIsNone(f["bank_receipts"])
+        self.assertEqual(res["banks"][1]["manual_closing"], 1050000.0)
+        self.assertIn("typed in", res["banks"][1]["status"])
+        self.assertTrue(any("Control total is 50,000.00" in w for w in res["banks"][1]["warnings"]))
+        self.assertIsNone(res["banks"][0]["figures"]["statement"])  # no typed figure, no statement: nothing to compare
+        ws = openpyxl.load_workbook(next(x["path"] for x in res["files"] if x["bank"] == "Bank Two"))["Dashboard"]
+        self.assertEqual((ws["K4"].value, ws["L4"].value), (1050000.0, "=K4-J4"))
+
+    def test_the_statement_wins_over_a_typed_closing_balance(self):
+        res = self.run_it([{**self.banks[0], "manual_closing": 1.0}], {1: {"path": self.stmt, "name": "one.csv"}})
+        self.assertEqual(res["banks"][0]["figures"]["statement"], 1032500.0)
+        self.assertTrue(any("statement's closing balance is used" in w for w in res["banks"][0]["warnings"]))
+
+    def test_a_typed_closing_balance_shows_for_a_bank_not_linked_to_the_erp(self):
+        res = self.run_it([{**self.banks[2], "manual_closing": 777.5}], {})
+        self.assertEqual(res["banks"][0]["statement_closing"], 777.5)
 
     def test_the_cutoff_cuts_the_statement_and_takes_the_closing_of_that_day(self):
         late = self.dir / "late.csv"

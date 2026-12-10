@@ -15,7 +15,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
-from app import auth, backup, backup_mail
+from app import audit_middleware, auth, backup, backup_mail, dev_mode
 from app.database import get_db
 from app.models import AuditLog, BackupSettings, User
 from app.regional import IST, to_ist_iso
@@ -185,6 +185,23 @@ def get_audit_log(
     rows = query.order_by(desc(AuditLog.timestamp)).offset(offset).limit(limit).all()
 
     return {"total": total, "items": [_audit_log_dict(r) for r in rows]}
+
+
+class DevModeBody(BaseModel):
+    on: bool
+
+
+@router.get("/dev-mode", dependencies=[Depends(auth.require_admin)])
+def get_dev_mode():
+    """Whether this server is in dev mode: no automatic alerts or scheduled mails (see app.dev_mode)."""
+    return dev_mode.status()
+
+
+@router.put("/dev-mode")
+def put_dev_mode(body: DevModeBody, user: User = Depends(auth.require_admin)):
+    result = dev_mode.set_on(body.on, user.email)
+    audit_middleware.log_event("admin.dev_mode", user=user, details={"on": result["on"]})
+    return result
 
 
 @router.get("/backup-settings", dependencies=[Depends(auth.require_admin)])

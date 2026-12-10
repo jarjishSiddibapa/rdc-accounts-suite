@@ -37,6 +37,9 @@ export function DashboardTable({ banks, asOf }: { banks: BankResult[]; asOf: str
                   return (
                     <td key={k} className={`whitespace-nowrap px-2 py-2 text-right font-mono tabular-nums ${k === 'control' ? `font-semibold ${ctlClass(b.figures?.control)}` : 'text-ink'}`}>
                       {money(v)}
+                      {k === 'statement' && b.manual_closing !== null && b.manual_closing !== undefined && v !== null && v !== undefined && (
+                        <span className="block text-[10px] font-normal text-ink-faint">typed in</span>
+                      )}
                     </td>
                   )
                 })}

@@ -85,7 +85,8 @@ def _buckets(unmatched: list[m.ErpItem]) -> list[tuple[str, int, float]]:
 def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.date, out_dir: Path, *,
               from_date: dt.date | None = None, progress_cb=None, cancel_event=None, timings_path: Path | None = None
               ) -> dict:
-    """banks: [{id, name, gl_code, erp_account, layout}] in Dashboard order; statements: bank id -> {path, name} (a
+    """banks: [{id, name, gl_code, erp_account, layout, manual_closing?}] in Dashboard order (manual_closing: the closing
+    balance of the bank typed in, used only for a bank that has no statement for the period); statements: bank id -> {path, name} (a
     file to read) or {statement, name} (a stm.Statement already read, e.g. the bank's stored lines).
     -> {files, banks, dashboard...}; each bank's problems are in its own row, they do not stop the others."""
     if from_date is not None and from_date > cutoff:
@@ -113,6 +114,9 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
         up = statements.get(b["id"])
         if not up:
             continue
+        if b.get("manual_closing") is not None:
+            info["warnings"].append("A closing balance was typed in, but this bank has a statement: the statement's closing "
+                                    "balance is used.")
         if up.get("statement") is not None:  # the bank's stored lines (statement_store.load)
             st = up["statement"]
         else:
@@ -138,6 +142,7 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
     stop = threading.Event()
     erp = engine.Erp(cfg, stop, cancel_event)
     gathered: dict[int, dict] = {}
+    details: dict[str, dict] = {}  # bank id -> the open items behind its Dashboard figures (company workbook)
     try:
         report(0.02, "Looking up the ERP bank accounts...")
         conn = erp.connect()
@@ -192,6 +197,12 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
                 f = g["analysis"]["figures"]
                 f.update(bank_receipts=None, bank_payments=None, statement=None, control=None)
                 info["status"] = "ERP side only (no bank statement uploaded)"
+                typed = b.get("manual_closing")
+                if typed is not None:  # the closing balance typed in stands for the statement's
+                    f["statement"] = round(float(typed), 2)
+                    f["control"] = round(f["statement"] - f["closing"], 2)
+                    info["status"] = "ERP side with the closing balance typed in (no bank statement)"
+                    info["manual_closing"] = f["statement"]
             else:
                 info["status"] = "Reconciled with the statement"
                 chk = _check_account(st, acct["num"])
@@ -199,7 +210,12 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
                     info["warnings"].append(chk)
             an = g["analysis"]
             info["figures"] = an["figures"]
+            details[str(b["id"])] = dashboard_mod.bank_details(an, st)
             info["unmatched"] = _buckets(an["unmatched_items"])
+            if st is None and info.get("manual_closing") is not None and abs(f["control"]) >= 0.005:
+                info["warnings"].append(
+                    f"Control total is {f['control']:,.2f}: the typed closing balance differs from the Closing Balance "
+                    "worked out from the ERP (there is no statement to explain the difference).")
             if st is not None:
                 info["control"] = an["match"].control
                 info["matching"] = dict(Counter(t.how or t.tag for t in an["match"].tags.values()).most_common())
@@ -220,6 +236,8 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
             info = infos[b["id"]]
             if info["figures"] is None and stmts.get(b["id"]) is not None:
                 info["statement_closing"] = stmts[b["id"]].closing
+            elif info["figures"] is None and b.get("manual_closing") is not None:
+                info["statement_closing"] = round(float(b["manual_closing"]), 2)
 
         # 3. the workbooks: every one carries the Dashboard of the whole run
         rows = [infos[b["id"]] for b in banks]
@@ -235,7 +253,7 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
             report(0.9 + 0.08 * wrote / max(len(gathered), 1), f"Writing the workbook of {b['name']}...")
             info = infos[b["id"]]
             name = f"RDC Bank Reco - {_file_part(b['name'])} - cut-off {_stamp(cutoff)}.xlsx"
-            res = engine.finish(g, out_dir, None, dashboard_rows=rows, bank_info=info,
+            res = engine.finish(g, out_dir, info.get("manual_closing"), dashboard_rows=rows, bank_info=info,
                                 file_stem=_file_part(b["name"]).replace(" ", "_"))
             info["workbook"] = name
             files.append({"name": name, "path": res["output_path"], "kind": "bank", "bank": b["name"]})
@@ -245,6 +263,11 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
         dname = f"RDC Bank Reco Dashboard - cut-off {_stamp(cutoff)}.xlsx"
         dashboard_mod.write_dashboard_file(dpath, rows, cutoff)
         files.append({"name": dname, "path": str(dpath), "kind": "dashboard", "bank": ""})
+        report(0.985, "Writing the company-wide reconciliation...")
+        cpath = out_dir / f"{uuid.uuid4().hex[:10]}_company.xlsx"
+        cname = company_filename(cutoff, len(banks))
+        dashboard_mod.write_company_file(cpath, rows, cutoff, details)
+        files.append({"name": cname, "path": str(cpath), "kind": "company", "bank": ""})
     finally:
         erp.close()
 
@@ -261,9 +284,13 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
         files.append(main)
     report(1.0, "Reports ready")
     return {"output_path": main["path"], "download_filename": main["name"], "files": files,
-            "dashboard_filename": dname, "cutoff": cutoff.isoformat(),
+            "dashboard_filename": dname, "company_filename": cname, "details": details, "cutoff": cutoff.isoformat(),
             "from_date": from_date.isoformat() if from_date else None,
             "banks": [_json_bank(r) for r in rows]}
+
+
+def company_filename(cutoff: dt.date, banks: int) -> str:
+    return f"RDC Bank Reco - Company-wide - {banks} bank{'s' if banks != 1 else ''} - cut-off {_stamp(cutoff)}.xlsx"
 
 
 def _json_bank(r: dict) -> dict:
@@ -274,6 +301,7 @@ def _json_bank(r: dict) -> dict:
     st = r.get("statement")
     return {"id": r["id"], "name": r["name"], "gl_code": r["gl_code"], "erp_account": r["erp_account"],
             "status": r["status"], "note": r["note"], "warnings": r["warnings"], "figures": r["figures"],
-            "statement_closing": r.get("statement_closing"), "workbook": r["workbook"],
+            "statement_closing": r.get("statement_closing"), "manual_closing": r.get("manual_closing"),
+            "workbook": r["workbook"],
             "statement": None if st is None else {k: iso(v) for k, v in st.items() if k != "warnings"},
             "control": r["control"], "unmatched": r["unmatched"], "matching": r["matching"]}

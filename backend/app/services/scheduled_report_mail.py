@@ -33,7 +33,7 @@ from string import Formatter
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import audit_middleware, security
+from app import audit_middleware, dev_mode, security
 from app.database import SessionLocal
 from app.jobs import JobCancelled, JobUserError
 from app.models import EmailSettings, MailSchedule, ScheduledReportMail, ScheduledReportMailLog, User
@@ -1069,6 +1069,11 @@ def run_mail_job(app_key: str, trigger: str, build, progress_cb=None, cancel_eve
     sent_messages: list[dict] = []
     recipients_used: dict | None = None
     try:
+        if trigger == "scheduled" and dev_mode.is_on():
+            # Queued before dev mode was switched on: held, never sent.
+            recipients_used = _recipients_snapshot(app_key, schedule_id)
+            status, error = "held", dev_mode.HELD_MESSAGE
+            return {"status": status, "message": error}
         payload = build(snapshot, progress_cb, cancel_event)
         detail = dict(payload.detail)
         if payload.hold_reason:

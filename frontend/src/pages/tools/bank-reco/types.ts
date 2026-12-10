@@ -16,7 +16,13 @@ export interface StatementUpload {
   id: number; bank_id: number; filename: string; first: string | null; last: string | null; opening: number | null
   closing: number | null; credits: number; debits: number; proves: boolean; proof_difference: number; lines: number
   added_lines: number; already_stored_lines: number; warnings: string[]; uploaded_at: string
+  uploaded_by: number | null; uploaded_by_name: string
 }
+export interface StoredLine {
+  id: number; date: string; time: string; narration: string; reference: string; debit: number | null
+  credit: number | null; balance: number | null; upload_id: number; file: string
+}
+export interface StoredLinesReply { bank: string; total: number; credits: number | null; debits: number | null; lines: StoredLine[] }
 export interface UploadReply { upload: StatementUpload; coverage: Coverage | null }
 
 export interface Figures {
@@ -30,7 +36,7 @@ interface Side {
 export interface ControlTotals { lines: number; tagged: number; ok: boolean; credits: Side; debits: Side }
 export interface BankResult {
   id: number; name: string; gl_code: string; erp_account: string; status: string; note: string; warnings: string[]
-  figures: Figures | null; statement_closing: number | null; workbook: string | null
+  figures: Figures | null; statement_closing: number | null; manual_closing?: number | null; workbook: string | null
   statement: { file: string; layout: string; first: string | null; last: string | null; opening: number | null
     closing: number | null; credits: number; debits: number; proves: boolean; proof_difference: number; lines: number } | null
   control: ControlTotals | null; unmatched: [string, number, number][] | null; matching: Record<string, number> | null
@@ -39,4 +45,10 @@ export interface RunFile { name: string; path: string; kind: 'bank' | 'dashboard
 export interface RunResult {
   download_filename: string; dashboard_filename: string; cutoff: string; from_date: string | null
   files: RunFile[]; banks: BankResult[]
+}
+/** The Dashboard of the last finished run, kept on the server. */
+export interface StoredDashboard {
+  id: number; cutoff: string; from_date: string | null; created_at: string; created_by_name: string; banks: BankResult[]
+  /** the open items were stored with it: the company-wide reconciliation workbook can be downloaded */
+  has_company?: boolean
 }
