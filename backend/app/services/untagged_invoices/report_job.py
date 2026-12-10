@@ -109,23 +109,12 @@ def build_report(output_path: str, allow_unmapped: bool = False, progress_cb=Non
         )
         region_by_account = region_fetch.result(log_q)
 
-    missing_locations = processor.missing_location_mappings(df, location_map, region_by_account)
+    validation_warnings = processor.mapping_warnings(df, location_map, incharge_map, region_by_account)
     df = processor.add_location_column(df, location_map, region_by_account)
     if region_by_account:
         from_erp = processor.count_rows_from_erp_region(df, location_map, region_by_account)
         log_q.put(("info", f"Location from the plant for {len(df) - from_erp:,} of {len(df):,} rows; the customer's "
                            f"ERP region for {from_erp:,} whose plant is not mapped or names no place"))
-
-    resolved_locations = df[processor.LOCATION_COL].astype(str).str.strip()
-    missing_incharges = processor.missing_incharge_mappings(
-        sorted(resolved_locations.unique()), incharge_map,
-    )
-
-    validation_warnings = []
-    if missing_locations:
-        validation_warnings.append({"category": "Location Not Mapped", "items": missing_locations})
-    if missing_incharges:
-        validation_warnings.append({"category": "Accounts Incharge Not Mapped", "items": missing_incharges})
 
     if validation_warnings:
         for warning in validation_warnings:

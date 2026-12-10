@@ -220,18 +220,28 @@ def _run_process_job(input_path: str, output_path: str,
             unmapped_df = df[df["Region"] == ""]
             if not unmapped_df.empty:
                 missing_codes = unmapped_df["Vendor Site Code"].dropna().unique().tolist()
+        # a row that has a Region but no Accounts Incharge for it would go out with a blank incharge
+        regions_without_incharge: list = []
+        if "Region" in df.columns and "Accounts Incharge" in df.columns:
+            region_col = df["Region"].fillna("").astype(str).str.strip()
+            incharge_col = df["Accounts Incharge"].fillna("").astype(str).str.strip()
+            regions_without_incharge = sorted(region_col[(region_col != "") & (incharge_col == "")].unique().tolist())
         if missing_codes:
             add_log("WARN", f"Unmapped site codes: {format_indian_number(len(missing_codes))}")
-        if missing_codes and not allow_unmapped:
+        if regions_without_incharge:
+            add_log("WARN", "Region not mapped to an Accounts Incharge: " + ", ".join(regions_without_incharge))
+        has_unmapped = bool(missing_codes or regions_without_incharge)
+        if has_unmapped and not allow_unmapped:
             add_log("WARN", "Fix the mappings above and regenerate - report was not written yet.")
             return {
                 "needs_mapping_fix": True,
                 "unmapped_vendor_sites": missing_codes,
+                "regions_without_incharge": regions_without_incharge,
                 "raw_row_count": raw_row_count,
                 "log": log,
             }
-        if missing_codes:
-            add_log("WARN", "Writing the report anyway - rows for unmapped site codes keep a blank Region.")
+        if has_unmapped:
+            add_log("WARN", "Writing the report anyway - unmapped rows keep a blank Region / Accounts Incharge.")
 
         matched_count = int((df["Region"] != "").sum()) if "Region" in df.columns else 0
         unmatched_count = len(df) - matched_count
@@ -264,10 +274,11 @@ def _run_process_job(input_path: str, output_path: str,
         progress_cb(1.0, "Report ready")
     return {
         "needs_mapping_fix": False,
-        "allowed_unmapped": bool(missing_codes),
+        "allowed_unmapped": has_unmapped,
         "output_path": str(output_path),
         "download_filename": filename,
         "unmapped_vendor_sites": missing_codes,
+        "regions_without_incharge": regions_without_incharge,
         "row_count": len(df),
         "raw_row_count": raw_row_count,
         "matched_count": matched_count,

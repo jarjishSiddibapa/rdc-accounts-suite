@@ -184,11 +184,19 @@ function WarningCategoryFix({
   }
 
   if (!config) {
+    // A category with no fix here (e.g. Region Not Mapped) is listed with what to do about it.
     return (
       <div className="subpanel flex flex-col gap-2 p-3">
         <span className="text-xs font-bold tracking-[0.08em] text-amber-600 uppercase">
           {category} ({formatIndianNumber(items.length)})
         </span>
+        {category === 'Region Not Mapped' && (
+          <p className="text-sm text-ink-dim">
+            These customers have rows with no location and no region in the ERP, so those rows get no
+            Accounts Incharge. Set the customer&apos;s region in the ERP; Download anyway writes the report
+            now with those rows blank.
+          </p>
+        )}
         <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
           {items.map((item) => (
             <span
@@ -278,7 +286,10 @@ function ValidationWarnings({
   const [fixed, setFixed] = useState<Record<string, boolean>>({})
   if (warnings.length === 0) return null
 
-  const allKeys = warnings.flatMap((w) => w.items.map((item) => `${w.category}::${item}`))
+  // only what can be fixed here counts; a Region Not Mapped customer needs its region set in the ERP
+  const allKeys = warnings
+    .filter((w) => WARNING_FIX_CONFIGS[w.category])
+    .flatMap((w) => w.items.map((item) => `${w.category}::${item}`))
   const allFixed = allKeys.length > 0 && allKeys.every((k) => fixed[k])
 
   return (

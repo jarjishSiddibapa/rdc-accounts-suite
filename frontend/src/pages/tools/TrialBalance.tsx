@@ -46,6 +46,8 @@ interface ProcessResult {
   download_filename?: string
   missing_codes: string[]
   missing_account_ho: string[]
+  /** Regions the report reached that have no Accounts Incharge in Region Incharge. */
+  regions_without_incharge?: string[]
   row_count?: number
   raw_row_count: number
   matched_count?: number
@@ -223,15 +225,55 @@ function MissingCodesFix({
 
 // ── missing-mapping fix flow (Account Code -> Head Office Assigned Person) ──
 
-function MissingAccountHoFix({
+/** A missing-mapping panel whose fix is one value per item (an Account Code's HO person, a Region's incharge). */
+interface OneFieldFixSpec {
+  /** e.g. "account code" - the heading reads "Missing mappings (3 account codes)" */
+  noun: string
+  intro: string
+  fieldLabel: string
+  suggestionLabel: string
+  itemLabel: string
+  errorMessage: string
+  save: (item: string, value: string) => Promise<unknown>
+}
+
+const ACCOUNT_HO_FIX: OneFieldFixSpec = {
+  noun: 'account code',
+  intro:
+    'These Account Codes had no Head Office Assigned Person mapped. Enter a name for each, then generate the ' +
+    'report. Missing a few? Use Download anyway: the report is written now and those accounts keep a blank Head ' +
+    'Office person.',
+  fieldLabel: 'Head Office Assigned Person',
+  suggestionLabel: 'Existing assigned people',
+  itemLabel: 'unmapped account codes',
+  errorMessage: 'Could not save the account HO mapping.',
+  save: (code, person) => post(`${BASE}/mappings/account-ho`, { account_code: code, ho_person: person }),
+}
+
+const REGION_INCHARGE_FIX: OneFieldFixSpec = {
+  noun: 'region',
+  intro:
+    'Region not mapped: these Regions have no Accounts Incharge in Region Incharge, so their rows would have a ' +
+    'blank Accounts Incharge. Enter one for each, then generate the report. Missing a few? Use Download anyway: ' +
+    'the report is written now and those rows keep a blank Accounts Incharge.',
+  fieldLabel: 'Accounts Incharge',
+  suggestionLabel: 'Existing incharges',
+  itemLabel: 'regions',
+  errorMessage: 'Could not save the Region Incharge.',
+  save: (region, incharge) => post(`${BASE}/mappings/region-incharge`, { region, accounts_incharge: incharge }),
+}
+
+function OneFieldMappingFix({
+  spec,
   codes,
-  knownHoPersons,
+  options,
   onRegenerate,
   onDownloadAnyway,
   regenerating,
 }: {
+  spec: OneFieldFixSpec
   codes: string[]
-  knownHoPersons: string[]
+  options: string[]
   onRegenerate: () => void
   onDownloadAnyway: () => void
   regenerating: boolean
@@ -243,15 +285,15 @@ function MissingAccountHoFix({
   const pagination = usePagination(codes, 10)
 
   async function handleFix(code: string) {
-    const person = forms[code]?.trim()
-    if (!person) return
+    const value = forms[code]?.trim()
+    if (!value) return
     setFixing(code)
     setError(null)
     try {
-      await post(`${BASE}/mappings/account-ho`, { account_code: code, ho_person: person })
+      await spec.save(code, value)
       setFixed((prev) => ({ ...prev, [code]: true }))
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save the account HO mapping.')
+      setError(err instanceof ApiError ? err.message : spec.errorMessage)
     } finally {
       setFixing(null)
     }
@@ -264,14 +306,10 @@ function MissingAccountHoFix({
       <div className="flex items-center gap-2 text-amber-600">
         <AlertTriangle className="h-4 w-4" />
         <h4 className="font-display text-sm font-semibold">
-          Missing mappings ({formatIndianNumber(codes.length)} account code{codes.length === 1 ? '' : 's'})
+          Missing mappings ({formatIndianNumber(codes.length)} {spec.noun}{codes.length === 1 ? '' : 's'})
         </h4>
       </div>
-      <p className="text-sm text-ink-dim">
-        These Account Codes had no Head Office Assigned Person mapped. Enter a name for each,
-        then generate the report. Missing a few? Use Download anyway: the report is written now
-        and those accounts keep a blank Head Office person.
-      </p>
+      <p className="text-sm text-ink-dim">{spec.intro}</p>
       {error && <ErrorBanner>{error}</ErrorBanner>}
       <div className="flex flex-col gap-2">
         {pagination.pagedItems.map((code) => (
@@ -283,13 +321,13 @@ function MissingAccountHoFix({
               {code}
             </span>
             <CreatableCombobox
-              placeholder="Head Office Assigned Person"
+              placeholder={spec.fieldLabel}
               value={forms[code] ?? ''}
-              options={knownHoPersons}
+              options={options}
               disabled={fixed[code]}
               onChange={(value) => setForms((prev) => ({ ...prev, [code]: value }))}
-              ariaLabel={`Head Office assigned person for account ${code}`}
-              suggestionLabel="Existing assigned people"
+              ariaLabel={`${spec.fieldLabel} for ${spec.noun} ${code}`}
+              suggestionLabel={spec.suggestionLabel}
               className="w-full sm:w-72"
             />
             {fixed[code] ? (
@@ -314,7 +352,7 @@ function MissingAccountHoFix({
         pageCount={pagination.pageCount}
         pageSize={pagination.pageSize}
         totalItems={pagination.totalItems}
-        itemLabel="unmapped account codes"
+        itemLabel={spec.itemLabel}
         onPageChange={pagination.setPage}
         onPageSizeChange={pagination.setPageSize}
       />
@@ -492,6 +530,7 @@ export default function TrialBalance() {
   const [knownLocationNames, setKnownLocationNames] = useState<string[]>([])
   const [knownRegions, setKnownRegions] = useState<string[]>([])
   const [knownHoPersons, setKnownHoPersons] = useState<string[]>([])
+  const [knownIncharges, setKnownIncharges] = useState<string[]>([])
 
   const [activeMappingTab, setActiveMappingTab] = useState(0)
 
@@ -519,6 +558,9 @@ export default function TrialBalance() {
               .filter(Boolean),
           ),
         ])
+        setKnownIncharges([
+          ...new Set(regionInchargeRows.map((row) => row.accounts_incharge).filter(Boolean)),
+        ] as string[])
       })
       .catch(() => {
         // Non-critical: the mapping inputs still accept new free-text values.
@@ -607,6 +649,7 @@ export default function TrialBalance() {
 
   const missingCodes = result?.missing_codes ?? []
   const missingAccountHo = result?.missing_account_ho ?? []
+  const regionsWithoutIncharge = result?.regions_without_incharge ?? []
 
   return (
     <AppShell title="Trial Balance: Location-wise Report">
@@ -786,9 +829,21 @@ export default function TrialBalance() {
               )}
 
               {missingAccountHo.length > 0 && (
-                <MissingAccountHoFix
+                <OneFieldMappingFix
+                  spec={ACCOUNT_HO_FIX}
                   codes={missingAccountHo}
-                  knownHoPersons={knownHoPersons}
+                  options={knownHoPersons}
+                  regenerating={submitting}
+                  onRegenerate={() => void handleProcess()}
+                  onDownloadAnyway={() => void handleProcess(true)}
+                />
+              )}
+
+              {regionsWithoutIncharge.length > 0 && (
+                <OneFieldMappingFix
+                  spec={REGION_INCHARGE_FIX}
+                  codes={regionsWithoutIncharge}
+                  options={knownIncharges}
                   regenerating={submitting}
                   onRegenerate={() => void handleProcess()}
                   onDownloadAnyway={() => void handleProcess(true)}

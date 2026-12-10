@@ -221,10 +221,10 @@ class UntaggedInvoicesTests(_TempDirCase):
                     patch.multiple(
                         proc,
                         fetch_ageing_from_erp=MagicMock(return_value=df),
-                        missing_location_mappings=MagicMock(return_value=["RAW LOCATION"]),
+                        mapping_warnings=MagicMock(return_value=[
+                            {"category": "Location Not Mapped", "items": ["RAW LOCATION"]}]),
                         add_location_column=MagicMock(return_value=df),
                         add_gst_column=MagicMock(return_value=with_gst),
-                        missing_incharge_mappings=MagicMock(return_value=[]),
                         recompute_ageing_buckets=MagicMock(return_value=df),
                         build_untagged_ageing=MagicMock(return_value=df),
                         build_untagged_summary=MagicMock(return_value=df),
@@ -236,6 +236,76 @@ class UntaggedInvoicesTests(_TempDirCase):
             self.assertEqual(result["needs_mapping_fix"], not allow)
             self.assertEqual(output.exists(), allow)
             self.assertEqual(result["validation_warnings"][0]["items"], ["RAW LOCATION"])
+
+
+class RegionNotMappedTests(_TempDirCase):
+    """A Region with no Accounts Incharge (or, in the Debtors reports, a row with no place and no ERP region) must
+    stop the report with a popup, never be written as a silent blank incharge."""
+
+    def test_rdc_payables_region_without_incharge(self):
+        df = pd.DataFrame({
+            "Region": ["North", "RAJASTHAN", "RAJASTHAN"], "Accounts Incharge": ["Makrand", "", " "],
+            "Vendor Site Code": ["S0", "S1", "S2"],
+            "Transaction Type": ["Invoice"] * 3, "Aging Bucket": ["0-30"] * 3,
+        })
+        for allow in (False, True):
+            output = self.dir / f"rp{allow}.xlsx"
+            with patch.object(rdc_payables, "SessionLocal", MagicMock()), \
+                    patch.object(rdc_payables.mapping_store, "load_all", return_value=(None,) * 6), \
+                    patch.object(rdc_payables.processor, "parse_html_report", return_value=(["c"], [[1]] * 3)), \
+                    patch.object(rdc_payables.processor, "process_report", return_value=(df, None)), \
+                    patch.object(rdc_payables.processor, "to_excel_bytes", return_value=b"xlsx"):
+                result = rdc_payables._run_process_job(
+                    self._input(), str(output), 2026, 9, "r.xlsx", allow_unmapped=allow)
+            self.assertEqual(result["needs_mapping_fix"], not allow)
+            self.assertEqual(output.exists(), allow)
+            self.assertEqual(result["unmapped_vendor_sites"], [])
+            self.assertEqual(result["regions_without_incharge"], ["RAJASTHAN"])
+
+    def test_trial_balance_region_without_incharge(self):
+        df = pd.DataFrame({"Region": ["North", "RAJASTHAN", ""], "Accounts Incharge": ["Makrand", "", ""]})
+        for allow in (False, True):
+            output = self.dir / f"tb{allow}.xlsx"
+            with patch.object(trial_balance, "SessionLocal", MagicMock()), \
+                    patch.object(trial_balance.mapping_store, "load_all", return_value=(None,) * 4), \
+                    patch.object(trial_balance, "run_cpu_phase", _direct), \
+                    patch.object(trial_balance.processor, "process_report", return_value=(df, set(), set())), \
+                    patch.object(trial_balance.processor, "to_excel_bytes", return_value=b"xlsx"):
+                result = trial_balance._run_process_job(
+                    self._input(), ["c"], [[1]] * 3, [], str(output), "r.xlsx", allow_unmapped=allow)
+            self.assertEqual(result["needs_mapping_fix"], not allow)
+            self.assertEqual(output.exists(), allow)
+            self.assertEqual(result["regions_without_incharge"], ["RAJASTHAN"])
+
+    def test_debtors_ageing_mapping_warnings(self):
+        from app.services.untagged_invoices import processor as proc
+        ageing = pd.DataFrame({
+            "Customer Account": ["1", "2", "3", "4"],
+            "Customer Name": ["Alpha", "Beta", "Gamma", "Delta"],
+            "Location Name": ["PLANT A", "", "", "PLANT Z"],
+        })
+        location_map = {"PLANT A": "PUNE"}
+        incharge_map = {"PUNE": "Incharge A"}
+        regions = {"3": "PUNE"}                  # customer 2 has no place and no region; 3 falls back to PUNE
+        warnings = proc.mapping_warnings(ageing, location_map, incharge_map, regions)
+        self.assertEqual(warnings, [
+            {"category": "Location Not Mapped", "items": ["PLANT Z"]},
+            {"category": customer_region.REGION_NOT_MAPPED, "items": ["2 - Beta"]},
+        ])
+        self.assertEqual(proc.mapping_warnings(ageing.iloc[[0]], location_map, incharge_map, regions), [])
+        # a Location with no incharge is asked for too
+        self.assertEqual(proc.mapping_warnings(ageing.iloc[[0]], location_map, {}, regions),
+                         [{"category": "Accounts Incharge Not Mapped", "items": ["PUNE"]}])
+
+    def test_unapplied_checks_the_advance_sheet_and_blank_locations(self):
+        from app.services.unapplied_receipts import processor as up
+        main = pd.DataFrame({"Customer Number": ["1"], "Customer Name": ["Alpha"], "Location": ["PUNE"]})
+        advance = pd.DataFrame({"Customer Number": ["2", "3"], "Customer Name": ["Beta", "Gamma"],
+                                "Location": ["NAGPUR", ""]})
+        errors = up._validate_before_save(main, {"PUNE": "Incharge A"}, None, advance)
+        self.assertEqual(errors, [("Accounts Incharge Not Mapped", ["NAGPUR"]),
+                                  (customer_region.REGION_NOT_MAPPED, ["3 - Gamma"])])
+        self.assertEqual(up._validate_before_save(main, {"PUNE": "Incharge A"}, None), [])
 
 
 if __name__ == "__main__":

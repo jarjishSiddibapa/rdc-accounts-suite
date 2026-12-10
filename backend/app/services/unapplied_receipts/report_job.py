@@ -60,7 +60,7 @@ def cpu_classify_and_validate(df, ageing_path, incharge_map, supplier_site_map, 
     df_main, df_advance, _salesperson_map = processor.classify_advance_customers(
         df, ageing_path, log_q, ageing_frame=ageing_frame,
     )
-    validation_errors = processor._validate_before_save(df_main, incharge_map, supplier_site_map)
+    validation_errors = processor._validate_before_save(df_main, incharge_map, supplier_site_map, df_advance)
     validation_warnings = [
         {"category": category, "items": items} for category, items in validation_errors
     ]

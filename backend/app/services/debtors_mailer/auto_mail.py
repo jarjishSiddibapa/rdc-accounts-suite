@@ -278,8 +278,13 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
         report_choice.adapt_subject(subject, mail.SPECS[APP_KEY].default_subject, selected),
         report_choice.adapt_intro(intro, selected),
     )
+    # The Untagged report checks the whole ageing's mappings; when it is not sent, the ageing is checked here, so
+    # an AR Ageing sent on its own is never mailed with a blank Accounts Incharge unannounced.
+    ageing_warnings = (untagged_processor.mapping_warnings(shared.get(), location_map, incharge_map, regions.result())
+                       if want_ageing and not want_untagged else [])
     warnings = _merge_warnings(
         (untagged_result or {}).get("validation_warnings"), (unapplied or {}).get("validation_warnings"),
+        ageing_warnings,
         location_map=location_map, incharge_map=incharge_map, regions=set(regions.result().values()),
     )
     untagged_result = untagged_result or {}
@@ -297,7 +302,8 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
         "unapplied_advance_rows": unapplied_result.get("advance_row_count"),
         "unmapped": warnings,
     }
-    if (untagged_result.get("needs_mapping_fix") or unapplied_result.get("needs_mapping_fix")) and not allow_unmapped:
+    if (untagged_result.get("needs_mapping_fix") or unapplied_result.get("needs_mapping_fix")
+            or ageing_warnings) and not allow_unmapped:
         payload.hold_reason = _hold_reason(warnings)
         return payload
 

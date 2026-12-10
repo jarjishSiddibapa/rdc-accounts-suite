@@ -235,18 +235,28 @@ def _run_process_job(input_path: str, columns: list, rows: list,
         )
         add_log("OK", f"Output rows: {format_indian_number(len(df))}")
 
+        # a row with a Region but no Accounts Incharge for it would be written with a blank incharge
+        regions_without_incharge = []
+        if "Region" in df.columns and "Accounts Incharge" in df.columns:
+            region_col = df["Region"].fillna("").astype(str).str.strip()
+            incharge_col = df["Accounts Incharge"].fillna("").astype(str).str.strip()
+            regions_without_incharge = sorted(region_col[(region_col != "") & (incharge_col == "")].unique().tolist())
+
         if missing_codes:
             add_log("WARN", f"Unmapped location codes: {format_indian_number(len(missing_codes))}")
         if missing_account_ho:
             add_log("WARN", f"Unmapped account HO codes: {format_indian_number(len(missing_account_ho))}")
+        if regions_without_incharge:
+            add_log("WARN", "Region not mapped to an Accounts Incharge: " + ", ".join(regions_without_incharge))
 
-        has_unmapped = bool(missing_codes or missing_account_ho)
+        has_unmapped = bool(missing_codes or missing_account_ho or regions_without_incharge)
         if has_unmapped and not allow_unmapped:
             add_log("WARN", "Fix the mappings above and regenerate - report was not written yet.")
             return {
                 "needs_mapping_fix": True,
                 "missing_codes": sorted(missing_codes, key=lambda c: (len(c), c)),
                 "missing_account_ho": sorted(missing_account_ho, key=lambda c: (len(c), c)),
+                "regions_without_incharge": regions_without_incharge,
                 "raw_row_count": raw_row_count,
                 "log": log,
             }
@@ -281,6 +291,7 @@ def _run_process_job(input_path: str, columns: list, rows: list,
         "download_filename": download_filename,
         "missing_codes": sorted(missing_codes, key=lambda c: (len(c), c)),
         "missing_account_ho": sorted(missing_account_ho, key=lambda c: (len(c), c)),
+        "regions_without_incharge": regions_without_incharge,
         "row_count": len(df),
         "raw_row_count": raw_row_count,
         "matched_count": matched_count,

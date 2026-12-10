@@ -235,6 +235,25 @@ def location_with_regions(accounts: pd.Series, plant_location: pd.Series,
     return region.where(from_erp, plant_location), from_erp
 
 
+# The missing-mapping popup's category for rows that end up with no Location at all: the row names no place (no
+# plant; for a receipt, no receipt location) and the ERP holds no region for its customer. Nothing in this suite
+# can map it - the customer needs a region in the ERP - so the popup lists the customers.
+REGION_NOT_MAPPED = "Region Not Mapped"
+
+
+def customers_without_location(accounts: pd.Series, names: pd.Series | None, location: pd.Series) -> list[str]:
+    """'account - customer name' of every customer with a row whose ``location`` is blank, sorted."""
+    blank = location.fillna("").astype(str).str.strip().isin(["", "nan", "None"])
+    if not blank.any():
+        return []
+    acc = accounts[blank].fillna("").astype(str).str.strip()
+    nm = (names[blank].fillna("").astype(str).str.strip() if names is not None
+          else pd.Series("", index=acc.index))
+    items = {f"{a} - {n}" if a and n else (a or n) for a, n in zip(acc, nm)}
+    items.discard("")
+    return sorted(items)
+
+
 # ── one-time move of the stored mappings to the ERP's names ──────────────────
 
 def migrate_mappings_to_erp_regions(db, location_model, incharge_model) -> bool:

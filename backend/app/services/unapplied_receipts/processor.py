@@ -742,21 +742,27 @@ def classify_advance_customers(df: pd.DataFrame, ageing_path: str | None, log_q,
 
 def _validate_before_save(df_main: pd.DataFrame,
                            incharge_map: dict,
-                           supplier_site_map: dict) -> list:
+                           supplier_site_map: dict,
+                           df_advance: pd.DataFrame | None = None) -> list:
     """
     Validate that all locations and supplier sites in df_main are mapped.
     Returns a list of (category_title, [items]) tuples — empty list = no errors.
     Mirrors the desktop app's ``ValidationErrorDialog`` check, run just
-    before the workbook is written.
+    before the workbook is written. The Advance of Customers sheet carries
+    Location and Accounts Incharge too, so its rows are checked with the main
+    ones; a receipt with no Location at all (no receipt location and no ERP
+    region for its customer) is listed under ``Region Not Mapped``.
     """
     errors = []
+    frames = [f for f in (df_main, df_advance) if f is not None and not f.empty and "Location" in f.columns]
 
     # ── Check 1: Accounts Incharge mapping ────────────────────────────────────
-    if "Location" in df_main.columns:
+    if frames:
+        locations = pd.concat([f["Location"] for f in frames], ignore_index=True)
         uniq_locs = (
-            df_main["Location"]
+            locations
             .astype(str).str.strip()
-            .replace({"": pd.NA, "nan": pd.NA})
+            .replace({"": pd.NA, "nan": pd.NA, "None": pd.NA})
             .dropna()
             .unique()
         )
@@ -766,6 +772,17 @@ def _validate_before_save(df_main: pd.DataFrame,
         )
         if missing:
             errors.append(("Accounts Incharge Not Mapped", missing))
+
+        no_region = sorted({
+            item for f in frames
+            for item in customer_region.customers_without_location(
+                f["Customer Number"] if "Customer Number" in f.columns else pd.Series("", index=f.index),
+                f["Customer Name"] if "Customer Name" in f.columns else None,
+                f["Location"],
+            )
+        })
+        if no_region:
+            errors.append((customer_region.REGION_NOT_MAPPED, no_region))
 
     # ── Check 2: Supplier Site mapping (only if such a column exists) ─────────
     supp_col = next(

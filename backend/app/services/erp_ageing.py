@@ -37,13 +37,17 @@ def oracle_config() -> OracleConfig:
         instant_client_dir=config.ORACLE_INSTANT_CLIENT_DIR,
     )
 
-# The open receivables query, as supplied. The only addition is
-# arc.customer_name, which the reports have always carried.
+# The open receivables query, as supplied. The additions: arc.customer_name, which the reports have always
+# carried, and the Location of a receipt. A receipt has no invoice lines, so the plant query below finds
+# nothing for it; its Location is the receipt's own location (ar_cash_receipts_all.global_attribute10, as
+# the Unapplied Receipts report has always used) - without it a receipt of a customer with no ERP region
+# got no Location and so no Accounts Incharge.
 ERP_AGEING_SQL = """
 SELECT
     arc.customer_name Customer_Name,
     arc.customer_number Customer_Account,
 
+    NVL(
     (
         SELECT DISTINCT
             RTRIM(
@@ -69,6 +73,15 @@ SELECT
             AND ctlgd.code_combination_id  = gcc.code_combination_id
             AND ffv.flex_value_set_id      = '1009917'
             AND ffv.flex_value             = gcc.segment3
+    ),
+    (
+        SELECT
+            TRIM(acr.global_attribute10)
+        FROM
+            apps.ar_cash_receipts_all acr
+        WHERE
+            acr.cash_receipt_id = apsa.cash_receipt_id
+    )
     ) Location,
 
     apsa.trx_number,
@@ -243,7 +256,8 @@ adj AS (
 _AS_ON_FROM = """
 FROM
     (
-        SELECT t.payment_schedule_id, t.customer_trx_id, t.customer_id, t.class, t.trx_number, t.trx_date,
+        SELECT t.payment_schedule_id, t.customer_trx_id, t.cash_receipt_id, t.customer_id, t.class,
+               t.trx_number, t.trx_date,
                t.remaining amount_due_remaining,
                CASE WHEN t.status = 'OP' THEN t.acctd_now + ROUND(t.back * t.fx, 2)
                     ELSE ROUND(t.remaining * t.fx, 2) END acctd_amount_due_remaining

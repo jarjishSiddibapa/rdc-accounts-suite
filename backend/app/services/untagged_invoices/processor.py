@@ -288,6 +288,45 @@ def missing_location_mappings(df: pd.DataFrame, location_map: dict[str, str],
     return [v for v in uniq if v not in location_map]
 
 
+def customers_without_location(df: pd.DataFrame, location_map: dict[str, str],
+                               region_by_account: dict[str, str] | None) -> list[str]:
+    """The customers ('account - name') with a row that names no place at all (blank 'Location Name') and no ERP
+    region to fall back on: such a row would get no Location and so no Accounts Incharge. A row whose Location Name
+    is not mapped is not listed here - missing_location_mappings lists its Location Name."""
+    loc_name_col = _find_col(df.columns, _LOCATION_NAME_TOKENS)
+    account_col = _find_col(df.columns, _CUSTOMER_ACCOUNT_TOKENS)
+    if not loc_name_col or not account_col:
+        return []
+    raw = df[loc_name_col].fillna("").astype(str).str.strip().str.upper()
+    no_name = raw.isin(["", "NAN", "NONE", "-"])
+    if not no_name.any():
+        return []
+    location = _location_of_each_row(df, location_map, region_by_account)[0]
+    name_col = _find_col(df.columns, ("customer", "name"))
+    return customer_region.customers_without_location(
+        df.loc[no_name, account_col], df.loc[no_name, name_col] if name_col else None, location[no_name])
+
+
+def mapping_warnings(df: pd.DataFrame, location_map: dict[str, str], incharge_map: dict[str, str],
+                     region_by_account: dict[str, str] | None) -> list[dict]:
+    """Everything that would leave a row of the ageing without an Accounts Incharge, as the popup's categories:
+    a Location Name with no mapping, a Location with no incharge, a customer with no place and no region."""
+    warnings = []
+    if not _find_col(df.columns, _LOCATION_NAME_TOKENS):
+        return warnings
+    missing_locations = missing_location_mappings(df, location_map, region_by_account)
+    if missing_locations:
+        warnings.append({"category": "Location Not Mapped", "items": missing_locations})
+    location = _location_of_each_row(df, location_map, region_by_account)[0].fillna("").astype(str).str.strip()
+    missing_incharges = missing_incharge_mappings(sorted(location.unique()), incharge_map)
+    if missing_incharges:
+        warnings.append({"category": "Accounts Incharge Not Mapped", "items": missing_incharges})
+    no_region = customers_without_location(df, location_map, region_by_account)
+    if no_region:
+        warnings.append({"category": customer_region.REGION_NOT_MAPPED, "items": no_region})
+    return warnings
+
+
 def missing_incharge_mappings(locations: list[str], incharge_map: dict[str, str]) -> list[str]:
     uniq = sorted({loc for loc in locations if loc})
     return [loc for loc in uniq if loc not in incharge_map]

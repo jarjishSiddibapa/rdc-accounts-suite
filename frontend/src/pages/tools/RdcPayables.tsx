@@ -52,6 +52,8 @@ interface ProcessResult {
   output_path?: string
   download_filename?: string
   unmapped_vendor_sites: string[]
+  /** Regions the report reached that have no Accounts Incharge in Region Incharge. */
+  regions_without_incharge?: string[]
   row_count?: number
   raw_row_count: number
   matched_count?: number
@@ -303,6 +305,9 @@ export default function RdcPayables() {
   const [fixForms, setFixForms] = useState<Record<string, { region: string; accounts_incharge: string }>>({})
   const [fixedSites, setFixedSites] = useState<Record<string, boolean>>({})
   const [fixingSite, setFixingSite] = useState<string | null>(null)
+  const [regionFixForms, setRegionFixForms] = useState<Record<string, string>>({})
+  const [fixedRegions, setFixedRegions] = useState<Record<string, boolean>>({})
+  const [fixingRegion, setFixingRegion] = useState<string | null>(null)
 
   const [knownRegions, setKnownRegions] = useState<string[]>([])
   const [knownIncharges, setKnownIncharges] = useState<string[]>([])
@@ -357,6 +362,8 @@ export default function RdcPayables() {
     setJobId(null)
     setFixedSites({})
     setFixForms({})
+    setFixedRegions({})
+    setRegionFixForms({})
     setActivityLog([`[INFO] Queuing ${file.name} for processing...`])
     try {
       const formData = new FormData()
@@ -418,8 +425,28 @@ export default function RdcPayables() {
     }
   }
 
+  async function handleFixRegion(region: string) {
+    const incharge = regionFixForms[region]?.trim()
+    if (!incharge) return
+    setFixingRegion(region)
+    setProcessError(null)
+    try {
+      await post(`${BASE}/region-incharge`, { region, accounts_incharge: incharge })
+      setFixedRegions((prev) => ({ ...prev, [region]: true }))
+      setRegionIncharge((prev) => ({ ...prev, [region]: incharge }))
+    } catch (err) {
+      setProcessError(err instanceof ApiError ? err.message : 'Could not save the Region Incharge.')
+    } finally {
+      setFixingRegion(null)
+    }
+  }
+
   const unmappedSites = result?.unmapped_vendor_sites ?? []
-  const allFixed = unmappedSites.length > 0 && unmappedSites.every((s) => fixedSites[s])
+  const regionsWithoutIncharge = result?.regions_without_incharge ?? []
+  const allFixed =
+    unmappedSites.length + regionsWithoutIncharge.length > 0 &&
+    unmappedSites.every((s) => fixedSites[s]) &&
+    regionsWithoutIncharge.every((r) => fixedRegions[r])
   const unmappedPagination = usePagination(unmappedSites, 10, jobId)
 
   return (
@@ -558,15 +585,19 @@ export default function RdcPayables() {
                 </>
               )}
 
-              {unmappedSites.length > 0 && (
+              {(unmappedSites.length > 0 || regionsWithoutIncharge.length > 0) && (
                 <div className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
                   <div className="flex items-center gap-2 text-amber-600">
                     <AlertTriangle className="h-4 w-4" />
                     <h4 className="font-display text-sm font-semibold">
-                      Missing mappings ({formatIndianNumber(unmappedSites.length)} vendor site
-                      {unmappedSites.length === 1 ? '' : 's'})
+                      Missing mappings
                     </h4>
                   </div>
+                  {unmappedSites.length > 0 && (
+                  <>
+                  <span className="text-xs font-bold tracking-[0.08em] text-amber-600 uppercase">
+                    Vendor Site Not Mapped ({formatIndianNumber(unmappedSites.length)})
+                  </span>
                   <p className="text-sm text-ink-dim">
                     Assign a Region for each. Accounts Incharge is filled in automatically once
                     that Region is in Region Incharge - otherwise you can enter one manually.
@@ -649,6 +680,56 @@ export default function RdcPayables() {
                     onPageChange={unmappedPagination.setPage}
                     onPageSizeChange={unmappedPagination.setPageSize}
                   />
+                  </>
+                  )}
+                  {regionsWithoutIncharge.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-bold tracking-[0.08em] text-amber-600 uppercase">
+                        Region Not Mapped ({formatIndianNumber(regionsWithoutIncharge.length)})
+                      </span>
+                      <p className="text-sm text-ink-dim">
+                        These regions have no Accounts Incharge in Region Incharge, so their rows would
+                        have a blank Accounts Incharge. Enter one for each; it is saved to Region Incharge.
+                      </p>
+                      {regionsWithoutIncharge.map((region) => {
+                        const fixed = Boolean(fixedRegions[region])
+                        return (
+                          <div
+                            key={region}
+                            className="subpanel flex flex-col items-stretch gap-2 px-3 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:py-2"
+                          >
+                            <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink sm:min-w-[10rem]">
+                              {region}
+                            </span>
+                            <CreatableCombobox
+                              placeholder="Accounts Incharge"
+                              value={regionFixForms[region] ?? ''}
+                              options={knownIncharges}
+                              disabled={fixed}
+                              onChange={(value) => setRegionFixForms((prev) => ({ ...prev, [region]: value }))}
+                              ariaLabel={`Accounts Incharge for region ${region}`}
+                              suggestionLabel="Existing incharges"
+                              className="w-full sm:w-64"
+                            />
+                            {fixed ? (
+                              <span className="inline-flex items-center gap-1 text-sm text-emerald-500">
+                                <CheckCircle2 className="h-4 w-4" /> Saved
+                              </span>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                loading={fixingRegion === region}
+                                disabled={!regionFixForms[region]?.trim()}
+                                onClick={() => void handleFixRegion(region)}
+                              >
+                                Fix
+                              </Button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                   <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
                     <Button
                       variant="secondary"

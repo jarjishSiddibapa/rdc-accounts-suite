@@ -209,5 +209,21 @@ class RoutesTests(unittest.TestCase):
         self.assertFalse([p for p in app.openapi()["paths"] if key in p])
 
 
+class ReceiptLocationTests(unittest.TestCase):
+    def test_a_receipt_takes_its_own_location_when_it_has_no_plant(self):
+        # a receipt has no invoice lines, so the plant query finds nothing for it: without the receipt's own
+        # location a receipt of a customer with no ERP region got a blank Accounts Incharge (10 Dec 2026)
+        receipt_location = "acr.cash_receipt_id = apsa.cash_receipt_id"
+        for sql in (erp_ageing.ERP_AGEING_SQL, erp_ageing.ageing_as_on_sql(), erp_ageing.ageing_as_on_sql(1, 4),
+                    erp_ageing._partition_sql(1, 4)):
+            self.assertIn("TRIM(acr.global_attribute10)", sql)
+            self.assertIn(receipt_location, sql)
+            # the plant comes first; the receipt's location only fills in for it
+            self.assertLess(sql.index("ffv.flex_value             = gcc.segment3"), sql.index(receipt_location))
+            self.assertIn(") Location,", sql)
+        # the as-on rows carry the receipt id the lookup needs
+        self.assertIn("t.cash_receipt_id", erp_ageing.ageing_as_on_sql())
+
+
 if __name__ == "__main__":
     unittest.main()

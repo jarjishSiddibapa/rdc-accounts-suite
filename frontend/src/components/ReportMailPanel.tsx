@@ -570,6 +570,8 @@ export function ReportMailPanel({
               <p key={warning.category} className="text-sm text-ink-dim">
                 <span className="font-medium text-ink">{warning.category} ({warning.items.length}):</span>{' '}
                 {warning.items.slice(0, 8).join(', ')}{warning.items.length > 8 ? ` and ${warning.items.length - 8} more` : ''}
+                {warning.category === 'Region Not Mapped' &&
+                  ' - these customers have rows with no location and no region in the ERP, so those rows get no Accounts Incharge. Set their region in the ERP.'}
               </p>
             )
           })}
@@ -584,9 +586,10 @@ export function ReportMailPanel({
               <Button
                 loading={starting}
                 disabled={
-                  !(result.validation_warnings ?? []).every(
-                    (warning) => warning.items.every((item) => fixed[`${warning.category}::${item}`]),
-                  )
+                  // a category with no fix on this page (Region Not Mapped: set in the ERP) does not hold it back
+                  !(result.validation_warnings ?? [])
+                    .filter((warning) => mappingFixes[warning.category])
+                    .every((warning) => warning.items.every((item) => fixed[`${warning.category}::${item}`]))
                 }
                 onClick={() => void handlePreview(false)}
               >
