@@ -162,13 +162,16 @@ class Workbook(unittest.TestCase):
         self.assertEqual(ws["B6"].number_format, workbook.DATE)
         self.assertEqual(ws["I6"].value, 1000)
         self.assertEqual(ws["A8"].value, "Total (2 lines)")
-        self.assertEqual(ws["I8"].value, 1010)
+        self.assertEqual(ws["I8"].value, "=SUM(I6:I7)")  # a live total
+        self.assertEqual(load_workbook(path, data_only=True)[workbook.S_NEG]["I8"].value, 1010)  # its saved result
         self.assertEqual(ws["L7"].value, "Not in the ERP report: reconciled or voided after the cut-off date")
         rp = wb[workbook.S_RECON_P]
         self.assertEqual(rp["B6"].value, "000123")  # text stays text
         self.assertEqual(rp["D6"].value, "=SUM(A1)")
         self.assertEqual(rp["D6"].data_type, "s")  # never a formula
-        self.assertEqual(rp["H9"].value, float("%.16g" % sum([0.1] * 3)))  # the total as the script stores it
+        self.assertEqual(rp["H9"].value, "=SUM(H6:H8)")
+        self.assertEqual(load_workbook(path, data_only=True)[workbook.S_RECON_P]["H9"].value,
+                         float("%.16g" % sum([0.1] * 3)))  # the saved result: the script's total
         # same totals arithmetic as the script
         self.assertEqual(totals["negotiable"], 1010.0)
         self.assertEqual(totals["received"], 500.0)
@@ -242,7 +245,7 @@ class Routes(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def _form(self, **fields):
-        data = {"scope": "all", "cutoff": "2026-11-30", **fields}
+        data = {"cutoff": "2026-11-30", **fields}
 
         class Req:
             async def form(self_inner):
@@ -264,6 +267,7 @@ class Routes(unittest.TestCase):
         paths = {getattr(r, "path", "") for r in self.routes.router.routes}
         for tail in ("/accounts", "/banks", "/banks/{bank_id}", "/banks/add-erp", "/erp-banks", "/banks/{bank_id}/statements",
                      "/statements/coverage", "/statements/{upload_id}", "/run", "/dashboard/last", "/dashboard/last/download",
+                     "/dashboards", "/dashboards/{dashboard_id}", "/dashboards/{dashboard_id}/download",
                      "/jobs/{job_id}", "/jobs/{job_id}/cancel", "/download/{job_id}"):
             self.assertIn("/api/tools/bank-reco" + tail, paths)
 
@@ -348,13 +352,12 @@ class Routes(unittest.TestCase):
     def test_a_closing_balance_can_be_typed_for_a_bank(self):
         banks = self.routes.list_banks(False, self.user, self.db)["banks"]
         a, b = banks[0], banks[1]
-        self._run(scope="selected", bank_ids=f"{a['id']},{b['id']}", **{f"closing_{a['id']}": "₹ 12,34,567.50",
-                                                                          f"closing_{b['id']}": "  "})
+        self._run(**{f"closing_{a['id']}": "₹ 12,34,567.50", f"closing_{b['id']}": "  "})
         sent = {x["id"]: x["manual_closing"] for x in self.jobs[-1][1][2]}
-        self.assertEqual(sent, {a["id"]: 1234567.5, b["id"]: None})
+        self.assertEqual((sent[a["id"]], sent[b["id"]]), (1234567.5, None))
         for bad in ("abc", "nan", "1e99"):
             with self.assertRaises(HTTPException, msg=bad) as ctx:
-                self._run(scope="one", bank_ids=str(a["id"]), **{f"closing_{a['id']}": bad})
+                self._run(**{f"closing_{a['id']}": bad})
             self.assertEqual(ctx.exception.status_code, 400)
             self.assertIn(a["name"], ctx.exception.detail)
 
@@ -386,10 +389,16 @@ class Routes(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             self.routes.last_company_download(self.user, self.db)
         self.assertIn("Run the reconciliation again", ctx.exception.detail)
-        for k in range(dashboard_store.KEEP + 2):  # older ones are pruned, with their items
+        for k in range(12):  # every run is kept: a later one never replaces or prunes an earlier one
             dashboard_store.save(self.db, dt.date(2026, 11, 30), dt.date(2026, 11, 1), [row], 1, items)
-        self.assertEqual(self.db.query(BankRecoDashboard).count(), dashboard_store.KEEP)
-        self.assertEqual(self.db.query(BankRecoDashboardDetail).count(), dashboard_store.KEEP)
+        self.assertEqual(self.db.query(BankRecoDashboard).count(), 14)
+        self.assertEqual(self.db.query(BankRecoDashboardDetail).count(), 13)
+        listed = self.routes.list_dashboards(self.user, self.db)["dashboards"]
+        self.assertEqual(len(listed), 14)
+        self.assertEqual(listed[-1]["cutoff"], "2026-10-31")  # the first run is still there
+        self.assertNotIn("banks", listed[0])
+        first = self.routes.one_dashboard(listed[-1]["id"], self.user, self.db)["dashboard"]
+        self.assertEqual((first["cutoff"], first["banks"][0]["name"]), ("2026-10-31", "Bank One"))
         company = self.routes.last_company_download(self.user, self.db)
         self.addCleanup(lambda: Path(company.path).unlink(missing_ok=True))
         self.assertEqual(company.filename, "RDC Bank Reco - Company-wide - 1 bank - cut-off 30-Nov-2026.xlsx")
@@ -414,24 +423,49 @@ class Routes(unittest.TestCase):
         self.assertEqual((ws["B3"].value, ws["E3"].value, ws["K3"].value), ("Bank One", 10.0, 9.0))
         self.assertIsInstance(ws["D3"].value, dt.datetime)
 
-    def test_selected_and_single_bank_runs(self):
+    def test_every_run_takes_every_active_bank_whatever_the_form_asks(self):
+        every = [b["name"] for b in self.routes.list_banks(False, self.user, self.db)["banks"] if b["is_active"]]
         banks = self.routes.list_banks(False, self.user, self.db)["banks"]
-        ids = f"{banks[2]['id']},{banks[0]['id']}"
-        self._run(scope="selected", bank_ids=ids)
-        self.assertEqual([b["name"] for b in self.jobs[-1][1][2]], [banks[0]["name"], banks[2]["name"]])
-        self._run(scope="one", bank_ids=str(banks[1]["id"]))
-        self.assertEqual([b["name"] for b in self.jobs[-1][1][2]], [banks[1]["name"]])
-        before = len(self.jobs)
-        for fields, text in ((dict(scope="one", bank_ids=ids), "Choose the bank."),
-                             (dict(scope="selected", bank_ids=""), "at least one active bank"),
-                             (dict(scope="selected", bank_ids="abc"), "Choose the banks again"),
-                             (dict(scope="selected", bank_ids="99999"), "no longer exists"),
-                             (dict(scope="everything"), "all active banks")):
-            with self.assertRaises(HTTPException, msg=str(fields)) as ctx:
-                self._run(**fields)
-            self.assertEqual(ctx.exception.status_code, 400)
-            self.assertIn(text, ctx.exception.detail)
-        self.assertEqual(len(self.jobs), before)
+        for fields in (dict(scope="one", bank_ids=str(banks[1]["id"])), dict(scope="selected", bank_ids="abc"), {}):
+            self._run(**fields)
+            self.assertEqual([b["name"] for b in self.jobs[-1][1][2]], every, fields)
+
+    def test_a_kept_run_offers_each_banks_workbook_the_company_wide_one_and_the_zip(self):
+        import datetime as dt
+
+        from app.services.bank_reco import dashboard_store
+        from app.services.bank_reco.models import BankRecoDashboard, BankRecoDashboardDetail
+        BankRecoDashboard.__table__.create(self.db.get_bind(), checkfirst=True)
+        BankRecoDashboardDetail.__table__.create(self.db.get_bind(), checkfirst=True)
+        runs, scratch = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, runs, True)
+        self.addCleanup(shutil.rmtree, scratch, True)
+        patcher = mock.patch.object(dashboard_store, "RUNS_DIR", runs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        files = []
+        for i, (kind, bank, bank_id) in enumerate((("bank", "Bank One", 1), ("bank", "Bank Two", 2),
+                                                   ("company", "", None), ("dashboard", "", None), ("zip", "", None))):
+            p = scratch / f"f{i}.{'zip' if kind == 'zip' else 'xlsx'}"
+            p.write_bytes(f"{kind} {bank}".strip().encode())
+            files.append({"name": f"{kind} {bank}".strip() + p.suffix, "path": str(p), "kind": kind, "bank": bank,
+                          "bank_id": bank_id})
+        did = dashboard_store.save(self.db, dt.date(2026, 12, 9), dt.date(2026, 12, 1), [], 7, {}, files)
+        for p in scratch.iterdir():  # the scratch copies go after a day: the kept ones stay
+            p.unlink()
+        got = self.routes.one_dashboard(did, self.user, self.db)["dashboard"]
+        self.assertEqual([(f["kind"], f["bank_id"]) for f in got["files"]],
+                         [("bank", 1), ("bank", 2), ("company", None), ("dashboard", None), ("zip", None)])
+        for which, body, name in (("bank-2", b"bank Bank Two", "bank Bank Two.xlsx"), ("company", b"company", "company.xlsx"),
+                                  ("zip", b"zip", "zip.zip")):
+            resp = self.routes.dashboard_download(did, which, self.user, self.db)
+            self.assertEqual((Path(resp.path).read_bytes(), resp.filename), (body, name), which)
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.dashboard_download(did, "bank-99", self.user, self.db)
+        self.assertEqual(ctx.exception.status_code, 404)
+        with self.assertRaises(HTTPException) as ctx:
+            self.routes.one_dashboard(did + 1, self.user, self.db)
+        self.assertEqual(ctx.exception.status_code, 404)
 
     def test_an_inactive_bank_is_left_out_of_a_company_wide_run(self):
         first = self.routes.list_banks(False, self.user, self.db)["banks"][0]
@@ -446,7 +480,7 @@ class Routes(unittest.TestCase):
         bank = next(b for b in self.routes.list_banks(False, self.user, self.db)["banks"] if b["name"] == "BOB")
         csv = b"Date,Narration,Debit,Credit,Balance\n02/11/2026,NEFT CR 123456,,500.00,1500.00\n"
         upload = UploadFile(io.BytesIO(csv), filename="my statement.csv")
-        self._run(scope="one", bank_ids=str(bank["id"]), **{f"statement_{bank['id']}": upload})
+        self._run(**{f"statement_{bank['id']}": upload})
         held = self.routes.bank_statements(bank["id"], self.user, self.db)
         self.assertEqual([u["filename"] for u in held["uploads"]], ["my statement.csv"])
         self.assertEqual(held["coverage"]["lines"], 1)
@@ -454,7 +488,7 @@ class Routes(unittest.TestCase):
         before = len(self.jobs)
         bad = UploadFile(io.BytesIO(b"x"), filename="statement.pdf")
         with self.assertRaises(HTTPException) as ctx:
-            self._run(scope="one", bank_ids=str(bank["id"]), **{f"statement_{bank['id']}": bad})
+            self._run(**{f"statement_{bank['id']}": bad})
         self.assertIn("not a supported", ctx.exception.detail)
         self.assertEqual(len(self.jobs), before)
 
@@ -596,3 +630,19 @@ class ProgressEstimate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LastEventOnceTest(unittest.TestCase):
+    """A run of many banks reads the latest ERP event up to the cut-off once and gives it to every bank's payments
+    statement; that changes only that one sub-query, and nothing at all when the number is not given."""
+
+    def test_only_the_latest_event_subquery_changes(self):
+        from app.services.bank_reco import sql as q
+        base = q.captured()[q.AP_ID]
+        plain, bound = q.fast_payments(base), q.fast_payments(base, True)
+        self.assertEqual(plain, q.fast_payments(base, False))
+        self.assertEqual(plain.count(q._LAST_EVENT_SUBQUERY), 1)
+        self.assertNotIn(":P_LAST_EVENT", plain)
+        self.assertEqual(bound, plain.replace(q._LAST_EVENT_SUBQUERY, q._LAST_EVENT_BIND))
+        # the statement read once is the very expression it stands for
+        self.assertIn(q.LAST_EVENT_SQL.split("FROM", 1)[1].strip(), q._LAST_EVENT_SUBQUERY.replace("\n              ", "\n "))

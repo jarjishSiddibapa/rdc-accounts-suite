@@ -94,6 +94,10 @@ _ALLOWED_TASKS = frozenset(
         "app.routers.sales_invoices:_run_job",
         "app.routers.hundi_separator:_run_job",
         "app.routers.bank_reco:_run_job",
+        "app.routers.rdc_balance_reminder:_job_preview",
+        "app.routers.rdc_balance_reminder:_job_statement",
+        "app.routers.rdc_balance_reminder:_job_zip",
+        "app.routers.rdc_balance_reminder:_job_send",
         "app.services.sales_invoices.customers:refresh_job",
         "app.routers.dms_downloader:_run_job",
     }
@@ -129,6 +133,7 @@ _DETACHED_TASKS = frozenset(
         "app.routers.ultrafine_payment_reminder:_job_send",
         "app.routers.ultrafine_fse_reminder:_job_send_rows",
         "app.routers.ultrafine_fse_reminder:_job_send_broadcast",
+        "app.routers.rdc_balance_reminder:_job_send",
         "app.services.iocl_balance.monitor:run_check_job",
         "app.services.invoice_booking_tracker.monitor:run_check_job",
     }
@@ -145,6 +150,7 @@ _NO_RERUN_AFTER_CRASH = frozenset(
         "app.routers.ultrafine_payment_reminder:_job_send",
         "app.routers.ultrafine_fse_reminder:_job_send_rows",
         "app.routers.ultrafine_fse_reminder:_job_send_broadcast",
+        "app.routers.rdc_balance_reminder:_job_send",
     }
 )
 

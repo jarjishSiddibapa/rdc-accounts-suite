@@ -1,7 +1,11 @@
-"""The Excel invoice list: the blank input format, and reading a filled one (.xlsx, .xlsm, .xlsb or .csv).
+"""The Excel list: the blank input format, and reading a filled one (.xlsx, .xlsm, .xlsb or .csv).
 
-One invoice number per row. A second column may name the vendor: it is used only when the DMS holds several
-documents with the same invoice number (for example 001), to keep the vendor's own.
+Two kinds of list:
+
+* invoice list: one invoice number per row. A second column may name the vendor: it is used only when the DMS holds
+  several documents with the same invoice number (for example 001), to keep the vendor's own.
+* vendor list (no invoice number column): one vendor per row, by name and/or GSTIN, optionally with what to download
+  ("All invoices", or "Sample invoices 5 for each F.Year") and the financial years wanted (cells such as 21-22).
 """
 
 from __future__ import annotations
@@ -20,11 +24,19 @@ VENDOR = "Vendor Name"
 COLUMNS = [
     (INVOICE, True, ("Invoice No", "Invoice", "Invoice Num", "Inv No", "Invoice Needed", "Bill No", "Bill Number"), 28,
      "The vendor's invoice number, exactly as on the invoice. One per row.", "KM/2026/72"),
-    (VENDOR, False, ("Vendor", "Party", "Party Name", "Supplier", "Supplier Name", "Vendor Code"), 40,
+    (VENDOR, False, ("Vendor", "Party", "Party Name", "Supplier", "Supplier Name", "Vendor Code",
+                     "Supplier's Legal Name", "Supplier Legal Name", "Legal Name", "Vendor Legal Name", "Trade Name"), 40,
      "Optional. Used only when several vendors have the same invoice number: the document whose details "
-     "contain these words is kept.", "Kalpataru"),
+     "contain these words is kept.", "Alpha Traders"),
 ]
+GSTIN = "GSTIN"
+REQUIRED = "Invoices required"
+# vendor-list only headings (not in the invoice-list input format)
+EXTRA = {GSTIN: ("GSTIN", "Supplier's GSTIN", "Supplier GSTIN", "Vendor GSTIN", "GST No", "GST Number", "GSTIN/UIN"),
+         REQUIRED: ("Invoices required", "Invoice required", "Required", "What to download", "Download")}
 MAX_ROWS = 1000
+SAMPLE_DEFAULT = 5
+ALL, SAMPLE = "all", "sample"
 
 
 class InputError(Exception):
@@ -36,6 +48,8 @@ def key(heading) -> str:
 
 
 NAMES = {key(h): name for name, _, others, *_ in COLUMNS for h in (name,) + others}
+NAMES.update({key(h): name for name, others in EXTRA.items() for h in others})
+_FY = re.compile(r"^(?:FY\s*)?(?:20)?(\d{2})\s*[-/–]\s*(?:20)?(\d{2})$", re.IGNORECASE)
 
 
 def template_bytes() -> bytes:
@@ -105,17 +119,81 @@ def _header(rows):
             name = NAMES.get(key(h))
             if name and name not in found:
                 found[name] = j
-        if INVOICE in found:
+        if INVOICE in found or GSTIN in found or VENDOR in found:
             return i, found
     return None, None
 
 
-def read_input(data: bytes, filename: str) -> tuple[str, list[dict], list[dict]]:
-    """-> (sheet used, rows, repeats). rows: {row, invoice, vendor}. A sheet without the heading: its first column."""
+def fy_start(value) -> int | None:
+    """'21-22', '2021-22', 'FY 21-22' -> 2021 (the year the financial year starts in April); else None."""
+    m = _FY.match(text(value))
+    if not m:
+        return None
+    a, b = int(m.group(1)), int(m.group(2))
+    return 2000 + a if (a + 1) % 100 == b else None
+
+
+def wanted(value) -> tuple[str, int]:
+    """What to download for a vendor: ('all', 0) or ('sample', how many per financial year)."""
+    words = text(value).lower()
+    if "sample" in words:
+        m = re.search(r"\d+", words)
+        return SAMPLE, max(1, min(int(m.group()), 100)) if m else SAMPLE_DEFAULT
+    return ALL, 0
+
+
+def read_list(data: bytes, filename: str) -> dict:
+    """Either kind of list -> {mode: 'invoice' | 'vendor', sheet, rows, repeats, years}.
+
+    Vendor rows: {row, vendor, gstin, wanted, per_year, required}. years: the financial years named anywhere on the
+    sheet (cells such as 21-22), as start years; empty means every year."""
     sheets = _sheets(data, filename)
     if not any(any(text(v) for v in r or ()) for rows in sheets.values() for r in rows):
         raise InputError("The file is empty.")
     usable = [name for name, rows in sheets.items() if _header(rows)[0] is not None]
+    if usable:
+        sheet = SHEET if SHEET in usable else usable[0]
+        top, col = _header(sheets[sheet])
+        if INVOICE not in col:
+            return _vendors(sheet, sheets[sheet], top, col)
+    sheet, rows, repeats = read_input(data, filename, sheets)
+    return {"mode": "invoice", "sheet": sheet, "rows": rows, "repeats": repeats, "years": []}
+
+
+def _vendors(sheet: str, values: list[tuple], top: int, col: dict[str, int]) -> dict:
+    def cell(line, name):
+        j = col.get(name)
+        return text(line[j]) if j is not None and j < len(line) else ""
+
+    years = sorted({y for line in values[top:] for v in (line or ()) if (y := fy_start(v))})
+    rows, repeats, seen = [], [], set()
+    for number, line in enumerate(values[top + 1:], top + 2):
+        line = line or ()
+        vendor, gstin = cell(line, VENDOR), cell(line, GSTIN).upper().replace(" ", "")
+        if not vendor and not gstin:
+            continue
+        marker = gstin or vendor.upper()
+        if marker in seen:
+            repeats.append({"row": number, "invoice": vendor or gstin})
+            continue
+        seen.add(marker)
+        mode, per_year = wanted(cell(line, REQUIRED))
+        rows.append({"row": number, "vendor": vendor, "gstin": gstin, "wanted": mode, "per_year": per_year,
+                     "required": cell(line, REQUIRED)})
+        if len(rows) > MAX_ROWS:
+            raise InputError(f"The list has more than {MAX_ROWS:,} vendors. Split it into smaller lists.")
+    if not rows:
+        raise InputError("The list has no vendors. Give a vendor name or GSTIN column, or an Invoice Number column.")
+    return {"mode": "vendor", "sheet": sheet, "rows": rows, "repeats": repeats, "years": years}
+
+
+def read_input(data: bytes, filename: str, sheets: dict | None = None) -> tuple[str, list[dict], list[dict]]:
+    """Invoice list -> (sheet used, rows, repeats). rows: {row, invoice, vendor}. A sheet without the heading: its first
+    column."""
+    sheets = sheets if sheets is not None else _sheets(data, filename)
+    if not any(any(text(v) for v in r or ()) for rows in sheets.values() for r in rows):
+        raise InputError("The file is empty.")
+    usable = [name for name, rows in sheets.items() if INVOICE in (_header(rows)[1] or {})]
     if usable:
         sheet = SHEET if SHEET in usable else usable[0]
         values = sheets[sheet]

@@ -255,7 +255,7 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
   {
     to: '/tools/dms-invoice-downloader',
     title: 'DMS Invoice Downloader',
-    description: 'Give an Excel list of invoice numbers; the matching documents are downloaded from the DMS, with a report that says which were found, not found or need a decision.',
+    description: 'Give an Excel list of invoice numbers (one folder) or of vendors with their GSTIN (a folder per vendor, all invoices or samples per financial year); the documents are downloaded from the DMS with a report.',
     icon: FolderDown,
     appKey: 'dms-invoice-downloader',
     category: 'Invoice documents',
@@ -277,6 +277,15 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     icon: Landmark,
     appKey: 'bank-reco',
     category: 'Bank reconciliation',
+    company: 'RDC',
+  },
+  {
+    to: '/tools/rdc-balance-reminder',
+    title: 'RDC Customer Balance Reminder',
+    description: 'Search customers or groups in the ERP, pick the date, check each reminder with its statement PDFs, then mail the customers and sales persons.',
+    icon: BellRing,
+    appKey: 'rdc-balance-reminder',
+    category: 'Customer collections',
     company: 'RDC',
   },
 ]

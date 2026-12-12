@@ -42,23 +42,84 @@ def _key(narration, debit, credit, balance, date) -> tuple:
 
 
 def _day_order(rows: list[dict]) -> list[dict]:
-    """One day's lines in the order the bank booked them. By the running balance when every line has one (a line
-    follows the line whose balance is its opening balance); otherwise, or where that is ambiguous, in the order the
-    uploads gave them."""
-    rows = sorted(rows, key=lambda r: (r["statement_id"], r["line_no"]))
+    """One day's lines in the order the bank booked them. Each line takes the balance from its opening (the balance
+    before it) to its closing (its running balance); the booking order is the path through the day that uses every
+    line once (Hierholzer's method), so a run that comes back to an earlier balance (+1 crore, -50 lakh, -50 lakh)
+    is still put in its right place. Where several lines could come next, the earlier time of day goes first. Lines
+    without a running balance, or a day with no such path, keep the order of their time of day and upload."""
+    rows = sorted(rows, key=lambda r: (r.get("time") or "", r["statement_id"], r["line_no"]))
     if len(rows) < 2 or any(r["balance"] is None for r in rows):
         return rows
     opening = lambda r: round(r["balance"] - (r["credit"] - r["debit"]), 2)  # noqa: E731
-    left, out = list(rows), []
-    balances = {round(r["balance"], 2) for r in rows}
-    heads = [r for r in left if opening(r) not in balances]
-    cur = heads[0] if heads else left[0]
-    while left:
-        left.remove(cur)
-        out.append(cur)
-        nxt = next((r for r in left if opening(r) == round(cur["balance"], 2)), None)
-        cur = nxt if nxt is not None else (left[0] if left else None)
-    return out
+    closing = lambda r: round(r["balance"], 2)  # noqa: E731
+    out_edges: dict[float, list[dict]] = {}
+    degree: Counter = Counter()
+    for r in rows:
+        out_edges.setdefault(opening(r), []).append(r)
+        degree[opening(r)] += 1
+        degree[closing(r)] -= 1
+    starts = [n for n, d in degree.items() if d == 1]
+    if len(starts) > 1 or any(d not in (-1, 0, 1) for d in degree.values()):
+        return rows
+    start = starts[0] if starts else opening(rows[0])
+    for edges in out_edges.values():
+        edges.reverse()  # popped from the end: the earliest line first
+    stack, path = [(start, None)], []
+    while stack:
+        node, via = stack[-1]
+        edges = out_edges.get(node)
+        if edges:
+            r = edges.pop()
+            stack.append((closing(r), r))
+        else:
+            stack.pop()
+            if via is not None:
+                path.append(via)
+    path.reverse()
+    return path if len(path) == len(rows) else rows
+
+
+def _reorder_day(db: Session, bank_id: int, day: dt.date) -> bool:
+    """Put one stored day in booking order. -> True when its order changed."""
+    rows = db.query(L).filter(L.bank_id == bank_id, L.line_date == day).order_by(L.day_seq, L.id).all()
+    if len(rows) < 2:
+        return False
+    day_rows = [{"id": r.id, "statement_id": r.statement_id, "line_no": r.line_no, "time": r.line_time or "",
+                 "debit": float(r.debit), "credit": float(r.credit), "balance": _f(r.balance)} for r in rows]
+    new = [r["id"] for r in _day_order(day_rows)]
+    if new == [r.id for r in rows] and [r.day_seq for r in rows] == list(range(1, len(rows) + 1)):
+        return False
+    db.bulk_update_mappings(L, [{"id": i, "day_seq": n} for n, i in enumerate(new, start=1)])
+    return True
+
+
+def _chain_breaks(rows) -> int:
+    """How many lines of a day do not follow from the line before them by the running balance."""
+    return sum(1 for a, b in zip(rows, rows[1:]) if a.balance is not None and b.balance is not None
+               and abs(float(b.balance) - (float(a.balance) + float(b.credit) - float(b.debit))) > stm.TOLERANCE)
+
+
+def repair_day_order(db: Session) -> int:
+    """Put back in booking order the stored days whose lines do not follow each other by the running balance (lines of
+    a newest-first file stored the wrong way round). Days already in order are left alone. -> days changed."""
+    changed = 0
+    by_day: dict[tuple, list] = {}
+    for r in db.query(L).order_by(L.bank_id, L.line_date, L.day_seq, L.id):
+        by_day.setdefault((r.bank_id, r.line_date), []).append(r)
+    for (bank_id, day), rows in by_day.items():
+        if len(rows) < 2 or not _chain_breaks(rows):
+            continue
+        before = _chain_breaks(rows)
+        if _reorder_day(db, bank_id, day):
+            db.flush()
+            after = _chain_breaks(db.query(L).filter(L.bank_id == bank_id, L.line_date == day)
+                                  .order_by(L.day_seq, L.id).all())
+            if after < before:
+                changed += 1
+            else:  # no better: keep the order it had
+                db.bulk_update_mappings(L, [{"id": r.id, "day_seq": n} for n, r in enumerate(rows, start=1)])
+    db.commit()
+    return changed
 
 
 # ---- storing --------------------------------------------------------------------------------------------------
@@ -70,8 +131,6 @@ def store(db: Session, bank_id: int, st: stm.Statement, filename: str, user_id: 
     have = Counter(_key(r.narration, r.debit, r.credit, r.balance, r.line_date) for r in db.query(
         L.narration, L.debit, L.credit, L.balance, L.line_date).filter(L.bank_id == bank_id, L.line_date >= first,
                                                                        L.line_date <= last))
-    busy_days = {r[0] for r in db.query(L.line_date).filter(L.bank_id == bank_id, L.line_date >= first,
-                                                            L.line_date <= last).distinct()}
     fresh: list[stm.Line] = []
     for x in st.lines:  # a repeat is skipped once per stored copy, so genuine identical lines are never merged
         k = _key(x.narration, x.debit, x.credit, x.balance, x.date)
@@ -97,12 +156,10 @@ def store(db: Session, bank_id: int, st: stm.Statement, filename: str, user_id: 
     if rows:
         db.bulk_insert_mappings(L, rows)
     db.flush()
-    mixed = sorted({r["line_date"] for r in rows} & busy_days)  # days that now hold lines of more than one upload
-    for d in mixed:
-        day = [{"id": r.id, "statement_id": r.statement_id, "line_no": r.line_no, "debit": float(r.debit),
-                "credit": float(r.credit), "balance": _f(r.balance)}
-               for r in db.query(L).filter(L.bank_id == bank_id, L.line_date == d)]
-        db.bulk_update_mappings(L, [{"id": r["id"], "day_seq": i} for i, r in enumerate(_day_order(day), start=1)])
+    # every day this upload touched, in the bank's booking order (by the running balance): a file's own order is not
+    # trusted, since a bank's downloads differ (newest first or oldest first), and a day may mix several uploads
+    for d in sorted({r["line_date"] for r in rows}):
+        _reorder_day(db, bank_id, d)
     db.commit()
     return upload_row(rec, user_names(db, [user_id]))
 

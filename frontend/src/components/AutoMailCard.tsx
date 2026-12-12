@@ -130,7 +130,7 @@ function chipClass(on: boolean): string {
   return cn(
     'rounded-xl border px-3.5 py-2 text-sm font-semibold transition duration-200',
     on
-      ? 'border-transparent bg-accent text-white dark:bg-accent-2'
+      ? 'border-transparent bg-accent-soft text-accent-soft-ink'
       : 'border-stroke/70 text-ink-dim hover:bg-surface/70 hover:text-ink',
   )
 }

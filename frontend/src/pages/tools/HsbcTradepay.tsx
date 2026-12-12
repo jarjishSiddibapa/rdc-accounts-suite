@@ -8,8 +8,8 @@ import { CreatableCombobox } from '@/components/CreatableCombobox'
 import { ApiError, apiUrl, get, post, postBlob, postForm } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
 import {
-  BASE, amountValue, blankEntry, fileCode, isBlank, reviewRow, saveFile, type CheckedRow, type Entry, type ReviewRow,
-  type Status,
+  BASE, LOCATION_PATTERN, amountValue, blankEntry, fileCode, isBlank, reviewRow, saveFile, type CheckedRow, type Entry,
+  type ReviewRow, type Status,
 } from '@/lib/hsbcTradepay'
 import { formatIndianCurrency, formatIndianDate } from '@/lib/regional'
 import { FileHistory } from './hsbc/FileHistory'
@@ -35,7 +35,6 @@ export default function HsbcTradepay() {
   const isAdmin = user?.role === 'admin'
   const [status, setStatus] = useState<Status | null>(null)
   const [location, setLocation] = useState('')
-  const [series, setSeries] = useState('1')
   const [entries, setEntries] = useState<Entry[]>(() => [blankEntry()])
   const [rows, setRows] = useState<ReviewRow[] | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
@@ -56,10 +55,10 @@ export default function HsbcTradepay() {
   const firstLoad = useRef(true)
   const remembered = useRef(new Map<number, ReviewRow>())       // choices survive "fetch again" after a correction
 
-  // The next series number of the location (also after a file is made or removed).
+  // The next file code of the location (also after a file is made or removed).
   useEffect(() => {
     const loc = location.trim().toUpperCase()
-    if (loc && !/^[A-Z]{2,3}$/.test(loc)) return
+    if (loc && !LOCATION_PATTERN.test(loc)) return
     let stale = false
     const timer = window.setTimeout(() => {
       void get<Status>(`${BASE}/status?location=${encodeURIComponent(loc)}`).then((s) => {
@@ -68,12 +67,8 @@ export default function HsbcTradepay() {
         setLoadError(null)
         if (firstLoad.current) {
           firstLoad.current = false
-          if (!loc && s.location) {                             // start with the location used last
-            setLocation(s.location)
-            return
-          }
+          if (!loc && s.location) setLocation(s.location)       // start with the location used last
         }
-        setSeries(String(s.next_series))
       }).catch((err) => { if (!stale) setLoadError(message(err, 'The page could not be loaded.')) })
     }, loc ? 250 : 0)
     return () => {
@@ -86,7 +81,8 @@ export default function HsbcTradepay() {
     rows?.forEach((r) => remembered.current.set(r.entry_id, r))
   }, [rows])
 
-  const code = fileCode(location, series)
+  const place = location.trim().toUpperCase()
+  const code = status?.location === place ? fileCode(place, status.next_series) : ''
   const filled = entries.filter((e) => !isBlank(e))
   const busy = checking || making || uploading
 
@@ -187,23 +183,22 @@ export default function HsbcTradepay() {
 
   const blockers: string[] = []
   if (status && !status.ready) blockers.push('The HSBC ID is not set yet (see the top of the page).')
-  if (!code) blockers.push('Enter the location (2 or 3 letters) and the series number in step 1.')
+  if (!LOCATION_PATTERN.test(place)) blockers.push('Enter the location (2 or 3 letters) in step 1.')
 
   async function makeFile() {
     if (!rows || busy || blockers.length) return
     setMaking(true)
     setMakeError(null)
-    const name = `${code}.csv`
     try {
       const blob = await postBlob(`${BASE}/generate`, {
-        location: location.trim().toUpperCase(),
-        series: Number(series),
+        location: place,
         rows: rows.map((r) => ({
           vendor_code: r.vendor_code, invoice_no: r.invoice_no, amount: r.amount, party_name: r.party_name.trim(),
           city: r.city.trim(), description: r.description.trim(), account_key: r.account_key,
           manual_account: r.typed_account, manual_ifsc: r.typed_ifsc, earlier_files: r.earlier_files,
         })),
       })
+      const name = `${(await blob.text()).split(',')[2]}.csv`     // cell C1: the code the server gave this file
       saveFile(blob, name)
       setMade({
         name, blob, count: rows.length, total: rows.reduce((sum, r) => sum + amountValue(r.amount), 0),
@@ -216,12 +211,7 @@ export default function HsbcTradepay() {
       setVersion((v) => v + 1)
       reveal(madeRef.current, 'center')
     } catch (err) {
-      let text = message(err, 'The file could not be made.')
-      if (err instanceof ApiError && err.status === 409 && text.startsWith('File code')) {
-        text += ' The series number in step 1 has been updated: check it and download again.'
-        setVersion((v) => v + 1)
-      }
-      setMakeError(text)
+      setMakeError(message(err, 'The file could not be made.'))
       // the answer may have been lost after the file was recorded: the list shows it
       if (err instanceof ApiError && (err.status === 0 || err.status === 408)) setVersion((v) => v + 1)
     } finally {
@@ -255,16 +245,13 @@ export default function HsbcTradepay() {
 
         {/* locked while the ERP is read or the file is made, so what is on screen is what goes into the file */}
         <fieldset disabled={busy} className="flex min-w-0 flex-col gap-6">
-          <Step n={1} title="File code" hint="RDCC + location + series number. Each code can be used once.">
-            <div className="grid gap-3 sm:grid-cols-[1fr_1fr_1.4fr]">
-              <Field label="Location (2 or 3 letters)">
+          <Step n={1} title="File code"
+            hint="RDCC + location + series number. Choose the location (required); the series number is given automatically.">
+            <div className="grid gap-3 sm:grid-cols-[1fr_1.4fr]">
+              <Field label="Location (2 or 3 letters)" required>
                 <CreatableCombobox value={location} options={status?.locations ?? []} suggestionLabel="Locations"
                   ariaLabel="Location" placeholder="For example HYD" showAllOnOpen
                   onChange={(v) => { setLocation(v.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3)); setMakeError(null) }} />
-              </Field>
-              <Field label="Series number" note="The next free number is filled in; change it if needed.">
-                <input className="field-control w-full" inputMode="numeric" value={series} aria-label="Series number"
-                  onChange={(e) => { setSeries(e.target.value.replace(/\D/g, '').slice(0, 3)); setMakeError(null) }} />
               </Field>
               <Field label="File code and date" note={status ? `The date in the file is today, ${formatIndianDate(status.today)}.` : undefined}>
                 <p className="field-control flex min-h-11 items-center gap-2 font-mono text-sm font-semibold">
@@ -275,7 +262,7 @@ export default function HsbcTradepay() {
           </Step>
 
           <Step n={2} title="Payments"
-            hint="Upload the filled Excel template, type the rows, or copy the three columns in Excel and paste into the first box.">
+            hint="All three columns marked * are required in every row. Upload the filled Excel template, type the rows, or paste the three columns from Excel into the first box.">
             <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface/50 p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-ink">Fill the payments in Excel</p>

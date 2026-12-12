@@ -64,7 +64,7 @@ _last_scratch_sweep = 0.0
 # incident is a bare deletion race. Give every such workflow its own, much
 # longer grace period, independent of the general-purpose setting.
 _MAIL_PREVIEW_MAX_AGE_SECONDS = 24 * 60 * 60  # 24 hours
-_MAIL_PREVIEW_DIR_PREFIXES = ("mail-", "balance-confirm-", "payment-reminder-")
+_MAIL_PREVIEW_DIR_PREFIXES = ("mail-", "balance-confirm-", "payment-reminder-", "balance-reminder-")
 
 
 def _sweep_scratch() -> None:

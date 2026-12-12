@@ -39,6 +39,7 @@ const SalesInvoices = lazy(() => import('@/pages/tools/SalesInvoices'))
 const DmsDownloader = lazy(() => import('@/pages/tools/DmsDownloader'))
 const HundiSeparator = lazy(() => import('@/pages/tools/HundiSeparator'))
 const BankReco = lazy(() => import('@/pages/tools/BankReco'))
+const RdcBalanceReminder = lazy(() => import('@/pages/tools/RdcBalanceReminder'))
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -174,6 +175,16 @@ export default function App() {
               protectedPage(
                 <AppGuard appKey="ultrafine-balance-confirmation">
                   <UltrafineBalanceConfirmation />
+                </AppGuard>
+              )
+            }
+          />
+          <Route
+            path="/tools/rdc-balance-reminder"
+            element={
+              protectedPage(
+                <AppGuard appKey="rdc-balance-reminder">
+                  <RdcBalanceReminder />
                 </AppGuard>
               )
             }

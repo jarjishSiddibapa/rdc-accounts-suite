@@ -23,12 +23,27 @@ import threading
 import uuid
 import zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from app.jobs import JobCancelled, JobUserError
 from app.services.bank_reco import analysis as analysis_mod, banks as banks_mod, dashboard as dashboard_mod
 from app.services.bank_reco import engine, matcher as m, statements as stm
 from app.services.bank_reco.rules import num
+
+
+# banks read from the ERP at the same time (each runs its own queries side by side as well: about 13 connections a bank)
+BANKS_AT_ONCE = 3
+
+
+class _Either:
+    """Set when either event is: the job's cancel, or a run-wide stop (another bank failed unexpectedly)."""
+
+    def __init__(self, *events):
+        self.events = [e for e in events if e is not None]
+
+    def is_set(self) -> bool:
+        return any(e.is_set() for e in self.events)
 
 
 def _stamp(d: dt.date) -> str:
@@ -69,15 +84,15 @@ def _check_account(st: stm.Statement, erp_num: str) -> str | None:
     return None
 
 
-def _buckets(unmatched: list[m.ErpItem]) -> list[tuple[str, int, float]]:
+def _buckets(open_items: list[m.ErpItem]) -> list[tuple[str, int, float]]:
     out = []
-    pay = [x for x in unmatched if x.kind == m.PAYMENT or (x.kind == m.TRANSFER and x.amount < 0)]
-    rec = [x for x in unmatched if x.kind == m.RECEIPT or (x.kind == m.TRANSFER and x.amount > 0)]
+    pay = [x for x in open_items if x.kind == m.PAYMENT or (x.kind == m.TRANSFER and x.amount < 0)]
+    rec = [x for x in open_items if x.kind == m.RECEIPT or (x.kind == m.TRANSFER and x.amount > 0)]
     if pay:
-        out.append(("Payments / outgoing transfers not yet debited by the bank (Chq Issued but not clear)", len(pay),
+        out.append(("Payments / outgoing transfers open in the ERP (Chq Issued but not clear)", len(pay),
                     round(sum(-x.amount for x in pay), 2)))
     if rec:
-        out.append(("Receipts / incoming transfers not yet credited by the bank (Receipts Remitted)", len(rec),
+        out.append(("Receipts / incoming transfers open in the ERP (Receipts Remitted)", len(rec),
                     round(sum(x.amount for x in rec), 2)))
     return out
 
@@ -165,29 +180,15 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
             if not info["gl_code"]:
                 info["gl_code"] = acct["gl_code"]
             todo.append((b, acct))
-        n = len(todo)
-        for k, (b, acct) in enumerate(todo):
-            erp.check()
+        outcome = _gather_all(cfg, erp, todo, stmts, cut_dt, from_dt, cancel_event, timings_path, report)
+        for b, acct in todo:  # in the Dashboard's order, as before: the same warnings, rows and files
             info = infos[b["id"]]
             st = stmts.get(b["id"])
-
-            def cb(frac, phase, k=k, name=b["name"]):
-                report(0.05 + 0.85 * (k + frac) / max(n, 1), f"Bank {k + 1} of {n} - {name}: {phase}")
-
-            prog = engine.Progress(cb, stop, timings_path, extra=("je_recon",))
-            prog.begin()
-            ok = False
-            try:
-                g = engine.gather(erp, prog, acct["num"], cut_dt, from_dt, statement=st, account_row=acct)
-                ok = True
-            except JobCancelled:
-                raise
-            except JobUserError as exc:
-                info["note"] = str(exc)
+            g = outcome[b["id"]]
+            if isinstance(g, JobUserError):
+                info["note"] = str(g)
                 info["status"] = "Failed"
                 continue
-            finally:
-                prog.close(save=ok)
             gathered[b["id"]] = g
             if st is None:  # no statement: nothing cleared by the bank, nothing in the bank not in the ERP
                 items = analysis_mod.erp_items(g["kept"], g["data"], g["data"].get("je_recon", []))
@@ -211,7 +212,15 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
             an = g["analysis"]
             info["figures"] = an["figures"]
             details[str(b["id"])] = dashboard_mod.bank_details(an, st)
-            info["unmatched"] = _buckets(an["unmatched_items"])
+            info["unmatched"] = _buckets(an["open_items"])
+            co = an.get("cleared_open") or {}
+            if co.get("items"):
+                info["warnings"].append(
+                    f"{co['items']:,} item{'' if co['items'] == 1 else 's'} still open in the ERP "
+                    f"{'is' if co['items'] == 1 else 'are'} already cleared in the bank statement (payments "
+                    f"{co['payments']:,.2f}, receipts {co['receipts']:,.2f}). They stay in Chq Issued / Receipts "
+                    f"Remitted as the ERP shows them and account for {co['net']:,.2f} of the Control total; reconcile "
+                    "them in the ERP to clear it.")
             if st is None and info.get("manual_closing") is not None and abs(f["control"]) >= 0.005:
                 info["warnings"].append(
                     f"Control total is {f['control']:,.2f}: the typed closing balance differs from the Closing Balance "
@@ -256,7 +265,8 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
             res = engine.finish(g, out_dir, info.get("manual_closing"), dashboard_rows=rows, bank_info=info,
                                 file_stem=_file_part(b["name"]).replace(" ", "_"))
             info["workbook"] = name
-            files.append({"name": name, "path": res["output_path"], "kind": "bank", "bank": b["name"]})
+            files.append({"name": name, "path": res["output_path"], "kind": "bank", "bank": b["name"],
+                          "bank_id": b["id"]})
             wrote += 1
             erp.check()
         dpath = out_dir / f"{uuid.uuid4().hex[:10]}_dashboard.xlsx"
@@ -287,6 +297,83 @@ def run_banks(cfg, banks: list[dict], statements: dict[int, dict], cutoff: dt.da
             "dashboard_filename": dname, "company_filename": cname, "details": details, "cutoff": cutoff.isoformat(),
             "from_date": from_date.isoformat() if from_date else None,
             "banks": [_json_bank(r) for r in rows]}
+
+
+def _gather_all(cfg, erp, todo: list, stmts: dict, cut_dt: dt.datetime, from_dt, cancel_event, timings_path,
+                report) -> dict:
+    """engine.gather for every bank, BANKS_AT_ONCE at a time, each on its own ERP connections (a bank that fails
+    does not stop the others; a cancel stops them all). The latest ERP event up to the cut-off date is read once
+    for the whole run, while the banks' other queries already run. -> bank id -> gathered dict, or the JobUserError
+    that bank failed with."""
+    n = len(todo)
+    if not n:
+        return {}
+    abort = threading.Event()
+    either = _Either(cancel_event, abort)
+    lock = threading.Lock()
+    done_frac = {b["id"]: 0.0 for b, _ in todo}
+    phase = {}
+    finished = [0]
+
+    shown = threading.Lock()  # one progress update at a time
+
+    def show():
+        with lock:
+            frac = sum(done_frac.values()) / n
+            running = [f"{name}: {text}" for name, text in phase.values()]
+            head = f"{finished[0]} of {n} banks done"
+        with shown:
+            report(0.05 + 0.85 * frac, head + (" - " + " | ".join(running) if running else ""))
+
+    last_erp = engine.Erp(cfg, threading.Event(), either)
+    helper = ThreadPoolExecutor(1, thread_name_prefix="bank-reco-last-event")
+    last_event = helper.submit(engine.read_last_event, last_erp, cut_dt)
+
+    def one(b, acct):
+        bank_erp = engine.Erp(cfg, threading.Event(), either)
+        st = stmts.get(b["id"])
+
+        def cb(frac, text, bid=b["id"], name=b["name"]):
+            with lock:
+                done_frac[bid] = frac
+                phase[bid] = (name, text)
+            show()
+
+        prog = engine.Progress(cb, bank_erp.stop, timings_path, extra=("je_recon",))
+        prog.begin()
+        ok = False
+        try:
+            g = engine.gather(bank_erp, prog, acct["num"], cut_dt, from_dt, statement=st, account_row=acct,
+                              last_event=last_event)
+            ok = True
+            return g
+        except JobUserError as exc:
+            return exc
+        finally:
+            prog.close(save=ok)
+            bank_erp.close()
+            with lock:
+                done_frac[b["id"]] = 1.0
+                phase.pop(b["id"], None)
+                finished[0] += 1
+            show()
+
+    out: dict = {}
+    pool = ThreadPoolExecutor(min(BANKS_AT_ONCE, n), thread_name_prefix="bank-reco-bank")
+    try:
+        futures = [(b, pool.submit(one, b, acct)) for b, acct in todo]
+        for b, f in futures:
+            out[b["id"]] = f.result()  # a cancel (JobCancelled) or an unexpected error stops the run
+            erp.check()
+    except BaseException:
+        abort.set()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+        abort.set()  # nothing waits for the latest event any more
+        helper.shutdown(wait=True, cancel_futures=True)
+        last_erp.close()
+    return out
 
 
 def company_filename(cutoff: dt.date, banks: int) -> str:

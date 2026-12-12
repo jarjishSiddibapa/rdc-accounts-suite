@@ -165,7 +165,7 @@ export function ResultsPanel({ jobId, result }: { jobId: string; result: RunResu
                   <button key={key} type="button" aria-pressed={filter === key}
                     onClick={() => { setFilter(key); setPageNo(0) }}
                     className={cn('min-h-9 rounded-full border px-3 text-xs font-medium transition',
-                      filter === key ? 'border-accent bg-accent text-accent-ink' : 'border-border bg-surface text-ink-dim hover:border-accent/50')}>
+                      filter === key ? 'border-accent-soft-2 bg-accent-soft text-accent-soft-ink' : 'border-border bg-surface text-ink-dim hover:border-accent/50')}>
                     {label}
                   </button>
                 ))}

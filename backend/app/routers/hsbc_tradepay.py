@@ -69,8 +69,7 @@ class PaymentIn(EntryIn):
 
 
 class GenerateIn(BaseModel):
-    location: str = Field(max_length=5)
-    series: int
+    location: str = Field(max_length=5)                    # the series number of the file code is given by the server
     rows: list[PaymentIn] = Field(min_length=1, max_length=service.MAX_ROWS)
 
 
@@ -95,7 +94,7 @@ def _next_series(db: Session, location: str) -> int:
     last = (db.query(HsbcTradepayFile.series)
             .filter(HsbcTradepayFile.location == location, HsbcTradepayFile.is_deleted.is_(False))
             .order_by(HsbcTradepayFile.series.desc()).first())
-    return min(999, last[0] + 1) if last else 1
+    return last[0] + 1 if last else 1
 
 
 def _earlier_files(db: Session, entries: list[EntryIn]) -> dict[tuple[str, str], list[str]]:
@@ -219,19 +218,9 @@ def generate(body: GenerateIn, user: User = Depends(get_current_user), db: Sessi
     if not bank_id:
         raise HTTPException(status_code=409, detail=_NO_HSBC_ID)
     try:
-        code = fmt.file_code(body.location, body.series)
         location = fmt.location_code(body.location)
     except fmt.Invalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    def code_taken() -> HTTPException:
-        other = db.query(HsbcTradepayFile).filter(HsbcTradepayFile.active_code == code).first()
-        by = f" by {_person(db.get(User, other.created_by_id))} on {other.file_date:%d-%m-%Y}" if other else ""
-        return HTTPException(status_code=409, detail=(
-            f"File code {code} is already used{by}. Use series number {_next_series(db, location)}."))
-
-    if db.query(HsbcTradepayFile.id).filter(HsbcTradepayFile.active_code == code).first():
-        raise code_taken()
 
     # an invoice that went into another file after this one was checked must be looked at again, not paid twice
     earlier = _earlier_files(db, body.rows)
@@ -251,18 +240,27 @@ def generate(body: GenerateIn, user: User = Depends(get_current_user), db: Sessi
         raise HTTPException(status_code=422, detail=" ".join(problems[:8]) + more)
 
     today = today_ist()
-    text = fmt.build_csv(code, bank_id, today, [payment for _, _, payment in lines])
-    record = HsbcTradepayFile(
-        file_code=code, active_code=code, location=location, series=body.series, file_date=today,
-        row_count=len(lines), total_amount=sum((p.amount for _, _, p in lines), Decimal(0)),
-        csv_text=text, created_by_id=user.id,
-    )
-    db.add(record)
-    try:
-        db.flush()
-    except IntegrityError:                       # somebody else took the code a moment ago
-        db.rollback()
-        raise code_taken() from None
+    maker_id = user.id
+    for _ in range(5):
+        series = _next_series(db, location)
+        if series > 999:
+            raise HTTPException(status_code=409, detail=f"All 999 file numbers of location {location} are used.")
+        code = fmt.file_code(location, series)
+        text = fmt.build_csv(code, bank_id, today, [payment for _, _, payment in lines])
+        record = HsbcTradepayFile(
+            file_code=code, active_code=code, location=location, series=series, file_date=today,
+            row_count=len(lines), total_amount=sum((p.amount for _, _, p in lines), Decimal(0)),
+            csv_text=text, created_by_id=maker_id,
+        )
+        db.add(record)
+        try:
+            db.flush()
+            break
+        except IntegrityError:                   # somebody else took the number a moment ago: take the next one
+            db.rollback()
+    else:
+        raise HTTPException(status_code=409, detail=(
+            "Other files of this location were being made at the same moment. Download again."))
     db.add_all(HsbcTradepayLine(
         file_id=record.id, vendor_code=vendor, invoice_no=p.invoice_no, invoice_key=erp.invoice_key(p.invoice_no),
         party_name=p.party_name, amount=p.amount, account_no=p.account, ifsc=p.ifsc, account_source=source,

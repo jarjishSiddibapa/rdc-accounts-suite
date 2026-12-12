@@ -1,8 +1,9 @@
-import { useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { motion, useAnimationControls, useMotionValue, useReducedMotion, useSpring } from 'motion/react'
 import { Mail } from 'lucide-react'
 import { LogoMark } from '@/components/Logo'
+import { CreditLine } from '@/components/CreditLine'
 import { Button } from '@/components/Button'
 import { DotField } from '@/components/DotField'
 import { ErrorBanner } from '@/components/ErrorBanner'
@@ -11,8 +12,11 @@ import { PasswordInput } from '@/components/PasswordInput'
 import { useAuth } from '@/lib/auth-context'
 import { ApiError, post } from '@/lib/api'
 
-const DOT_BASE: [number, number, number] = [255, 255, 255]
-const DOT_GLOW: [number, number, number] = [146, 137, 255]
+// the panel's dots: deep teal on the pastel panel, light on the dark theme's panel
+const DOTS: Record<'light' | 'dark', { base: [number, number, number]; glow: [number, number, number]; alpha: number }> = {
+  light: { base: [29, 106, 134], glow: [14, 58, 72], alpha: 0.32 },
+  dark: { base: [255, 255, 255], glow: [179, 235, 242], alpha: 0.2 },
+}
 const ease = [0.16, 1, 0.3, 1] as const
 
 /** Nudges its child a little toward the pointer, then springs back. */
@@ -55,8 +59,21 @@ function Rise({ delay = 0, children }: { delay?: number; children: ReactNode }) 
   )
 }
 
+/** The theme on the page now; the toggle sets it on <html>. */
+function usePageTheme(): 'light' | 'dark' {
+  return useSyncExternalStore(
+    (changed) => {
+      const watch = new MutationObserver(changed)
+      watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+      return () => watch.disconnect()
+    },
+    () => (document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'),
+  )
+}
+
 export default function Login() {
   const reduceMotion = useReducedMotion()
+  const dots = DOTS[usePageTheme()]
   const { user, login } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
@@ -129,7 +146,7 @@ export default function Login() {
   return (
     <main id="main-content" className="auth-page grid min-h-dvh lg:grid-cols-[1.18fr_1fr]">
       <section className="auth-hero hidden lg:flex" aria-label="RDC Accounts Suite">
-        <DotField base={DOT_BASE} glow={DOT_GLOW} baseAlpha={0.2} />
+        <DotField base={dots.base} glow={dots.glow} baseAlpha={dots.alpha} />
 
         <motion.div
           className="pointer-events-none relative flex items-center gap-3"
@@ -157,7 +174,7 @@ export default function Login() {
             ))}
           </h1>
           <motion.p
-            className="mt-9 max-w-md text-lg leading-relaxed text-white/70"
+            className="mt-9 max-w-md text-lg leading-relaxed opacity-80"
             initial={reduceMotion ? false : { opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6, delay: 0.5, ease }}
@@ -304,7 +321,9 @@ export default function Login() {
           )}
         </motion.div>
 
-        <p className="pt-10 text-xs font-medium text-ink-faint">RDC Accounts Suite. Made by Jarjish.</p>
+        <p className="pt-10 text-xs font-medium text-ink-faint">
+          RDC Accounts Suite. <CreditLine />
+        </p>
       </section>
     </main>
   )

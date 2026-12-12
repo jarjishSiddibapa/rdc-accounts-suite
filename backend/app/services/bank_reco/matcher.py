@@ -148,6 +148,11 @@ def _evidence(line: Line, x: dict) -> int:
 def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE_TOLERANCE,
           big_line: float = BIG_LINE, early_days: int = EARLY_DAYS, register: list[dict] | None = None) -> MatchResult:
     by_no = {x.no: x for x in lines if abs(x.net) > EPS}
+    # a line's amount, text and narration class never change while matching: worked out once per line here (the
+    # passes below read them hundreds of thousands of times)
+    net = {n: x.net for n, x in by_no.items()}
+    text = {n: _text(x) for n, x in by_no.items()}
+    cls = {n: _class(x.narration) for n, x in by_no.items()}
     tags: dict[int, LineTag] = {}
     matched: dict[str, tuple[list[int], str, int]] = {}
     free: set[int] = set(by_no)
@@ -172,7 +177,7 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
         return a is None or b is None or abs((a - b).days) <= date_tolerance
 
     def same_sign(item: ErpItem, n: int) -> bool:
-        return (item.amount > 0) == (by_no[n].net > 0)
+        return (item.amount > 0) == (net[n] > 0)
 
     def left() -> list[ErpItem]:
         return [it for it in order if it.key not in matched and abs(it.amount) > EPS]
@@ -180,10 +185,11 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
     # ---- pass 1: reference + amount -------------------------------------------------------------------------
     cands: dict[str, list[int]] = {}
     for it in left():
-        if not it.tail:
+        tail = it.tail
+        if not tail:
             continue
-        cands[it.key] = [n for n in sorted(free) if it.tail in _text(by_no[n])
-                         and abs(by_no[n].net - it.amount) <= EPS]
+        cands[it.key] = [n for n in sorted(free) if tail in text[n]
+                         and abs(net[n] - it.amount) <= EPS]
     claims: dict[int, list[str]] = defaultdict(list)
     for k, ns in cands.items():
         for n in ns:
@@ -196,7 +202,7 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
     register = register or []
 
     def line_pool(amount, date):
-        return [n for n in sorted(free) if abs(by_no[n].net - amount) <= EPS and near(by_no[n].date, date)]
+        return [n for n in sorted(free) if abs(net[n] - amount) <= EPS and near(by_no[n].date, date)]
 
     def pick_line(pool, x):
         """The one line a transfer is: the only one, or the one whose text points at it (its number, the other bank
@@ -238,7 +244,7 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
 
     # ---- pass 2: amount + date ------------------------------------------------------------------------------
     for it in left():
-        pool = [n for n in sorted(free) if abs(by_no[n].net - it.amount) <= EPS and near(by_no[n].date, it.date)]
+        pool = [n for n in sorted(free) if abs(net[n] - it.amount) <= EPS and near(by_no[n].date, it.date)]
         if not pool:
             continue
         if it.kind == RECEIPT:  # a receipt is taken by amount + date only when nothing else could be meant
@@ -253,7 +259,7 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
     for it in sorted(left(), key=lambda x: (x.state != RECONCILED, -abs(x.amount), x.date or dt.date.min)):
         if it.key in matched:
             continue
-        pool_all = [n for n in sorted(free) if same_sign(it, n) and abs(by_no[n].net) < abs(it.amount) - EPS]
+        pool_all = [n for n in sorted(free) if same_sign(it, n) and abs(net[n]) < abs(it.amount) - EPS]
         if len(pool_all) < 2:
             continue
         window = [n for n in pool_all if near(by_no[n].date, it.date)]
@@ -263,19 +269,19 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
             pools.append([n for n in window if by_no[n].date == d])
         classes = defaultdict(list)
         for n in window:
-            classes[_class(by_no[n].narration)].append(n)
+            classes[cls[n]].append(n)
         for d in days:
             per_day = defaultdict(list)
             for n in window:
                 if by_no[n].date == d:
-                    per_day[_class(by_no[n].narration)].append(n)
+                    per_day[cls[n]].append(n)
             pools.extend(v for v in per_day.values() if len(v) >= 2)
         pools.extend(v for v in classes.values() if len(v) >= 2)
         pools.append(window)
         pools.append(pool_all)  # a bulk receipt booked at head office: every small credit left
         cls_all = defaultdict(list)
         for n in pool_all:
-            cls_all[_class(by_no[n].narration)].append(n)
+            cls_all[cls[n]].append(n)
         pools.extend(v for v in cls_all.values() if len(v) >= 2)
         done = False
         seen = set()
@@ -284,7 +290,7 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
             if len(pool) < 2 or sig in seen:
                 continue
             seen.add(sig)
-            if abs(sum(by_no[n].net for n in pool) - it.amount) <= 0.01 + EPS:
+            if abs(sum(net[n] for n in pool) - it.amount) <= 0.01 + EPS:
                 settle([it.key], pool, "Group of bank lines")
                 done = True
                 break
@@ -292,17 +298,18 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
             continue
         for pool in pools[: len(days)]:  # the lines of one day: exact subset-sum, a few lines
             if 2 <= len(pool) <= 60:
-                sol = subset_sum([(n, by_no[n].net) for n in pool], it.amount)
+                sol = subset_sum([(n, net[n]) for n in pool], it.amount)
                 if sol and len(sol) >= 2:
                     settle([it.key], sol, "Group of bank lines")
                     break
 
     # ---- pass 4: several ERP items = one bank line ---------------------------------------------------------
-    for n in sorted(free, key=lambda x: -abs(by_no[x].net)):
+    for n in sorted(free, key=lambda x: -abs(net[x])):
         if n not in free:
             continue
         ln = by_no[n]
-        pool = [it for it in left() if (it.amount > 0) == (ln.net > 0) and abs(it.amount) < abs(ln.net) - EPS
+        ln_net = net[n]
+        pool = [it for it in left() if (it.amount > 0) == (ln_net > 0) and abs(it.amount) < abs(ln_net) - EPS
                 and near(ln.date, it.date)]
         if len(pool) < 2:
             continue
@@ -313,11 +320,11 @@ def match(lines: list[Line], items: list[ErpItem], *, date_tolerance: int = DATE
                 groups.append(same)
         groups.append(pool)
         for g in groups:
-            if abs(sum(it.amount for it in g) - ln.net) <= 0.01 + EPS and len(g) >= 2:
+            if abs(sum(it.amount for it in g) - ln_net) <= 0.01 + EPS and len(g) >= 2:
                 settle([it.key for it in g], [n], "Several ERP items in one bank line")
                 break
             if 2 <= len(g) <= 40:
-                sol = subset_sum([(i, it.amount) for i, it in enumerate(g)], ln.net, max_items=8)
+                sol = subset_sum([(i, it.amount) for i, it in enumerate(g)], ln_net, max_items=8)
                 if sol and len(sol) >= 2:
                     settle([g[i].key for i in sol], [n], "Several ERP items in one bank line")
                     break

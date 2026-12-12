@@ -54,21 +54,21 @@ function PaymentCard({ row, warnings, descriptions, onChange, onRemove }: {
 
       {!blocked && (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[1.7fr_0.75fr_0.95fr_1.8fr]">
-          <Field label="Party name" note={`${row.party_name.length} of ${PARTY_LIMIT} characters`}>
+          <Field label="Party name" required note={`${row.party_name.length} of ${PARTY_LIMIT} characters`}>
             <input className="field-control w-full" value={row.party_name} maxLength={PARTY_LIMIT} aria-label={`Party name, row ${row.line}`}
               onChange={(e) => text('party_name', cleanParty(e.target.value))} />
           </Field>
-          <Field label="City">
+          <Field label="City" required>
             <input className="field-control w-full" value={row.city} aria-label={`City, row ${row.line}`}
               onChange={(e) => text('city', cleanCity(e.target.value))} />
           </Field>
-          <Field label="Description of payment">
+          <Field label="Description of payment" required>
             <CreatableCombobox value={row.description} options={descriptions} ariaLabel={`Description, row ${row.line}`}
               suggestionLabel="Descriptions" showAllOnOpen
               onChange={(value) => text('description', value.slice(0, DESCRIPTION_LIMIT))} />
           </Field>
           {row.manual_account ? (
-            <Field label="Bank account (typed by you)">
+            <Field label="Bank account (typed by you)" required>
               <div className="grid grid-cols-[1.2fr_1fr] gap-2">
                 <input className="field-control w-full" placeholder="Account number" value={row.typed_account} inputMode="text"
                   aria-label={`Account number, row ${row.line}`} autoComplete="off"
@@ -79,7 +79,7 @@ function PaymentCard({ row, warnings, descriptions, onChange, onRemove }: {
               </div>
             </Field>
           ) : (
-            <Field label="Bank account (from the ERP)" note={account && (
+            <Field label="Bank account (from the ERP)" required note={account && (
               <>{[account.bank, account.branch].filter(Boolean).join(', ')}{account.beneficiary && <> · in the name of {account.beneficiary}</>}</>
             )}>
               {row.accounts.length === 1 ? (
@@ -178,7 +178,7 @@ export function Review({ rows, descriptions, fileName, blockers, acknowledged, m
   const shown = listed.length ? view.show : 'all'
 
   return (
-    <Step n={3} title="Check and download" hint="These are the values that go into the file. Correct anything that is not right.">
+    <Step n={3} title="Check and download" hint="These are the values that go into the file. Fields marked * are required. Correct anything that is not right.">
       <div className="flex flex-wrap gap-2" role="group" aria-label="Which payments to show">
         {chips.filter((c) => c.key === 'all' || c.count > 0).map((c) => (
           <button key={c.key} type="button" aria-pressed={shown === c.key} onClick={() => show(c.key)}

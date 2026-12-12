@@ -186,11 +186,12 @@ export function reviewRow(fresh: CheckedRow, entryId: number, before?: ReviewRow
   return row
 }
 
-export function fileCode(location: string, series: string): string {
-  const loc = location.trim().toUpperCase()
-  const number = Number(series)
-  if (!/^[A-Z]{2,3}$/.test(loc) || !Number.isInteger(number) || number < 1 || number > 999) return ''
-  return `RDCC${loc}${String(number).padStart(2, '0')}`
+export const LOCATION_PATTERN = /^[A-Z]{2,3}$/
+
+/** The code the next file of a location will get ('' when there is none to show). The server gives the final one. */
+export function fileCode(location: string, series: number): string {
+  if (!LOCATION_PATTERN.test(location) || series < 1 || series > 999) return ''
+  return `RDCC${location}${String(series).padStart(2, '0')}`
 }
 
 export function saveFile(blob: Blob, name: string) {

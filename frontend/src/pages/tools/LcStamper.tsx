@@ -25,7 +25,7 @@ function Step({ n, title, hint, children, done }: { n: number; title: string; hi
     <GlassCard padding="lg" className="flex flex-col gap-4">
       <div className="flex items-start gap-3">
         <span className={cn('grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-bold',
-          done ? 'bg-emerald-500 text-white' : 'bg-accent text-accent-ink')}>
+          done ? 'bg-emerald-500 text-white' : 'bg-accent-soft text-accent-soft-ink')}>
           {done ? <CheckCircle2 className="h-4 w-4" /> : n}
         </span>
         <div className="min-w-0">
@@ -69,7 +69,7 @@ function Choice<T extends string>({ value, options, onChange, label }: {
             value === o.value ? 'border-accent bg-accent/10 shadow-sm' : 'border-border bg-surface hover:border-accent/50')}>
           <span className="flex w-full items-center gap-2 text-sm font-semibold text-ink">
             {o.icon}{o.title}
-            {o.badge && <span className="ml-auto rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-600 dark:text-emerald-400">{o.badge}</span>}
+            {o.badge && <span className="ml-auto rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold uppercase text-emerald-600 dark:text-emerald-400">{o.badge}</span>}
           </span>
           <span className="text-xs leading-5 text-ink-dim">{o.hint}</span>
         </button>
@@ -238,7 +238,7 @@ export default function LcStamper() {
   const stampCard = (
     <GlassCard padding="lg" className="flex flex-col gap-4">
       <div className="flex items-start gap-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent text-sm font-bold text-accent-ink">4</span>
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent-soft text-sm font-bold text-accent-soft-ink">4</span>
         <div>
           <h3 className="font-display text-lg font-semibold leading-8 text-ink">Stamp</h3>
           <p className="text-sm text-ink-dim">Type the stamp, then drag it where you want it on the page.</p>
@@ -475,7 +475,7 @@ export default function LcStamper() {
             <Step n={3} title="How pages are checked" hint="The invoice number is always matched. Add the checks you need.">
               <div className="flex flex-col gap-1 divide-y divide-border">
                 <div className="flex flex-col gap-1 pb-2">
-                  <p className="flex items-center gap-2 text-sm font-medium text-ink"><ShieldCheck className="h-4 w-4 text-emerald-500" />Invoice number<span className="rounded-full bg-bg-soft px-2 py-0.5 text-[10px] font-semibold uppercase text-ink-dim">always</span></p>
+                  <p className="flex items-center gap-2 text-sm font-medium text-ink"><ShieldCheck className="h-4 w-4 text-emerald-500" />Invoice number<span className="rounded-full bg-bg-soft px-2 py-0.5 text-xs font-semibold uppercase text-ink-dim">always</span></p>
                   <p className="text-xs text-ink-dim">Only the whole number counts: 1001 is not found inside 10012.</p>
                 </div>
                 <div className="py-2">

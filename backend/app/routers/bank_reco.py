@@ -16,12 +16,15 @@ statement, against the bank: the Dashboard, a bank-wise summary and every statem
   GET  /statements/coverage   what is stored per bank (?cutoff=&from_date= for the period of a report) and where lines
                               seem to be missing
   DELETE /statements/{id}     (admin) forget an upload and the lines it still holds
-  POST /run                   multipart: scope (all | selected | one), bank_ids, cutoff, from_date (optional) and,
-                              optionally, a statement_<bank id> file per bank (stored like an upload) and a closing_<bank id> (the bank's
-                              closing balance typed in; used only for a bank with no statement in the period) -> {job_id}
-  GET  /dashboard/last        the Dashboard of the last finished run (kept in the database), for the page
-  GET  /dashboard/last/download  its Excel (the Dashboard workbook, written from the stored rows)
-  GET  /dashboard/last/company   its company-wide reconciliation workbook (every bank's open items behind the figures)
+  POST /run                   multipart: cutoff, from_date (optional) and, optionally, a statement_<bank id> file per
+                              bank (stored like an upload) and a closing_<bank id> (the bank's closing balance typed in;
+                              used only for a bank with no statement in the period) -> {job_id}. Every run takes every
+                              active bank, and every run is kept: a later run never replaces an earlier one.
+  GET  /dashboards            every kept run, newest first (period, who, when, its workbooks)
+  GET  /dashboards/{id}       one kept run with its Dashboard rows
+  GET  /dashboards/{id}/download?file=company | dashboard | zip | bank-<bank id>   one of its workbooks
+  GET  /dashboard/last        the newest kept run (as /dashboards/{id})
+  GET  /dashboard/last/download, /dashboard/last/company   its Dashboard / company-wide workbook
   GET  /jobs/{job_id}         progress; when done, the result holds each bank's Dashboard row, control totals, files
   POST /jobs/{job_id}/cancel
   GET  /download/{job_id}     the report: the bank's workbook, or the zip of all; ?file=dashboard the Dashboard
@@ -368,8 +371,8 @@ def _run_job(cutoff: str, from_date: str | None, banks: list, user_id: int | Non
                               cancel_event=cancel_event, timings_path=_TIMINGS)
     items = result.pop("details", None)  # large: stored with the Dashboard, not in the job's result
     db = SessionLocal()
-    try:  # keep this Dashboard as "the last one": the run itself is fine even if keeping it fails
-        dashboard_store.save(db, cut, frm, result["banks"], user_id, items)
+    try:  # keep this run alongside every earlier one: the run itself is fine even if keeping it fails
+        result["dashboard_id"] = dashboard_store.save(db, cut, frm, result["banks"], user_id, items, result["files"])
     except Exception:  # noqa: BLE001
         db.rollback()
         logging.getLogger(__name__).exception("The Bank Reco dashboard could not be stored")
@@ -378,49 +381,85 @@ def _run_job(cutoff: str, from_date: str | None, banks: list, user_id: int | Non
     return result
 
 
-@router.get("/dashboard/last")
-def last_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """The Dashboard of the last finished run, whoever ran it: {dashboard: {...} | null}."""
-    return {"dashboard": _json_safe(dashboard_store.last(db))}
-
-
-@router.get("/dashboard/last/download")
-def last_dashboard_download(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    saved = dashboard_store.last(db)
+def _saved_or_404(db: Session, dashboard_id: int | None) -> dict:
+    saved = dashboard_store.last(db) if dashboard_id is None else dashboard_store.get(db, dashboard_id)
     if saved is None:
-        raise HTTPException(status_code=404, detail="No Dashboard has been generated yet.")
+        raise HTTPException(status_code=404, detail="No reconciliation has been run yet." if dashboard_id is None
+                            else "This reconciliation is not kept any more.")
+    return saved
+
+
+def _dashboard_file(saved: dict) -> FileResponse:
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     _clean_old(_OUT_DIR)
-    path = _OUT_DIR / f"{uuid.uuid4().hex[:10]}_last_dashboard.xlsx"
+    path = _OUT_DIR / f"{uuid.uuid4().hex[:10]}_saved_dashboard.xlsx"
     dashboard_store.write_excel(path, saved)
     name = dashboard_store.filename(date.fromisoformat(saved["cutoff"]))
     return FileResponse(str(path), filename=name, media_type=_MEDIA[".xlsx"])
 
 
-@router.get("/dashboard/last/company")
-def last_company_download(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """The company-wide reconciliation workbook of the last Dashboard: every bank's open items behind its figures."""
-    saved = dashboard_store.last(db)
-    if saved is None:
-        raise HTTPException(status_code=404, detail="No Dashboard has been generated yet.")
+def _company_file(db: Session, saved: dict) -> FileResponse:
     items = dashboard_store.details(db, saved["id"])
     if items is None:
         raise HTTPException(status_code=404, detail="This Dashboard was made before the company-wide workbook existed. "
                                                     "Run the reconciliation again to get it.")
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     _clean_old(_OUT_DIR)
-    path = _OUT_DIR / f"{uuid.uuid4().hex[:10]}_last_company.xlsx"
+    path = _OUT_DIR / f"{uuid.uuid4().hex[:10]}_saved_company.xlsx"
     dashboard_store.write_company_excel(path, saved, items)
     name = runner.company_filename(date.fromisoformat(saved["cutoff"]), len(saved["banks"]))
     return FileResponse(str(path), filename=name, media_type=_MEDIA[".xlsx"])
 
 
+@router.get("/dashboards")
+def list_dashboards(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every kept reconciliation, newest first: {dashboards: [...]}."""
+    return {"dashboards": _json_safe(dashboard_store.list_all(db))}
+
+
+@router.get("/dashboards/{dashboard_id}")
+def one_dashboard(dashboard_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return {"dashboard": _json_safe(_saved_or_404(db, dashboard_id))}
+
+
+@router.get("/dashboards/{dashboard_id}/download")
+def dashboard_download(dashboard_id: int, file: str = Query("company"), user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """One workbook of a kept run: company (the company-wide reco), dashboard, zip (every workbook of the run) or
+    bank-<bank id> (that bank's own workbook)."""
+    saved = _saved_or_404(db, dashboard_id)
+    hit = dashboard_store.kept_file(dashboard_id, file)
+    if hit is not None:
+        path, name = hit
+        return FileResponse(str(path), filename=name, media_type=_MEDIA.get(path.suffix.lower(), "application/octet-stream"))
+    if file == "company":  # a run kept before its workbooks were: written again from its stored rows and items
+        return _company_file(db, saved)
+    if file == "dashboard":
+        return _dashboard_file(saved)
+    raise HTTPException(status_code=404, detail="This workbook was not kept with this reconciliation (runs made "
+                                                "before 11-Dec-2026 kept only the Dashboard and the company-wide reco).")
+
+
+@router.get("/dashboard/last")
+def last_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The newest kept run, whoever ran it: {dashboard: {...} | null}."""
+    return {"dashboard": _json_safe(dashboard_store.last(db))}
+
+
+@router.get("/dashboard/last/download")
+def last_dashboard_download(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _dashboard_file(_saved_or_404(db, None))
+
+
+@router.get("/dashboard/last/company")
+def last_company_download(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The company-wide reconciliation workbook of the newest run: every bank's open items behind its figures."""
+    return _company_file(db, _saved_or_404(db, None))
+
+
 @router.post("/run")
 async def run(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     form = await request.form()
-    scope = str(form.get("scope") or "all").strip()
-    if scope not in ("all", "selected", "one"):
-        raise HTTPException(status_code=400, detail="Choose whether to run all active banks, selected banks or one bank.")
     try:
         cutoff = date.fromisoformat(str(form.get("cutoff") or "").strip())
     except ValueError:
@@ -437,21 +476,12 @@ async def run(request: Request, user: User = Depends(get_current_user), db: Sess
             raise HTTPException(status_code=400, detail="The from date cannot be after the cut-off date.")
 
     banks_mod.seed_missing(db)
-    q = db.query(BankRecoBank).filter(BankRecoBank.is_deleted.is_(False))
-    if scope == "all":
-        chosen = q.filter(BankRecoBank.is_active.is_(True)).order_by(BankRecoBank.sort_order, BankRecoBank.id).all()
-    else:
-        try:
-            ids = [int(x) for x in str(form.get("bank_ids") or "").split(",") if x.strip()]
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Choose the banks again.")
-        if scope == "one" and len(ids) != 1:
-            raise HTTPException(status_code=400, detail="Choose the bank.")
-        chosen = q.filter(BankRecoBank.id.in_(ids)).order_by(BankRecoBank.sort_order, BankRecoBank.id).all() if ids else []
-        if len(chosen) != len(set(ids)):
-            raise HTTPException(status_code=400, detail="One of the chosen banks no longer exists. Choose the banks again.")
+    # the period is reconciled for every active bank, so each run is the whole company's reco for that period
+    chosen = (db.query(BankRecoBank).filter(BankRecoBank.is_deleted.is_(False), BankRecoBank.is_active.is_(True))
+              .order_by(BankRecoBank.sort_order, BankRecoBank.id).all())
     if not chosen:
-        raise HTTPException(status_code=400, detail="There is no bank to run: choose at least one active bank.")
+        raise HTTPException(status_code=400, detail="There is no active bank to reconcile. An admin can activate banks "
+                                                    "under Manage banks.")
 
     typed: dict[int, float] = {}
     for b in chosen:  # the optional closing balance typed in for a bank

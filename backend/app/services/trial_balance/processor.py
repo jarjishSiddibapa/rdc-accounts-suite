@@ -265,13 +265,17 @@ def _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt):
                               "num_format": _INDIAN_AMT_FMT})
     dash_fmt = wb.add_format({"border": 1, "border_color": "#000000",
                                "align": "center", "font_color": "#999999"})
+    # a zero total keeps its formula and shows "-" through this number format
+    zero_fmt = _INDIAN_AMT_FMT
+    dash_total_fmt = wb.add_format({"border": 1, "border_color": "#000000", "align": "center",
+                                    "font_color": "#999999", "num_format": f'{zero_fmt};-{zero_fmt};"-"'})
     gt_lbl_fmt = wb.add_format({"bold": True, "border": 1, "border_color": "#000000",
                                  "bg_color": "#E7E6E6", "valign": "vcenter"})
     gt_num_fmt = wb.add_format({"bold": True, "border": 1, "border_color": "#000000",
                                  "bg_color": "#E7E6E6", "num_format": _INDIAN_AMT_FMT})
     gt_dash_fmt = wb.add_format({"bold": True, "border": 1, "border_color": "#000000",
                                   "bg_color": "#E7E6E6", "align": "center",
-                                  "font_color": "#999999"})
+                                  "font_color": "#999999", "num_format": f'{zero_fmt};-{zero_fmt};"-"'})
 
     # Row 0 is a plain coloured header bar (Account Codes + "Grand Total");
     # A1/B1 are just coloured, no text. Row 1 carries the actual per-column
@@ -329,8 +333,7 @@ def _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt):
         # even if a cell is edited by hand afterwards.
         col_totals[-1] += row_total
         row_range = f"{xl_rowcol_to_cell(r, 2)}:{xl_rowcol_to_cell(r, gt_col - 1)}"
-        (ws.write(r, gt_col, "-", dash_fmt) if row_total == 0.0
-         else ws.write_formula(r, gt_col, f"=SUM({row_range})", num_fmt, row_total))
+        ws.write_formula(r, gt_col, f"=SUM({row_range})", dash_total_fmt if row_total == 0.0 else num_fmt, row_total)
         r += 1
     data_row_end = r - 1
     has_rows = data_row_end >= data_row_start
@@ -349,11 +352,11 @@ def _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt):
     ws.write(r, 1, "", gt_lbl_fmt)
     for i, total in enumerate(col_totals):
         col = 2 + i
-        if not has_rows or total == 0.0:
+        if not has_rows:
             ws.write(r, col, "-", gt_dash_fmt)
             continue
         col_range = f"{xl_rowcol_to_cell(data_row_start, col)}:{xl_rowcol_to_cell(data_row_end, col)}"
-        ws.write_formula(r, col, f"=SUBTOTAL(9,{col_range})", gt_num_fmt, total)
+        ws.write_formula(r, col, f"=SUBTOTAL(9,{col_range})", gt_dash_fmt if total == 0.0 else gt_num_fmt, total)
 
     ws.set_column(0, 0, 20)
     ws.set_column(1, 1, 20)

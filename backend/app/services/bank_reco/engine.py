@@ -60,6 +60,9 @@ STEPS = {
 PARALLEL = [q.AP_ID, "pay_extra", rules.REC, q.JE_ID, "je_info", q.ERR_ID, "recon_pay", "cleared_rec", "register"]
 
 
+_TIMINGS_LOCK = threading.Lock()
+
+
 # ---- progress --------------------------------------------------------------------------------------------------
 class Progress:
     """Time-based progress: done = elapsed / (elapsed + expected time left). A ticker thread
@@ -156,15 +159,19 @@ class Progress:
         if self.ticker is not None:
             self.ticker.join(timeout=5)
         if save and self.path is not None and self.took:
+            with _TIMINGS_LOCK:  # several banks of a run finish side by side
+                self._save()
+
+    def _save(self):
+        try:
+            last = {}
             try:
-                last = {}
-                try:
-                    last = json.loads(self.path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    pass
-                self.path.write_text(json.dumps({**last, **self.took}, indent=1), encoding="utf-8")
-            except OSError:
+                last = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 pass
+            self.path.write_text(json.dumps({**last, **self.took}, indent=1), encoding="utf-8")
+        except OSError:
+            pass
 
 
 def _clock(sec) -> str:
@@ -294,11 +301,24 @@ def output_filename(account_num: str, as_of, from_date=None) -> str:
     return f"RDC GL Reconciliation - {safe_name(account_num)} - cut-off {as_of:%d-%b-%Y}.xlsx"
 
 
+def read_last_event(erp: Erp, cutoff: dt.datetime):
+    """The latest accounting event in the ERP up to the cut-off date (part 2 of the payments SQL): the same number for
+    every bank account, so a run of many banks reads it once (sql.LAST_EVENT_SQL)."""
+    conn = erp.connect()
+    try:
+        rows = erp.fetch(conn, q.unsecure(q.LAST_EVENT_SQL, ""), {"C_AS_OF_DATE": cutoff}, "the latest ERP event")
+    finally:
+        erp.release(conn)
+    return rows[0]["ACCOUNTING_EVENT_ID"] if rows else None
+
+
 def gather(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, from_date: dt.datetime | None = None,
-           statement=None, account_row: dict | None = None) -> dict:
+           statement=None, account_row: dict | None = None, last_event=None) -> dict:
     """Everything read from the ERP for one bank account, with the rules applied. With a ``statement`` (bank statement
     lines, see statements.py) the reconciled items of the statement's window are read too and the statement is matched.
-    ``account_row`` is the ERP bank account when already known (its number is then not looked up again)."""
+    ``account_row`` is the ERP bank account when already known (its number is then not looked up again).
+    ``last_event``: a Future of read_last_event(cutoff) shared by the banks of a run; only the payments statement
+    waits for it (without it, the payments statement works the number out itself, as it always did)."""
     t_start = time.monotonic()
     captured = q.captured()
     prog.start("setup")
@@ -374,11 +394,19 @@ def gather(erp: Erp, prog: Progress, account: str, cutoff: dt.datetime, from_dat
         jobs["je_recon"] = _prepare(view, q.JE_RECONCILED_SQL, binds)  # what the ERP already reconciled (transfers)
     status_sql, status_binds = _prepare(view, q.PAY_STATUS_SQL, binds)
 
+    def statement_of(key):
+        if key == q.AP_ID and last_event is not None:
+            value = last_event.result()
+            erp.check()
+            if value is not None:  # no event at all up to the cut-off: the statement as it always was
+                return _prepare(view, q.fast_payments(captured[q.AP_ID], True), {**binds, "P_LAST_EVENT": value})
+        return jobs[key]
+
     def one(key):
         prog.start(key)
         c = erp.connect()
         try:
-            rows = erp.fetch(c, *jobs[key], STEPS[key][0])
+            rows = erp.fetch(c, *statement_of(key), STEPS[key][0])
         finally:
             erp.release(c)
         prog.finish(key)

@@ -39,7 +39,7 @@ export class AppErrorBoundary extends Component<Props, State> {
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="rounded-xl border border-accent bg-accent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-2"
+                className="rounded-xl border border-accent-soft-2 bg-accent-soft px-5 py-2.5 text-sm font-semibold text-accent-soft-ink transition hover:bg-accent-soft-2"
               >
                 Refresh
               </button>

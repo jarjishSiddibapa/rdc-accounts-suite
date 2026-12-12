@@ -15,7 +15,7 @@ const base =
 
 const variants: Record<Variant, string> = {
   primary:
-    'btn-shine border border-accent bg-accent text-white shadow-[0_12px_24px_-16px_color-mix(in_oklab,var(--color-accent)_74%,transparent)] hover:bg-accent-2 hover:border-accent-2 hover:shadow-[0_16px_30px_-18px_color-mix(in_oklab,var(--color-accent)_78%,transparent)] dark:border-accent-2 dark:bg-accent-2 dark:hover:border-[#274d91] dark:hover:bg-[#274d91]',
+    'btn-shine border border-accent-soft-2 bg-accent-soft text-accent-soft-ink shadow-[0_12px_24px_-16px_color-mix(in_oklab,var(--color-accent)_55%,transparent)] hover:bg-accent-soft-2 hover:shadow-[0_16px_30px_-18px_color-mix(in_oklab,var(--color-accent)_60%,transparent)]',
   secondary:
     'border border-border bg-surface text-ink shadow-[inset_0_1px_0_var(--surface-highlight),0_8px_20px_-18px_rgba(var(--shadow-rgb),0.45)] hover:border-accent/40 hover:text-accent',
   ghost: 'border border-transparent text-ink-dim hover:border-border hover:bg-bg-soft/80 hover:text-ink',

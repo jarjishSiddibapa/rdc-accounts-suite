@@ -17,8 +17,8 @@ const COMPANY_FILTERS: Array<{ value: 'All' | Company; label: string }> = [
   { value: 'Ultrafine', label: 'Ultrafine Applications' },
 ]
 
-const HERO_DOT_BASE: [number, number, number] = [140, 132, 245]
-const HERO_DOT_GLOW: [number, number, number] = [80, 70, 216]
+const HERO_DOT_BASE: [number, number, number] = [150, 192, 236]
+const HERO_DOT_GLOW: [number, number, number] = [29, 106, 134]
 
 /** Counts up to `value` once when the page appears. */
 function CountUp({ value }: { value: number }) {
@@ -145,7 +145,7 @@ export default function Dashboard() {
               className={cn(
                 'rounded-full border px-4 py-2 text-sm font-semibold transition',
                 companyFilter === filter.value
-                  ? 'border-accent bg-accent text-white'
+                  ? 'border-accent-soft-2 bg-accent-soft text-accent-soft-ink'
                   : 'border-border bg-surface text-ink-dim hover:border-accent/50 hover:text-ink',
               )}
             >

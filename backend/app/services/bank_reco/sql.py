@@ -109,6 +109,14 @@ _E2_PART2_FAST = (
     "      AND xte1.source_id_int_1 IN (" + _BANK_CHECKS.format(statuses=_OPEN) + ")\n"
     "	group by xte1.source_id_int_1, xte1.entity_code, LAST_EVENT.ACCOUNTING_EVENT_ID) e2")
 
+# part 2's latest event, as a statement of its own (the same expression, with the same cut-off bind once
+# unsecure() has turned FND_DATE.CANONICAL_TO_DATE(:C_AS_OF_DATE) into :C_AS_OF_DATE), and the bind that stands for it
+_LAST_EVENT_SUBQUERY = ("(SELECT MAX(ae.event_id) ACCOUNTING_EVENT_ID FROM xla_events ae\n"
+                        "              WHERE ae.event_date <= FND_DATE.CANONICAL_TO_DATE(:C_AS_OF_DATE)) LAST_EVENT")
+_LAST_EVENT_BIND = "(SELECT :P_LAST_EVENT ACCOUNTING_EVENT_ID FROM DUAL) LAST_EVENT"
+LAST_EVENT_SQL = ("SELECT MAX(ae.event_id) ACCOUNTING_EVENT_ID FROM xla_events ae\n"
+                  " WHERE ae.event_date <= FND_DATE.CANONICAL_TO_DATE(:C_AS_OF_DATE)")
+
 _E2_PART3 = """     GROUP  BY ae.source_id, ae.org_id, ae.source_table
      HAVING ae.source_table='AP_CHECKS') E2"""
 _E2_PART3_FAST = ("       AND  ae.source_table = 'AP_CHECKS'\n"
@@ -122,10 +130,19 @@ _E2_PART4_FAST = ("	where ae.accounting_date <= fnd_conc_date.string_to_date(:C_
                   "	group by ae.source_id, ae.source_table")
 
 
-def fast_payments(sql: str) -> str:
+def fast_payments(sql: str, last_event_known: bool = False) -> str:
     """The report's payments statement with each E2 list restricted to this bank account's
-    payments (same rows; see the note above). Raises if the statement is not the one expected."""
-    for old, new in ((_E2_PART1, _E2_PART1_FAST), (_E2_PART2, _E2_PART2_FAST),
+    payments (same rows; see the note above). Raises if the statement is not the one expected.
+
+    ``last_event_known``: part 2's "latest event in the ERP up to the cut-off date" is not worked out inside the
+    statement but given as the bind :P_LAST_EVENT (LAST_EVENT_SQL, read once for a run of many banks: it is the
+    same number for every bank, and reading it is most of each bank's payments time)."""
+    part2 = _E2_PART2_FAST
+    if last_event_known:
+        if part2.count(_LAST_EVENT_SUBQUERY) != 1:
+            raise ValueError("The payments SQL is not the captured one: a part to speed up was not found.")
+        part2 = part2.replace(_LAST_EVENT_SUBQUERY, _LAST_EVENT_BIND)
+    for old, new in ((_E2_PART1, _E2_PART1_FAST), (_E2_PART2, part2),
                      (_E2_PART3, _E2_PART3_FAST), (_E2_PART4, _E2_PART4_FAST)):
         if sql.count(old) != 1:
             raise ValueError("The payments SQL is not the captured one: a part to speed up was not found.")

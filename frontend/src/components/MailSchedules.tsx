@@ -75,7 +75,7 @@ function OnOff({ on }: { on: boolean }) {
   return (
     <span
       className={cn(
-        'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold',
+        'shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold',
         on ? 'bg-emerald-500/15 text-emerald-700' : 'bg-ink-faint/15 text-ink-dim',
       )}
     >

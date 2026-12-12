@@ -23,7 +23,7 @@ APP_KEYS = [
     "iocl-balance-monitor", "invoice-booking-tracker", "creditors-ageing-report", "trial-balance-formatter",
     "untagged-invoices-report", "debtors-reports-auto-mailer", "rdc-sales-register-report",
     "unidentified-entries", "lc-stamper", "hsbc-tradepay", "sales-invoices", "dms-invoice-downloader",
-    "hundi-party-separator", "bank-reco",
+    "hundi-party-separator", "bank-reco", "rdc-balance-reminder",
 ]
 # "meeting-debtors-reports-auto-mailer" was folded into the Debtors Reports Auto Mailer (a mail plan with its own
 # as-on date does what it did)
@@ -56,6 +56,7 @@ APP_LABELS = {
     "dms-invoice-downloader": "DMS Invoice Downloader",
     "hundi-party-separator": "RDC HUNDI number & Party Name Separator",
     "bank-reco": "RDC Bank Reco Application",
+    "rdc-balance-reminder": "RDC Customer Balance Reminder",
 }
 
 APP_COMPANIES = ("RDC", "Ultrafine")

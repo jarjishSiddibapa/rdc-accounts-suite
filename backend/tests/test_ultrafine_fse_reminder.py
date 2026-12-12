@@ -293,7 +293,13 @@ class BroadcastWorkbookTests(unittest.TestCase):
             self.assertIn("Grand Total", party_names)
             grand_total_row = next(row for row in values if row[1] == "Grand Total")
             expected_target = sum(r["target"] for r in parsed["rows"])
-            self.assertAlmostEqual(grand_total_row[2], expected_target, places=4)
+            self.assertTrue(str(grand_total_row[2]).startswith("=SUM("))  # a live total
+            fse_total = next(row for row in values if row[1] == "Abhishek Nayak Total")
+            self.assertTrue(str(fse_total[4]).startswith("=SUM(E"))
+            saved = openpyxl.load_workbook(out, data_only=True).active  # with its result saved alongside
+            grand_saved = next(saved.cell(r, 3).value for r in range(1, saved.max_row + 1)
+                               if saved.cell(r, 2).value == "Grand Total")
+            self.assertAlmostEqual(grand_saved, expected_target, places=4)
 
 
 class SendBroadcastAttachmentTests(unittest.TestCase):

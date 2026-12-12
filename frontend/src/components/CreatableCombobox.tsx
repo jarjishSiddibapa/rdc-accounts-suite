@@ -179,7 +179,7 @@ export function CreatableCombobox({
             transition={reduceMotion ? { duration: 0 } : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
             className="absolute z-30 mt-2 max-h-64 w-full overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_24px_55px_-22px_rgba(var(--shadow-rgb),0.65)]"
           >
-            <div className="flex items-center justify-between px-2.5 py-2 text-[10px] font-bold tracking-[0.12em] text-ink-faint uppercase">
+            <div className="flex items-center justify-between px-2.5 py-2 text-xs font-bold tracking-[0.12em] text-ink-faint uppercase">
               <span>{filterText ? `Matching ${suggestionLabel.toLocaleLowerCase()}` : suggestionLabel}</span>
               <span>{Math.min(menuItems.filter((item) => !item.isNew).length, MAX_VISIBLE_OPTIONS)}</span>
             </div>

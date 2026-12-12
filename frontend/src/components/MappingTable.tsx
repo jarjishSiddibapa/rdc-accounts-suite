@@ -231,7 +231,7 @@ export function MappingTable({
               {title}
               {isArchivedView && <span className="ml-2 text-ink-faint">(Archived)</span>}
             </h3>
-            <span className="rounded-full border border-border bg-bg-soft/70 px-2.5 py-1 text-[10px] font-bold text-ink-faint">
+            <span className="rounded-full border border-border bg-bg-soft/70 px-2.5 py-1 text-xs font-bold text-ink-faint">
               {formatIndianNumber(sourceRows.length)} rows
             </span>
           </div>

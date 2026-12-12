@@ -230,9 +230,17 @@ class RouteTests(unittest.TestCase):
     def set_id(self):
         routes.save_settings(routes.SettingsIn(hsbc_id=f" {HSBC_ID.lower()} "), admin=self.admin, db=self.db)
 
-    def make(self, series=1, user=None, **change):
-        body = routes.GenerateIn(location="hyd", series=series, rows=[payment(**change)])
+    def make(self, user=None, **change):
+        body = routes.GenerateIn(location="hyd", rows=[payment(**change)])
         return routes.generate(body, user=user or self.maker, db=self.db)
+
+    @staticmethod
+    def name_of(reply):
+        return reply.headers["content-disposition"].split('"')[1]
+
+    def earlier(self):
+        return routes.lookup(routes.LookupIn(rows=[{"vendor_code": "100", "invoice_no": "INV/1", "amount": "5"}]),
+                             db=self.db)["rows"][0]["earlier_files"]
 
     def listing(self, user, q=""):
         return routes.files(q=q, page=1, page_size=10, user=user, db=self.db)
@@ -250,17 +258,13 @@ class RouteTests(unittest.TestCase):
         seen = routes.status(location="", user=self.maker, db=self.db)
         self.assertEqual((seen["ready"], seen["hsbc_id"]), (True, ""))
 
-    def test_a_file_is_made_recorded_and_its_code_cannot_be_used_twice(self):
+    def test_a_file_is_made_recorded_and_numbered_by_the_server(self):
         self.set_id()
         reply = self.make()
         self.assertEqual(reply.headers["content-disposition"], 'attachment; filename="RDCCHYD01.csv"')
         self.assertIn(b"H,TWC,RDCCHYD01,IN," + HSBC_ID.encode() + b",V,,Y", reply.body)
         line = self.db.query(HsbcTradepayLine).one()
         self.assertEqual((line.vendor_code, line.account_no, line.account_source), ("100", "000111222333", "erp"))
-        with self.assertRaises(HTTPException) as caught:
-            self.make()
-        self.assertEqual(caught.exception.status_code, 409)
-        self.assertIn("Use series number 2", caught.exception.detail)
         self.assertEqual(routes.status(location="HYD", user=self.maker, db=self.db)["next_series"], 2)
         found = routes.lookup(routes.LookupIn(rows=[{"vendor_code": "100", "invoice_no": "inv/1", "amount": "5"}]),
                               db=self.db)
@@ -270,13 +274,22 @@ class RouteTests(unittest.TestCase):
         self.set_id()
         made = self.make()
         with self.assertRaises(HTTPException) as caught:
-            self.make(series=2)                                        # checked before the first file existed
+            self.make()                                                # checked before the first file existed
         self.assertEqual(caught.exception.status_code, 409)
         self.assertIn("meanwhile gone into file RDCCHYD01", caught.exception.detail)
-        checked = routes.lookup(routes.LookupIn(rows=[{"vendor_code": "100", "invoice_no": "INV/1", "amount": "5"}]),
-                                db=self.db)["rows"][0]["earlier_files"]
-        second = self.make(series=2, earlier_files=checked)            # checked again and accepted
+        second = self.make(earlier_files=self.earlier())               # checked again and accepted
+        self.assertEqual(self.name_of(second), "RDCCHYD02.csv")
         self.assertNotEqual(second.body, made.body)
+
+    def test_a_number_taken_at_the_same_moment_moves_on_to_the_next_one(self):
+        self.set_id()
+        self.make()
+        checked = self.earlier()
+        with patch.object(routes, "_next_series", side_effect=[1, 2]):     # the first answer is already out of date
+            second = self.make(earlier_files=checked)
+        self.assertEqual(self.name_of(second), "RDCCHYD02.csv")
+        self.assertEqual(self.db.query(HsbcTradepayFile).count(), 2)
+        self.assertEqual(self.db.query(HsbcTradepayLine).count(), 2)
 
     def test_search_treats_percent_and_underscore_as_ordinary_characters(self):
         self.set_id()
@@ -306,7 +319,7 @@ class RouteTests(unittest.TestCase):
         routes.remove(item["id"], user=self.maker, db=self.db)
         self.assertEqual(self.listing(self.maker)["total"], 0)
         self.assertEqual(self.db.query(HsbcTradepayFile).one().is_deleted, True)     # soft deleted, kept
-        self.make()                                                                  # the code is free again
+        self.assertEqual(self.name_of(self.make()), "RDCCHYD01.csv")                 # the code is free again
         self.assertEqual(self.listing(self.maker)["total"], 1)
 
     def test_an_unreachable_erp_is_said_plainly(self):
@@ -347,7 +360,7 @@ class InputSheetTests(unittest.TestCase):
         self.assertIn("HSBC_Tradepay_Input_Template.xlsx", reply.headers["content-disposition"])
         book = openpyxl.load_workbook(io.BytesIO(reply.body))
         sheet = book["Payments"]
-        self.assertEqual([c.value for c in sheet[1]], ["Vendor Code", "Invoice No.", "Amount (net of TDS)"])
+        self.assertEqual([c.value for c in sheet[1]], ["Vendor Code *", "Invoice No. *", "Amount (net of TDS) *"])
         for cell in ("A2", "B2", "A501", "B501"):
             self.assertEqual(sheet[cell].number_format, "@", cell)
         self.refused(reply.body, "No payments were found")

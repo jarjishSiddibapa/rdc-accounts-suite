@@ -5,16 +5,18 @@ reconciled) into the items the matcher works on. ``analyse`` matches them to the
 columns:
 
     Balance as per ERP                      E   the GL balance on the cut-off date
-    Chq Issued but not clear / Negotiable   F   ERP payments (and outgoing transfers) the bank has not debited
-    Receipts Remitted                       G   ERP receipts (and incoming transfers) the bank has not credited
+    Chq Issued but not clear / Negotiable   F   ERP payments (and outgoing transfers) open in the ERP on the cut-off
+    Receipts Remitted                       G   ERP receipts (and incoming transfers) open in the ERP on the cut-off
     Receipts In Bank not in ERP             H   bank credits the ERP has no entry for
     Payments in Bank not in ERP             I   bank debits the ERP has no entry for
     Closing Balance                         J   E + F + H - G - I
     Balance as per Bank Statement           K   the statement's closing balance
     Control total                           L   K - J   (0 when everything is explained)
 
-An item the bank has already cleared (matched to a statement line) is no longer outstanding: it is left out of F / G.
-Bank lines of the "previous month" bucket (20 lakh rule) are not differences and are left out of H / I.
+F and G come from the ERP: every item still open in the ERP on the cut-off date (Negotiable payments, Remitted receipts,
+unreconciled journals / transfers), as the ERP report lists them. An item the bank has already cleared (matched to a
+statement line) but the ERP has not reconciled stays in F / G; it is shown as "cleared in bank" and is the part of the
+Control total that reconciling it in the ERP clears. Bank lines of the "previous month" bucket (20 lakh rule) are not differences and are left out of H / I.
 """
 
 from __future__ import annotations
@@ -89,21 +91,39 @@ def analyse(statement: Statement, items: list[m.ErpItem], gl_balance: float, reg
     """Match, then the Dashboard figures and everything the Bank summary and the statement sheets show."""
     result = m.match(statement.lines, items, register=register)
     f = g = 0.0
-    unmatched = []
+    open_items, unmatched = [], []
+    day_of = {x.no: x.date for x in statement.lines}
+    cleared: dict[str, dt.date | None] = {}  # open item key -> the (last) day the bank cleared it
     for it in items:
-        if it.state != m.OUTSTANDING or it.key in result.matched:
+        if it.state != m.OUTSTANDING:
             continue
-        unmatched.append(it)
+        # F and G are the ERP's own figures: every item still open in the ERP on the cut-off date, whether or not the
+        # bank has cleared it already (one the bank has cleared shows up in the Control total until it is reconciled in
+        # the ERP).
+        open_items.append(it)
+        if it.key in result.matched:
+            days = [day_of[n] for n in result.matched[it.key][0] if day_of.get(n)]
+            cleared[it.key] = max(days) if days else None
+        else:
+            unmatched.append(it)
         if it.kind == m.RECEIPT or (it.kind == m.TRANSFER and it.amount > 0):
             g += it.amount
         else:  # a payment (a negative payment, money in, takes F down) or an outgoing transfer
             f += -it.amount
+    cleared_items = [it for it in open_items if it.key in cleared]
+    cleared_in = [it for it in cleared_items if it.kind == m.RECEIPT or (it.kind == m.TRANSFER and it.amount > 0)]
+    cleared_out = [it for it in cleared_items if it not in cleared_in]
     h = round(sum(x.credit for x in statement.lines if result.tags[x.no].tag == m.T_BANK_IN), 2)
     i = round(sum(x.debit for x in statement.lines if result.tags[x.no].tag == m.T_BANK_OUT), 2)
     prev_in = round(sum(x.credit for x in statement.lines if result.tags[x.no].tag == m.T_PREV), 2)
     prev_out = round(sum(x.debit for x in statement.lines if result.tags[x.no].tag == m.T_PREV), 2)
     return {"match": result, "figures": figures(gl_balance, f, g, h, i, statement.closing),
-            "unmatched_items": unmatched, "previous": {"credits": prev_in, "debits": prev_out},
+            "open_items": open_items, "unmatched_items": unmatched, "cleared_in_bank": cleared,
+            "cleared_open": {"items": len(cleared_items),
+                             "payments": round(sum(-it.amount for it in cleared_out), 2),  # their part of F
+                             "receipts": round(sum(it.amount for it in cleared_in), 2),  # their part of G
+                             "net": round(sum(it.amount for it in cleared_items), 2)},
+            "previous": {"credits": prev_in, "debits": prev_out},
             "matched_items": sum(1 for it in items if it.key in result.matched)}
 
 

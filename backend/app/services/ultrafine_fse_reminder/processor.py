@@ -14,6 +14,8 @@ columns reusing similar wording.
 
 import html
 import logging
+import os
+import tempfile
 import math
 import re
 import zipfile
@@ -24,6 +26,7 @@ from email_validator import EmailNotValidError, validate_email
 
 from app.jobs import JobUserError
 from app.services import tabular_input
+from app.services.xlsx_formula_cache import cache_formula_values, inject_cached_values
 
 logger = logging.getLogger(__name__)
 
@@ -673,19 +676,26 @@ def build_broadcast_workbook(title: str, target_header: str, received_header: st
     style_row(2, header_fill, bold_row=True, align=center)
     ws.cell(2, 3).fill = target_fill
 
+    # each FSE's total is a live SUM of its parties' rows, the grand total a live SUM of the FSE totals
     row_num = 2
+    total_rows: list[int] = []
     for index, (fse_name, group) in enumerate(groups.items()):
         body_fill = body_fills[index % len(body_fills)]
+        first = row_num + 1
         for row in group["rows"]:
             row_num += 1
             ws.append([fse_name, row["party"], row["target"], row["received"], row["shortfall"]])
             style_row(row_num, body_fill)
         row_num += 1
-        ws.append([fse_name, f"{fse_name} Total", group["total_target"], group["total_received"], group["total_shortfall"]])
+        last = row_num - 1
+        ws.append([fse_name, f"{fse_name} Total"] + [
+            f"=SUM({c}{first}:{c}{last})" if last >= first else 0 for c in "CDE"])
         style_row(row_num, body_fill, bold_row=True, thick_border=True)
+        total_rows.append(row_num)
 
     row_num += 1
-    ws.append([None, "Grand Total", grand_total["total_target"], grand_total["total_received"], grand_total["total_shortfall"]])
+    ws.append([None, "Grand Total"] + [
+        f"=SUM({','.join(f'{c}{r}' for r in total_rows)})" if total_rows else 0 for c in "CDE"])
     style_row(row_num, grand_total_fill, bold_row=True, thick_border=True)
 
     ws.column_dimensions["A"].width = 20
@@ -695,6 +705,11 @@ def build_broadcast_workbook(title: str, target_header: str, received_header: st
     ws.column_dimensions["E"].width = 14
     ws.freeze_panes = "A3"
 
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    return buffer.getvalue()
+    # the formulas' results are saved with them, so the attachment shows its totals even in Protected View
+    cached = cache_formula_values(wb)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "fse.xlsx")
+        wb.save(path)
+        inject_cached_values(path, cached)
+        with open(path, "rb") as fh:
+            return fh.read()

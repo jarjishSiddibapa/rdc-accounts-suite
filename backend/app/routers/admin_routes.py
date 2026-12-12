@@ -1,5 +1,6 @@
 """Admin-only user management routes."""
 
+import re
 import json
 import logging
 from typing import Literal
@@ -95,8 +96,19 @@ class ApplicationCompanyBody(BaseModel):
     company: Literal["RDC", "Ultrafine"]
 
 
+def format_collaborators(value: str) -> str:
+    """"priya  shah,amit rao" -> "Priya Shah, Amit Rao". Only a word typed all in small letters is given a
+    capital, so names such as McDonald or DSouza stay as typed."""
+    names = []
+    for part in re.split(r"[,;&]", value):
+        words = [word[0].upper() + word[1:] if word == word.lower() else word for word in part.split()]
+        if words:
+            names.append(" ".join(words))
+    return ", ".join(names)
+
+
 class ApplicationCollaboratorBody(BaseModel):
-    # Empty/whitespace-only clears the credit back to "Made by Jarjish" alone.
+    # One or more names, comma separated. Empty clears the credit back to "Made with love by Jarjish" alone.
     collaborator: str | None = None
 
     @field_validator("collaborator")
@@ -104,8 +116,10 @@ class ApplicationCollaboratorBody(BaseModel):
     def normalize_collaborator(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        trimmed = value.strip()
-        return trimmed or None
+        names = format_collaborators(value)
+        if len(names) > 255:
+            raise ValueError("The collaborator names are too long (255 characters at most)")
+        return names or None
 
 
 class ActiveBody(BaseModel):
@@ -229,7 +243,7 @@ def list_application_credits(
     _user: User = Depends(auth.get_current_user),
 ):
     """Footer data for every logged-in user (not admin-only): each active
-    app's collaborator, so the footer can read 'Made by Jarjish & {name}'
+    app's collaborators, so the footer can read 'Made with love by Jarjish & {names}'
     on that app's own page instead of the suite-wide default."""
     applications = (
         db.query(Application)

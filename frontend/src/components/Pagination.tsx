@@ -94,7 +94,7 @@ export function Pagination({
                 className={cn(
                   'grid h-9 min-w-9 place-items-center rounded-[0.625rem] px-2 text-xs font-semibold transition',
                   item === page
-                    ? 'bg-accent text-white shadow-[0_8px_18px_-12px_color-mix(in_oklab,var(--color-accent)_75%,transparent)] dark:bg-accent-2'
+                    ? 'bg-accent-soft text-accent-soft-ink shadow-[0_8px_18px_-12px_color-mix(in_oklab,var(--color-accent)_60%,transparent)]'
                     : 'text-ink-dim hover:bg-bg-soft hover:text-ink',
                 )}
               >

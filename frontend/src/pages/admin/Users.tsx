@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Archive, Building2, Filter, KeyRound, Plus, Power, RotateCcw, ShieldCheck, UserRoundPen } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
+import { CreditLine } from '@/components/CreditLine'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { Modal } from '@/components/Modal'
@@ -847,7 +848,7 @@ export default function Users() {
                       </span>
                       <span
                         className={cn(
-                          'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wide uppercase',
+                          'shrink-0 rounded-full px-2.5 py-1 text-xs font-bold tracking-wide uppercase',
                           'bg-accent/10 text-accent',
                         )}
                       >
@@ -887,8 +888,9 @@ export default function Users() {
                 <p className="text-sm font-semibold text-ink">Company ownership &amp; footer credit</p>
                 <p className="mt-1 text-xs leading-5 text-ink-dim">
                   Classify each application as RDC or Ultrafine, and credit who it was built with. Its footer
-                  always reads &ldquo;Made by Jarjish&rdquo;, plus that name if set. Changes save immediately and are
-                  available only to administrators.
+                  always reads &ldquo;Made with love by Jarjish&rdquo; (with a pink heart), plus those names if set.
+                  Type first and last name, with a comma between people. Changes save immediately and are available
+                  only to administrators.
                 </p>
               </div>
             </div>
@@ -925,22 +927,31 @@ export default function Users() {
             ) : (
               <div className="divide-y divide-border/80">
                 {visibleCatalogApps.map((app) => (
-                  <div key={app.key} className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-ink">{app.label}</p>
+                  <div key={app.key} className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center">
+                    <div className="min-w-0 sm:basis-full">
+                      <p className="text-sm font-semibold text-ink">{app.label}</p>
                       <p className="mt-0.5 truncate text-xs text-ink-faint">{app.key}</p>
+                      {app.collaborator && (
+                        <p className="mt-1 text-xs text-ink-dim">
+                          <CreditLine collaborator={app.collaborator} />
+                        </p>
+                      )}
                     </div>
-                    <label className="flex shrink-0 items-center gap-2 text-xs text-ink-dim">
-                      <span>Made with</span>
+                    <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-ink-dim">
+                      <span>Collaborators</span>
                       <input
                         key={`${app.key}-${app.collaborator ?? ''}`}
                         type="text"
                         defaultValue={app.collaborator ?? ''}
                         onBlur={(event) => void handleCollaboratorChange(app.key, event.target.value)}
                         disabled={collaboratorSavingKey === app.key}
-                        placeholder="Collaborator name"
-                        aria-label={`Collaborator credited alongside Jarjish for ${app.label}`}
-                        className="field-control min-w-40 py-2 text-sm"
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') event.currentTarget.blur()
+                        }}
+                        maxLength={255}
+                        placeholder="First Last, First Last"
+                        aria-label={`Collaborators credited alongside Jarjish for ${app.label}`}
+                        className="field-control min-w-0 flex-1 py-2 text-sm"
                       />
                     </label>
                     <label className="flex shrink-0 items-center gap-2 text-xs text-ink-dim">

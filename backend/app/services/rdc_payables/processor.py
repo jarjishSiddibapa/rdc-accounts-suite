@@ -30,6 +30,8 @@ METADATA_TR_CLASSES = {"c2", "c31", "c32", "c35", "c36"}
 # locale; negative numbers automatically get a leading "-" since only one
 # (positive) format section is given.
 _INDIAN_INT_FMT = "#,##,##0"
+# a total that is zero still holds its formula; this format shows it as "-" (and any other figure as a number)
+_INDIAN_INT_DASH_FMT = '#,##,##0;-#,##,##0;"-"'
 
 # Below this size the file is parsed on the main process — spawning workers
 # costs more than it saves for small reports. Above it, parsing is split
@@ -1068,7 +1070,7 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
                                     "num_format": _INDIAN_INT_FMT, "valign": "vcenter",
                                     "align": "center", "font_size": 10})
         # Shared dash format for zero values (no background = white)
-        dash_fmt_p = wb.add_format({"border": 1, "border_color": "#000000",
+        dash_fmt_p = wb.add_format({"num_format": _INDIAN_INT_DASH_FMT, "border": 1, "border_color": "#000000",
                                      "align": "center", "valign": "vcenter",
                                      "font_color": "#999999", "font_size": 10})
         # Bold variants used for the "Grand Total" column and the "Total"
@@ -1077,7 +1079,7 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
         num_fmt_p_bold = wb.add_format({"border": 1, "border_color": "#000000",
                                          "num_format": _INDIAN_INT_FMT, "valign": "vcenter",
                                          "align": "center", "bold": True, "font_size": 10})
-        dash_fmt_p_bold = wb.add_format({"border": 1, "border_color": "#000000",
+        dash_fmt_p_bold = wb.add_format({"num_format": _INDIAN_INT_DASH_FMT, "border": 1, "border_color": "#000000",
                                           "align": "center", "valign": "vcenter",
                                           "font_color": "#999999", "bold": True,
                                           "font_size": 10})
@@ -1091,19 +1093,17 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
                                       "bold": True, "bg_color": "#E7E6E6",
                                       "num_format": _INDIAN_INT_FMT, "valign": "vcenter",
                                       "align": "center", "font_size": 10})
-        sub_dsh_fmt = wb.add_format({"border": 1, "border_color": "#000000",
+        sub_dsh_fmt = wb.add_format({"num_format": _INDIAN_INT_DASH_FMT, "border": 1, "border_color": "#000000",
                                       "bold": True, "bg_color": "#E7E6E6",
                                       "align": "center", "valign": "vcenter",
                                       "font_color": "#999999", "font_size": 10})
 
         def _sub_write(row_i, col_i, value, first_row, last_row):
-            if value == 0.0:
-                ws_piv.write(row_i, col_i, "-", sub_dsh_fmt)
-            else:
-                cell_range = (f"{xl_rowcol_to_cell(first_row, col_i)}:"
-                               f"{xl_rowcol_to_cell(last_row, col_i)}")
-                ws_piv.write_formula(row_i, col_i, f"=SUBTOTAL(9,{cell_range})",
-                                      sub_num_fmt, value)
+            # always the live formula; a zero shows as "-" through the dash format's number format
+            cell_range = (f"{xl_rowcol_to_cell(first_row, col_i)}:"
+                           f"{xl_rowcol_to_cell(last_row, col_i)}")
+            ws_piv.write_formula(row_i, col_i, f"=SUBTOTAL(9,{cell_range})",
+                                  sub_dsh_fmt if value == 0.0 else sub_num_fmt, value)
 
         def _piv_write(ws_p, row_i, col_i, value, fmt_nonzero=num_fmt_p, fmt_dash=dash_fmt_p):
             """Write a numeric pivot cell; replace exactly-zero with '-'."""
@@ -1118,11 +1118,8 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
             LE30 over every LE30 column), instead of the pre-computed value
             - so it recalculates in Excel exactly like the region subtotal
             and GRAND TOTAL rows already do."""
-            if value == 0.0:
-                ws_p.write(row_i, col_i, "-", fmt_dash)
-            else:
-                ws_p.write_formula(row_i, col_i, f"=SUM({','.join(cell_refs)})",
-                                    fmt_nonzero, value)
+            ws_p.write_formula(row_i, col_i, f"=SUM({','.join(cell_refs)})",
+                                fmt_dash if value == 0.0 else fmt_nonzero, value)
 
         # ── Worksheet layout ──────────────────────────────────────────────────
         last_col = 3 + len(TX_ORDER) * 2 + 2 - 1   # = 14
@@ -1213,16 +1210,13 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
 
         g_lbl = _gfmt({"align": "center"})
         g_num = _gfmt({"num_format": _INDIAN_INT_FMT, "align": "center"})
-        g_dsh = _gfmt({"align": "center"})
+        g_dsh = _gfmt({"align": "center", "num_format": _INDIAN_INT_DASH_FMT})
 
         def _gtot_write(col_i, value, num_fmt, dash_fmt):
-            if value == 0.0:
-                ws_piv.write(gr, col_i, "-", dash_fmt)
-            else:
-                cell_range = (f"{xl_rowcol_to_cell(2, col_i)}:"
-                               f"{xl_rowcol_to_cell(gr - 1, col_i)}")
-                ws_piv.write_formula(gr, col_i, f"=SUBTOTAL(9,{cell_range})",
-                                      num_fmt, value)
+            cell_range = (f"{xl_rowcol_to_cell(2, col_i)}:"
+                           f"{xl_rowcol_to_cell(gr - 1, col_i)}")
+            ws_piv.write_formula(gr, col_i, f"=SUBTOTAL(9,{cell_range})",
+                                  dash_fmt if value == 0.0 else num_fmt, value)
 
         ws_piv.merge_range(gr, 0, gr, 1, "GRAND TOTAL", g_lbl)
         _gtot_write(2, sum(d["Grand Total"] for _, _, d in piv_rows), g_num, g_dsh)

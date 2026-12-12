@@ -197,6 +197,23 @@ Statuses in the report: **Downloaded**; **Not found in DMS**; **Not downloaded -
 than "Documents per invoice" have the number, for example 001 from many vendors: put the vendor name in column B and
 run it again); **Download failed** (with the reason). One run goes at a time on the server; a second one waits.
 
+**Vendor list.** A list whose headings have a GSTIN and/or a vendor name but no invoice number column (for example
+"Supplier's GSTIN", "Supplier's Legal Name", "Invoices required") is read as a vendor list; the page says which kind
+it found. Each vendor is searched in the DMS by GSTIN and by name (the whole name as a phrase and its first two
+words, and its first word alone when those find none of its documents). A document is kept when the DMS finds the GSTIN in it, or
+when its Vendor Name in the DMS is the vendor's name read loosely: Private/Pvt, Limited/Ltd, Company/Co and M/s are
+ignored, short forms such as Engg, Inds, Intl count as the full word, spaces and punctuation do not matter, one typing
+slip in five letters is allowed, and a shortened form of at least two words is accepted.
+"Invoices required" says how many: **All invoices** (or blank) downloads all of them; **Sample invoices 5 for each
+F.Year** downloads 5 spread over each financial year (April to March) by the document's date in the DMS. Financial
+years written in the list (such as 21-22, 22-23) limit the run to those years. The zip has one folder per vendor,
+named "Vendor name - GSTIN". The report's Vendors sheet gives, per vendor, how many of its documents the DMS holds,
+the names they are under in the DMS (with counts, so a match under another name shows), how many per financial year,
+how many were downloaded per year, what was searched, and notes; the Documents sheet lists every file with its DMS
+date, financial year, Vendor Name in the DMS, whether that is the same name as your list or another one (highlighted),
+and why it was taken as the vendor's. Statuses: **Downloaded**, **Partly downloaded**, **Not found in DMS**, **None in
+the years asked**, **Download failed**.
+
 ### RDC HUNDI number & Party Name Separator
 
 Fills in the bank statement itself: on every NEFT and FT row, the party name goes into **Bank Party Name** and the
@@ -231,6 +248,11 @@ otherwise **Run a reconciliation**.
 **Dashboard tab.** Shows the last Dashboard that anyone generated: when and by whom, the totals, the bank-by-bank table
 (balance as per ERP, cheques issued but not clear, receipts remitted, receipts and payments in bank not in ERP, closing
 balance, balance as per bank statement, control total) and a short summary for every bank.
+
+*Chq Issued but not clear / Negotiable* and *Receipts Remitted* are the ERP's own figures: every payment and receipt
+still open (not reconciled) in the ERP on the cut-off date. If the bank statement shows the bank has already cleared one
+of them, it still counts there, is marked with the date the bank cleared it, and makes up part of the control total
+until it is reconciled in the ERP (the bank's summary says how much).
 
 - **Company-wide reco (Excel)**: one workbook for the whole company. It has the Dashboard, a **Bank status** sheet (each
   bank's status, control total and warnings), and one sheet per Dashboard column listing **every open item of every
@@ -290,6 +312,37 @@ statement, a transfer's bank line is matched by amount and date, using the trans
 number in the bank narration to tell look-alike transfers apart; the statement sheets name the transfer
 ("Bank transfer 7365: HSBC TO CC"). An unmatched bank line with the same amount as a transfer of the register (for
 example one not yet settled) carries a note on **In bank not in ERP**.
+
+## RDC Customer Balance Reminder
+
+Sends customers a statement of what they owe, read straight from the ERP (read only). No Excel file of customer codes
+is needed.
+
+1. **Who to remind.** Type part of a customer name, group or code and pick from the list. Pick a **whole group** for one
+   combined reminder. **Paste codes** takes a column of codes copied from Excel. **Save as list** keeps the picks (with
+   their extra Cc) under a name that everyone with this application can load again.
+2. **Options.** The **as on date** (today or earlier), a **Cc on every mail**, one mail per group or per customer, and
+   whether each customer's own PDF is attached beside the group statement.
+3. **Build preview.** Nothing is mailed. Each reminder shows its net outstanding, overdue amount, To, Cc and any notes
+   (no e-mail in the ERP, an inactive account, a sales person who has left). The first row is open already: an open
+   row shows a small picture of the first page of its PDF (click it to read the whole statement), lets you change To
+   and Cc, see the mail exactly as it will go, or download the statement. **Excel** and **PDFs (zip)** download
+   everything.
+4. **Send.** Tick the reminders and press **Send**, then confirm. **Test to me** sends one reminder to your own address
+   only, marked [TEST]. A preview can be sent once; build a new one to send again. A preview is kept for a day.
+
+**How the figures are worked out.** To is the customer's e-mail in the ERP; Cc is the sales person's e-mail from HR
+(and any Cc you add). Outstanding is the open invoices, credit and debit memos; unapplied receipts are shown
+separately and taken off to give the net outstanding. Days are counted from the invoice date; an item is overdue when
+those days are more than the customer's payment term. For an earlier date the balances are the ones that stood on
+that date. A reminder with nothing to collect is shown but not ticked. If the PDFs of a group are too large for one
+Gmail message, the group statement (which lists every item) goes alone.
+
+## Credit line
+
+Every page ends with "Made with love by Jarjish", with a pink heart. An administrator can add collaborators to an
+application under **Users → Application catalogue**: type first and last name, with a comma between people, and press
+Enter. That application's pages then read "... by Jarjish & First Last, First Last".
 
 ## IOCL monitor
 

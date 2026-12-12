@@ -35,6 +35,7 @@ control access, mappings, email defaults, automation, audit history, and recover
 | Trial Balance Location Wise | Converts and reviews trial-balance data by location | Excel files |
 | Ultrafine GSTR-2B Report Generator | Validates and combines GSTR-2B exports | Excel files |
 | Unapplied Receipts Report Generator | Enriches receipts with live location and comment data | Oracle ERP |
+| RDC Customer Balance Reminder | Search customers or groups in the ERP, pick the date, check each reminder, its figures and statement PDFs, then mail customers with their sales persons in Cc | Oracle ERP + PDF + Excel + SMTP |
 | Ultrafine Balance Confirmation | Prepares and sends customer balance confirmations | Excel + SMTP |
 | Ultrafine Payment Reminder | Prepares and sends controlled payment reminders | Excel + SMTP |
 | GST Invoice Number Adder | Enriches GST workbooks with invoice numbers | Oracle ERP |
@@ -45,7 +46,7 @@ control access, mappings, email defaults, automation, audit history, and recover
 | Ultrafine Trial Balance Formatter | Reproduces the approved Ultrafine trial-balance layout from a raw Tally export | Excel files |
 | RDC HSBC Tradepay CSV Generation | Turns vendor code, invoice number, and amount into the bank's HSBC TradePay upload file | Oracle ERP + CSV |
 | RDC Sales Invoice Generator | Draws GST sales invoice PDFs for chosen invoice numbers, customer codes or customer names inside a period, with a status report | Oracle ERP + PDF (no Word) |
-| DMS Invoice Downloader | Downloads the DMS documents of an Excel list of invoice numbers, with a found / not found report | DMS (KRYSTAL) via headless browser |
+| DMS Invoice Downloader | Downloads DMS documents for an Excel list of invoice numbers (one folder) or of vendors (a folder per vendor, all or samples per financial year), with a report | DMS (KRYSTAL) via headless browser |
 
 The DMS Downloader and IT POs Lookup are retired and intentionally excluded
 from the catalogue.

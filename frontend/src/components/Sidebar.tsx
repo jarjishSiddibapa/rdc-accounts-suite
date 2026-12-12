@@ -209,7 +209,7 @@ export function Sidebar({
             <p className="truncate font-display text-sm font-bold tracking-tight text-ink">
               RDC Accounts Suite
             </p>
-            <p className="mt-0.5 truncate text-[11px] font-medium text-ink-faint">
+            <p className="mt-0.5 truncate text-xs font-medium text-ink-faint">
               Accounts operations
             </p>
           </div>
@@ -362,8 +362,8 @@ function SidebarLink({
           <Icon className="relative h-4 w-4 shrink-0" strokeWidth={1.9} />
           <span
             className={cn(
-              'relative truncate whitespace-nowrap transition-opacity duration-200',
-              collapsed && 'xl:w-0 xl:overflow-hidden xl:opacity-0',
+              'relative line-clamp-2 leading-snug transition-opacity duration-200',
+              collapsed && 'xl:w-0 xl:overflow-hidden xl:whitespace-nowrap xl:opacity-0',
             )}
           >
             {item.label}

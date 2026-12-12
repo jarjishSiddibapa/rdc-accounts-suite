@@ -9,6 +9,7 @@ document's id, its class and the form's CSRF value (the portal's own Download bu
 from __future__ import annotations
 
 import io
+import logging
 import re
 import threading
 import time
@@ -18,6 +19,8 @@ from dataclasses import dataclass, field
 from urllib.parse import quote, urljoin
 
 import lxml.html
+
+log = logging.getLogger(__name__)
 
 DEFAULT_URL = "https://dms.rdc.in/"
 
@@ -36,6 +39,8 @@ class PortalGone(PortalError):
 SIGN_IN_LIMIT = 240
 STEP_LIMIT = 180
 CLOSE_LIMIT = 60
+# The DMS signs a session out by itself after 15 minutes: a run signs out and in again before that, between steps.
+RENEW_AFTER = 12 * 60
 
 
 class _Watchdog:
@@ -112,6 +117,19 @@ def _text(el) -> str:
     return re.sub(r"\s+", " ", el.text_content() or "").strip()
 
 
+_CSRF_IN_PAGE = (re.compile(r"""name=["']_CSRF_["'][^>]*?value=["']([^"']+)""", re.IGNORECASE),
+                 re.compile(r"""value=["']([^"']+)["'][^>]*?name=["']_CSRF_["']""", re.IGNORECASE))
+
+
+def page_csrf(html: str) -> str:
+    """The _CSRF_ value a DMS page carries ("" when none)."""
+    for pattern in _CSRF_IN_PAGE:
+        m = pattern.search(html or "")
+        if m:
+            return m.group(1)
+    return ""
+
+
 def parse_search(html: str) -> tuple[int | None, list[Hit]]:
     """-> (the count the page says it found, the document rows on the page)."""
     doc = lxml.html.fromstring(html or "<html></html>")
@@ -142,6 +160,26 @@ def parse_search(html: str) -> tuple[int | None, list[Hit]]:
     return count, hits
 
 
+_NEXT_TEXT = re.compile(r"^(next|next page|›|»|>|>>|→)$", re.IGNORECASE)
+
+
+def next_page(html: str) -> str | None:
+    """The address of the next page of search results, when the page has a usable "Next" link; else None."""
+    doc = lxml.html.fromstring(html or "<html></html>")
+    for a in doc.iter("a"):
+        href = (a.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript")):
+            continue
+        parent = a.getparent()
+        classes = (a.get("class") or "") + " " + ((parent.get("class") or "") if parent is not None else "")
+        if "disabled" in classes.lower():
+            continue
+        label = _text(a) or (a.get("title") or a.get("aria-label") or "")
+        if (a.get("rel") or "").lower() == "next" or _NEXT_TEXT.match(label.strip()):
+            return href
+    return None
+
+
 def unpack(data: bytes, content_type: str, fallback_name: str) -> list[tuple[str, bytes]]:
     """The files of one download: the zip's members, or the answer itself when the portal sent the file directly."""
     if data[:2] == b"PK":
@@ -168,6 +206,10 @@ class Portal:
         self.user_id, self.password, self.login_timeout = user_id, password, login_timeout
         self._pw = self._browser = self._context = self.page = None
         self._watchdog: _Watchdog | None = None
+        self.last_address, self.last_html = self.url, ""     # the last search page read (kept for troubleshooting)
+        self.csrf = ""                       # the _CSRF_ value of the newest DMS page: the only one it accepts
+        self._was_in = False                 # signed in: the DMS now holds this ID until it is signed out
+        self.signed_out: bool | None = None  # after close: was the sign-out confirmed by the DMS?
 
     def _driver_pid(self) -> int | None:
         try:
@@ -221,6 +263,7 @@ class Portal:
             try:
                 with self._limit(SIGN_IN_LIMIT, "signing in"):
                     _login(self.page, self.user_id, self.password, self.login_timeout)
+                self._was_in = True
             except RuntimeError as exc:
                 text = str(exc)
                 if text.startswith(ACCOUNT_IN_USE_ERROR_PREFIX):
@@ -260,9 +303,13 @@ class Portal:
                     try:
                         page = self._context.new_page()
                         page.goto(self.url, wait_until="domcontentloaded", timeout=15_000)
-                        _logout(page)
+                        signed_out = _logout(page)
                     except Exception:
                         pass
+                self.signed_out = signed_out
+                if self._was_in and not signed_out:
+                    log.warning("DMS sign-out for %s could not be confirmed: the ID may stay locked for a while",
+                                self.user_id)
         except Exception:
             pass
         finally:
@@ -297,19 +344,169 @@ class Portal:
         except Exception as exc:
             raise PortalGone(f"The browser on the server stopped while {doing} ({type(exc).__name__}).") from exc
 
-    def search(self, text: str) -> tuple[int | None, list[Hit]]:
-        response = self._call(STEP_LIMIT, "searching", lambda: self.page.request.get(
-            urljoin(self.url, "console/search?txtSearch=" + quote(text, safe="")), timeout=60_000))
+    def _get_page(self, address: str) -> str:
+        response = self._call(STEP_LIMIT, "searching", lambda: self.page.request.get(address, timeout=60_000))
         if response.status != 200:
             raise PortalError(f"The DMS search answered HTTP {response.status}")
         if self._signed_out(response):
             raise PortalError("The DMS ended the session (signed out) during the run")
-        return parse_search(self._call(STEP_LIMIT, "searching", response.text))
+        self.last_address = response.url or address
+        html = self._call(STEP_LIMIT, "searching", response.text)
+        # the newest page's value, or none: a page without one (a search that found nothing) still replaces the
+        # value the DMS accepts, so the one held before is stale (Session.download then reads a page with results)
+        self.csrf = page_csrf(html)
+        return html
+
+    def search(self, text: str) -> tuple[int | None, list[Hit]]:
+        html = self._get_page(urljoin(self.url, "console/search?txtSearch=" + quote(text, safe="")))
+        self.last_html = html
+        return parse_search(html)
+
+    def search_all(self, text: str, limit: int = 5000, pause: float = 0.25) -> tuple[int | None, list[Hit], int]:
+        """Every result of a search, following the result pages' "Next" links. -> (count the DMS says it found,
+        the documents, pages read)."""
+        html = self._get_page(urljoin(self.url, "console/search?txtSearch=" + quote(text, safe="")))
+        self.last_html = html
+        count, hits = parse_search(html)
+        seen = {h.doc_id for h in hits}
+        pages, visited = 1, {self.last_address}
+        while len(hits) < limit and (count is None or len(hits) < count):
+            link = next_page(html)
+            if not link:
+                break
+            address = urljoin(self.last_address, link)
+            if address in visited:
+                break
+            visited.add(address)
+            time.sleep(pause)
+            html = self._get_page(address)
+            _, more = parse_search(html)
+            fresh = [h for h in more if h.doc_id not in seen]
+            if not fresh:
+                break
+            seen.update(h.doc_id for h in fresh)
+            hits.extend(fresh)
+            pages += 1
+        return count, hits[:limit], pages
 
     def download(self, hit: Hit) -> list[tuple[str, bytes]]:
+        # the DMS accepts only the _CSRF_ value of its newest page: a document found by an earlier search (or on an
+        # earlier result page) is fetched with the current value, not the one on the page it was found on
+        token = self.csrf or hit.csrf
         response = self._call(STEP_LIMIT, "downloading", lambda: self.page.request.post(
             urljoin(self.url, "console/bulkdownload"),
-            form={"chkDocumentId": hit.doc_id, "_CSRF_": hit.csrf, "classid": hit.class_id}, timeout=120_000))
+            form={"chkDocumentId": hit.doc_id, "_CSRF_": token, "classid": hit.class_id}, timeout=120_000))
         if response.status != 200:
             raise PortalError(f"the DMS answered HTTP {response.status}")
+        if self._signed_out(response):
+            raise PortalError("The DMS ended the session (signed out) during the run")
         return unpack(self._call(STEP_LIMIT, "downloading", response.body), response.headers.get("content-type", ""), hit.file_name)
+
+
+class Session:
+    """A DMS sign-in that renews itself for a long run.
+
+    The DMS signs a session out by itself after 15 minutes, so before a step (a search or a download) on a session
+    older than `renew_after` seconds this signs out (confirmed, see Portal.close) and signs in again, and goes on.
+    If the DMS ends a session early anyway, it signs in again and repeats that step once. A download needs the
+    _CSRF_ value of the session's newest page (Portal.download uses it): a new session that has read no page yet
+    reads the last search's first page first. Use like a Portal."""
+
+    def __init__(self, url: str, user_id: str, password: str, factory=None, renew_after: float = RENEW_AFTER,
+                 clock=time.monotonic):
+        self.url, self.user_id, self._password = url, user_id, password
+        self._factory = factory or Portal
+        self.renew_after, self._clock = renew_after, clock
+        self.portal = None
+        self._since = 0.0
+        self.sign_ins = 0
+        self.sign_outs: list[bool | None] = []      # per closed session: sign-out confirmed by the DMS?
+        self._last_query = ""
+        self._hits_query = ""                       # the last search that found something
+
+    # -- signing in and out ----------------------------------------------------------------------------------
+    def _open(self) -> None:
+        p = self._factory(self.url, self.user_id, self._password)
+        p.__enter__()
+        self.portal, self._since = p, self._clock()
+        self.sign_ins += 1
+
+    def _close(self) -> None:
+        p, self.portal = self.portal, None
+        if p is not None:
+            try:
+                p.__exit__(None, None, None)
+            finally:
+                self.sign_outs.append(getattr(p, "signed_out", None))
+
+    def renew(self) -> None:
+        self._close()
+        self._open()
+
+    def __enter__(self):
+        self._open()
+        return self
+
+    def __exit__(self, *exc):
+        self._close()
+
+    @property
+    def signed_out(self) -> bool | None:
+        """Every session of the run was signed out, as far as the DMS confirmed (None: not known)."""
+        known = [s for s in self.sign_outs if s is not None]
+        return all(known) if known else None
+
+    @property
+    def last_html(self) -> str:
+        return getattr(self.portal, "last_html", "")
+
+    # -- steps -------------------------------------------------------------------------------------------------
+    def _step(self, fn):
+        if self._clock() - self._since >= self.renew_after:
+            self.renew()
+        try:
+            return fn(self.portal)
+        except PortalGone:
+            raise
+        except PortalError as exc:
+            if "ended the session" not in str(exc):
+                raise
+            self.renew()                             # the DMS ended it before our renewal: sign in again, once
+            return fn(self.portal)
+
+    def _noted(self, text: str, result):
+        if result[1]:
+            self._hits_query = text
+        return result
+
+    def search(self, text: str):
+        self._last_query = text
+        return self._noted(text, self._step(lambda p: p.search(text)))
+
+    def search_all(self, text: str, limit: int = 5000, pause: float = 0.25):
+        self._last_query = text
+        return self._noted(text, self._step(lambda p: p.search_all(text, limit=limit, pause=pause)))
+
+    def _fresh_page(self, p) -> None:
+        """Read a result page, so the session holds the _CSRF_ value of a page with results on it: a search that
+        found nothing gives a page without one, yet the DMS still takes it as the newest page."""
+        query = self._hits_query or self._last_query
+        if query:
+            p.search(query)
+
+    def download(self, hit: Hit):
+        def go(p):
+            # a session signed in since the document was found has read no page yet, so it holds no _CSRF_ value
+            # the DMS would accept: read one before downloading
+            if hasattr(p, "csrf") and not p.csrf:
+                self._fresh_page(p)
+            try:
+                return p.download(hit)
+            except PortalGone:
+                raise
+            except PortalError as exc:
+                if "HTTP 401" not in str(exc) and "HTTP 403" not in str(exc):
+                    raise
+                self._fresh_page(p)              # the value held was stale (e.g. a search since found nothing)
+                return p.download(hit)
+        return self._step(go)

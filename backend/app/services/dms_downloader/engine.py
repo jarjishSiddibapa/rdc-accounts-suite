@@ -14,7 +14,7 @@ from pathlib import Path
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from .portal import Hit, Portal, PortalError, PortalGone
+from .portal import Hit, Portal, PortalError, PortalGone, Session
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,7 @@ def run(spec: dict, password: str, output_path: str, report_path: str, progress=
     progress(0.02, "Signing in to the DMS")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         try:
-            with portal_factory(spec["url"], spec["user_id"], password) as portal:
+            with Session(spec["url"], spec["user_id"], password, factory=portal_factory) as portal:
                 for i, r in enumerate(rows):
                     if cancelled():
                         from app.jobs import JobCancelled

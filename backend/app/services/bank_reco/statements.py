@@ -379,8 +379,10 @@ def _read_hdfc(path: Path) -> Statement:
         st.lines.append(Line(0, d, _text(_cell(grid, r, c_desc)), _text(_cell(grid, r, c_ref)),
                              abs(amt) if flag == "D" else 0.0, abs(amt) if flag == "C" else 0.0,
                              parse_amount(_cell(grid, r, c_bal)), _time_of(_cell(grid, r, c_date))))
-    # HDFC lists the newest line first, and lines within one second keep the bank's own order
-    return _finish(st, True, closing, opening, "HDFC statement")
+    # HDFC's downloads differ: the "HDFC CC" export lists the newest line first, the "Accountstmt_..." export the
+    # oldest first. The order is read from the lines' own dates and times; lines of one day are put in the bank's
+    # booking order by their running balance when stored.
+    return _finish(st, _newest_first(st.lines), closing, opening, "HDFC statement")
 
 
 def _read_hsbc(path: Path) -> Statement:

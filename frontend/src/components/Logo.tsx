@@ -4,7 +4,8 @@ interface LogoMarkProps {
   className?: string
   /** Fill of the rounded tile. The default follows the theme accent. */
   tileClassName?: string
-  /** Colour of the "R" itself (white on the accent tile by default). */
+  /** Colour of the "R" itself (by default the text colour that reads on the accent tile: white in the light
+   *  theme, deep teal on the dark theme's pastel tile). */
   glyphColor?: string
 }
 
@@ -14,7 +15,7 @@ interface LogoMarkProps {
  * shadow - so it stays crisp at 16px in the browser tab and at 48px on the
  * sign-in page. The same drawing is public/favicon.svg.
  */
-export function LogoMark({ className, tileClassName = 'fill-accent dark:fill-accent-2', glyphColor = '#fff' }: LogoMarkProps) {
+export function LogoMark({ className, tileClassName = 'fill-accent dark:fill-accent-2', glyphColor = 'var(--color-accent-ink)' }: LogoMarkProps) {
   return (
     <svg
       viewBox="0 0 64 64"

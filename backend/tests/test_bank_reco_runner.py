@@ -47,7 +47,7 @@ class FakeErp:
         ]
 
 
-def fake_gather(erp, prog, account, cutoff, from_date=None, statement=None, account_row=None):
+def fake_gather(erp, prog, account, cutoff, from_date=None, statement=None, account_row=None, last_event=None):
     """What engine.gather returns for the made-up ERP of the tests (see the scenario in the test)."""
     pay = lambda n, day, amt: {"C_AP_PAYMENT_NUMBER": n, "C_AP_PAYMENT_DATE": _d(day), "C_AP_GL_DATE": _d(day),
                                "C_AP_AMOUNT": amt, "C_AP_SUPPLIER_NAME": "Supplier"}
@@ -83,9 +83,10 @@ class RunnerTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
-        self._erp, self._gather = engine.Erp, engine.gather
-        engine.Erp, engine.gather = FakeErp, fake_gather
-        self.addCleanup(lambda: (setattr(engine, "Erp", self._erp), setattr(engine, "gather", self._gather)))
+        self._erp, self._gather, self._last = engine.Erp, engine.gather, engine.read_last_event
+        engine.Erp, engine.gather, engine.read_last_event = FakeErp, fake_gather, lambda erp, cutoff: 4242
+        self.addCleanup(lambda: (setattr(engine, "Erp", self._erp), setattr(engine, "gather", self._gather),
+                                 setattr(engine, "read_last_event", self._last)))
         self.stmt = self.dir / "one.csv"
         self.stmt.write_text(STATEMENT, encoding="utf-8")
         self.banks = [
@@ -97,13 +98,18 @@ class RunnerTest(unittest.TestCase):
     def run_it(self, banks, statements):
         return runner.run_banks(None, banks, statements, CUTOFF, self.dir / "out")
 
-    def test_one_bank_with_its_statement_is_fully_explained(self):
+    def test_one_bank_with_its_statement(self):
         res = self.run_it(self.banks[:1], {1: {"path": self.stmt, "name": "one.csv"}})
         f = res["banks"][0]["figures"]
-        self.assertEqual((f["erp"], f["negotiable"], f["remitted"]), (1032000.0, 7000.0, 9000.0))
+        # F and G are the ERP's own figures: every item open in the ERP, also the two the bank has already cleared
+        self.assertEqual((f["erp"], f["negotiable"], f["remitted"]), (1032000.0, 27000.0, 59000.0))
         self.assertEqual((f["bank_receipts"], f["bank_payments"]), (3000.0, 500.0))
-        self.assertEqual((f["closing"], f["statement"], f["control"]), (1032500.0, 1032500.0, 0.0))
-        self.assertTrue(res["banks"][0]["control"]["ok"])
+        # 1,032,000 + 27,000 + 3,000 - 59,000 - 500; the 30,000 left is the cleared receipt 50,000 - cleared cheque 20,000
+        self.assertEqual((f["closing"], f["statement"], f["control"]), (1002500.0, 1032500.0, 30000.0))
+        self.assertTrue(res["banks"][0]["control"]["ok"])  # every statement line is still accounted for
+        self.assertTrue(any("2 items still open in the ERP are already cleared" in w and "30,000.00" in w
+                            for w in res["banks"][0]["warnings"]))
+        self.assertEqual(res["banks"][0]["unmatched"][0][1:], (2, 27000.0))
         # one bank: its own workbook is the download, with the Dashboard as its first sheet
         self.assertTrue(res["download_filename"].endswith(".xlsx"))
         wb = openpyxl.load_workbook(res["output_path"])
@@ -164,6 +170,12 @@ class RunnerTest(unittest.TestCase):
         bank_in = [r for r in wb["Receipts in bank not in ERP"].iter_rows(min_row=5, values_only=True)
                    if r[0] == "Bank One"]
         self.assertTrue(bank_in and bank_in[0][3])
+        # an item open in the ERP that the bank has cleared is listed, with the day the bank cleared it
+        cheques = {r[4]: r for r in wb["Chq issued not clear"].iter_rows(min_row=5, values_only=True)
+                   if r[0] == "Bank One"}
+        self.assertEqual(wb["Chq issued not clear"].cell(4, 9).value, "Cleared in bank on")
+        self.assertEqual(cheques["PAY-900001"][8], dt.datetime(2026, 11, 5))
+        self.assertIsNone(cheques["PAY-900002"][8])
 
     def test_a_bank_without_a_statement_has_only_the_erp_side(self):
         res = self.run_it(self.banks[:2], {1: {"path": self.stmt, "name": "one.csv"}})
@@ -214,6 +226,35 @@ class RunnerTest(unittest.TestCase):
         dash = next(f for f in res["files"] if f["kind"] == "dashboard")
         wb = openpyxl.load_workbook(dash["path"])
         self.assertEqual(wb.sheetnames, ["Dashboard", "Bank summaries"])
+
+    def test_banks_run_side_by_side_keep_their_order_and_a_failed_bank_does_not_stop_the_others(self):
+        import threading
+        import time
+        seen, lock = [], threading.Lock()
+        running = {"now": 0, "most": 0}
+
+        def gather(erp, prog, account, cutoff, from_date=None, statement=None, account_row=None, last_event=None):
+            with lock:
+                running["now"] += 1
+                running["most"] = max(running["most"], running["now"])
+            try:
+                seen.append(last_event.result())
+                time.sleep(0.15 if account.endswith("0001") else 0.05)  # the first bank finishes last
+                if account.endswith("0002"):
+                    raise runner.JobUserError("No single GL period was found.")
+                return fake_gather(erp, prog, account, cutoff, from_date, statement, account_row)
+            finally:
+                with lock:
+                    running["now"] -= 1
+
+        engine.gather = gather
+        out = self.run_it(self.banks[:2], {1: {"path": self.stmt, "name": "one.csv"}})
+        self.assertEqual([b["name"] for b in out["banks"]], ["Bank One", "Bank Two"])
+        self.assertEqual(out["banks"][0]["status"], "Reconciled with the statement")
+        self.assertEqual((out["banks"][1]["status"], out["banks"][1]["note"]), ("Failed", "No single GL period was found."))
+        self.assertEqual(seen, [4242, 4242])  # the latest ERP event is read once and shared
+        self.assertEqual(running["most"], 2)  # the two banks ran at the same time
+        self.assertEqual([f["kind"] for f in out["files"]], ["bank", "dashboard", "company"])
 
     def test_nothing_chosen_and_a_wrong_period_are_refused(self):
         with self.assertRaises(JobUserError):

@@ -3,7 +3,7 @@
   GET  /status                 limits, the DMS address, and the user's saved DMS ID (never the password)
   PUT  /login, DELETE /login   save or forget the user's own DMS ID and password
   GET  /template               the blank Excel input format
-  POST /list                   read an uploaded list -> token, count, repeats
+  POST /list                   read an uploaded list (invoice numbers, or vendors) -> token, mode, count, repeats
   POST /run                    DMS ID, password (or the saved one), list token -> background job
   GET  /jobs/{id}, POST /jobs/{id}/cancel, GET /download/{id} (zip), GET /download/{id}/report (xlsx)
 
@@ -32,7 +32,7 @@ from app.jobs import JobUserError, cancel_job, get_job, submit_job
 from app.models import DmsDownloaderLogin, User
 from app.permissions import require_app_access
 from app.regional import today_ist
-from app.services.dms_downloader import engine, input_sheet
+from app.services.dms_downloader import engine, input_sheet, vendor_run
 from app.services.dms_downloader.portal import DEFAULT_URL, PortalError
 
 router = APIRouter(
@@ -133,16 +133,21 @@ def upload_list(file: UploadFile = File(...)):
     if suffix not in _SUFFIXES:
         raise HTTPException(status_code=400, detail="Choose an Excel file (.xlsx, .xlsm, .xlsb) or a .csv file.")
     try:
-        sheet, rows, repeats = input_sheet.read_input(data, name)
+        found = input_sheet.read_list(data, name)
     except input_sheet.InputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _ROOT.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex
     (_ROOT / f"{token}{suffix}").write_bytes(data)
     (_ROOT / f"{token}.name").write_text(name, encoding="utf-8")
-    return {"token": token, "name": name, "sheet": sheet, "count": len(rows),
+    rows, repeats = found["rows"], found["repeats"]
+    vendor_mode = found["mode"] == "vendor"
+    return {"token": token, "name": name, "sheet": found["sheet"], "mode": found["mode"], "count": len(rows),
             "with_vendor": sum(1 for r in rows if r["vendor"]),
-            "first": [r["invoice"] for r in rows[:5]],
+            "first": [(r["vendor"] or r["gstin"]) if vendor_mode else r["invoice"] for r in rows[:5]],
+            "all_count": sum(1 for r in rows if r.get("wanted") == input_sheet.ALL) if vendor_mode else 0,
+            "sample_count": sum(1 for r in rows if r.get("wanted") == input_sheet.SAMPLE) if vendor_mode else 0,
+            "years": [vendor_run.fy_label(y) for y in found["years"]],
             "repeats": repeats[:20], "repeat_count": len(repeats)}
 
 
@@ -170,8 +175,9 @@ def _list_file(token: str) -> tuple[Path, str]:
 
 
 def _run_job(spec: dict, secret: str, output_path: str, report_path: str, progress_cb=None, cancel_event=None) -> dict:
+    runner = vendor_run.run if spec.get("mode") == "vendor" else engine.run
     try:
-        result = engine.run(
+        result = runner(
             spec, security.decrypt(secret), output_path, report_path,
             progress=progress_cb or (lambda f, p: None),
             cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
@@ -186,15 +192,16 @@ def _run_job(spec: dict, secret: str, output_path: str, report_path: str, progre
         raise
     stem = Path(spec.get("input_name") or "invoices").stem
     stamp = today_ist().strftime("%d-%m-%Y")
+    kind = "vendor-wise" if spec.get("mode") == "vendor" else "invoices"
     return {**result, "output_path": output_path, "report_path": report_path,
-            "download_name": f"DMS invoices - {stem} - {stamp}.zip", "report_name": f"DMS download report - {stem} - {stamp}.xlsx"}
+            "download_name": f"DMS {kind} - {stem} - {stamp}.zip", "report_name": f"DMS download report - {stem} - {stamp}.xlsx"}
 
 
 @router.post("/run")
 def run(body: RunIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     path, name = _list_file(body.token)
     try:
-        _, rows, _ = input_sheet.read_input(path.read_bytes(), name)
+        found = input_sheet.read_list(path.read_bytes(), name)
     except input_sheet.InputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     saved = _saved(db, user)
@@ -211,7 +218,8 @@ def run(body: RunIn, user: User = Depends(get_current_user), db: Session = Depen
         _store(db, user, body.user_id, body.password)
     elif saved is not None:
         _forget(db, user)
-    spec = {"url": dms_url(), "user_id": body.user_id, "rows": rows, "input_name": name, "max_docs": body.max_docs}
+    spec = {"url": dms_url(), "user_id": body.user_id, "rows": found["rows"], "input_name": name, "max_docs": body.max_docs,
+            "mode": found["mode"], "years": found["years"]}
     # directly in the scratch folder: the sweeper judges a folder by its newest entry, and a run's files are their own
     token = uuid.uuid4().hex
     output = SCRATCH_DIR / f"dms-invoices-{token}.zip"

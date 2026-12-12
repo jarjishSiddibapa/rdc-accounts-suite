@@ -21,34 +21,59 @@
 @theme {
   --font-display: "Geist Variable", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-sans: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", "Cascadia Code", ui-monospace, monospace;
+  /* Figures (amounts, dates, counts) use the normal text face with equal-width digits: as easy to read as body text and
+     still lined up in columns. The wide typewriter face spread "20,64,000.00" out and was harder to read. */
+  --font-mono: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-code: "Geist Mono Variable", "Cascadia Code", ui-monospace, monospace;
 
-  --color-bg: #f1f3fa;
-  --color-bg-soft: #e5e9f5;
-  --color-surface: #fcfcff;
-  --color-border: #ccd3e5;
+  /* the smallest text is 13px (was 12px), with a little more line height */
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.15rem;
 
-  --color-ink: #171a2b;
-  --color-ink-dim: #505a71;
-  --color-ink-faint: #687287;
+  /* Pastel theme: a soft blue-white ground, pastel blue as the primary colour, peach and mint as supplements.
+     --color-accent is the readable blue for text, icons and outlines; --color-accent-soft is the pastel blue that
+     solid controls (primary buttons, selected tabs and pages) are filled with, always with --color-accent-soft-ink. */
+  --color-bg: #f1f8fb;
+  --color-bg-soft: #e3f1f6;
+  --color-surface: #fdfeff;
+  --color-border: #cfe2ea;
 
-  --color-accent: #5046d8;
-  --color-accent-2: #3731a5;
-  --color-accent-3: #746ce2;
-  --color-warm: #d97706;
-  /* readable text on an accent fill (light accent is deep indigo, so white) */
-  --color-accent-ink: #fbfbff;
+  --color-ink: #1b2a3e;
+  --color-ink-dim: #44546a;
+  --color-ink-faint: #59687e;
+
+  /* the suite's primary pastel blue is #b3ebf2; the readable accent is the deep teal-blue that goes with it */
+  --color-accent: #1d6a86;
+  --color-accent-2: #155369;
+  --color-accent-3: #8ed8e6;
+  --color-accent-soft: #b3ebf2;
+  --color-accent-soft-2: #9be2ec;
+  --color-accent-soft-ink: #0e3a48;
+  --color-peach: #fbe6d8;
+  --color-peach-ink: #8a4524;
+  --color-mint: #d8f1ec;
+  --color-mint-ink: #1d5e52;
+  --color-pink: #fce4ec;
+  --color-pink-ink: #8e2f50;
+  --color-sky: #e1effd;
+  --color-sky-ink: #1f4f86;
+  --color-warm: #c9683f;
+  --color-table-head: #e0f4f7;
+  --color-table-head-ink: #1b2a3e;
+  --color-table-band: rgba(179, 235, 242, 0.16);
+  /* readable text on an --color-accent fill (light accent is a deep teal-blue, so white) */
+  --color-accent-ink: #fbfdff;
   /* overlay scrim behind modals and the mobile navigation, and the modal shadow */
-  --color-scrim: #090b18;
-  --shadow-modal: 0 40px 100px -28px rgba(5, 6, 18, 0.72);
+  --color-scrim: #0e1826;
+  --shadow-modal: 0 40px 100px -28px rgba(14, 24, 38, 0.6);
 
   /* the small-control radius, shared by compact fields, pagination, badges and small buttons */
   --radius-lg: 0.625rem;
 }
 
 :root {
-  --shadow-rgb: 32, 48, 72;
-  --shadow-strength: 1;
+  --shadow-rgb: 40, 66, 102;
+  --shadow-strength: 0.85;
   --surface-highlight: rgba(255, 255, 255, 0.96);
   --surface-glow: rgba(255, 255, 255, 0.38);
   --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
@@ -58,33 +83,52 @@
   --accent-edge-highlight: rgba(255, 255, 255, 0.22);
   --accent-sweep: rgba(255, 255, 255, 0.26);
   /* sign-in hero panel */
-  --color-auth-ground: #0d0f1f;
-  --color-auth-ink: #f4f5fb;
+  --color-auth-ground: #b3ebf2;
+  --color-auth-ink: #0e3a48;
 }
 
+/* Dark (night mode): a bright twilight blue, not navy-black, with clear near-white text and the same pastel colours.
+   Cards sit visibly lighter than the page so sections stand apart. */
 :root[data-theme="dark"] {
-  --color-bg: #0d1020;
-  --color-bg-soft: #14182b;
-  --color-surface: #1b2035;
-  --color-border: #353c56;
+  --color-bg: #26395a;
+  --color-bg-soft: #2e4469;
+  --color-surface: #334b72;
+  --color-border: #52709b;
 
-  --color-ink: #f3f4fa;
-  --color-ink-dim: #c2c7d5;
-  --color-ink-faint: #9ba3b7;
+  --color-ink: #f6f9fd;
+  --color-ink-dim: #dbe6f3;
+  --color-ink-faint: #bfd0e4;
 
-  --color-accent: #aaa2f7;
-  --color-accent-2: #5a52c5;
-  --color-accent-3: #8178e4;
-  --color-warm: #f0b429;
-  /* the dark accent is a light lavender, so text on it is the page ground */
-  --color-accent-ink: #0d1020;
+  --color-accent: #b3ebf2;
+  --color-accent-2: #9be2ec;
+  --color-accent-3: #5fb8c8;
+  --color-accent-soft: #b3ebf2;
+  --color-accent-soft-2: #c9f2f7;
+  --color-accent-soft-ink: #0e2f3a;
+  --color-peach: #6b4f4b;
+  --color-peach-ink: #ffd5bd;
+  --color-mint: #2f6365;
+  --color-mint-ink: #b5f0e2;
+  --color-pink: #6a4562;
+  --color-pink-ink: #ffcfe0;
+  --color-sky: #3b5f8f;
+  --color-sky-ink: #cfe6ff;
+  --color-warm: #ffb995;
+  /* the dark accent is the pastel blue #b3ebf2, so text on it is a deep teal-navy */
+  --color-accent-ink: #0e2f3a;
+  --color-scrim: #0f1a2c;
 
-  --color-auth-ground: #161b36;
+  --color-table-head: #3d5a86;
+  --color-table-head-ink: #f6f9fd;
+  --color-table-band: rgba(179, 235, 242, 0.06);
 
-  --shadow-rgb: 0, 0, 0;
-  --shadow-strength: 2.4;
-  --surface-highlight: rgba(255, 255, 255, 0.08);
-  --surface-glow: rgba(122, 162, 255, 0.045);
+  --color-auth-ground: #12404d;
+  --color-auth-ink: #e8fafc;
+
+  --shadow-rgb: 10, 20, 40;
+  --shadow-strength: 1;
+  --surface-highlight: rgba(255, 255, 255, 0.09);
+  --surface-glow: rgba(179, 235, 242, 0.1);
 }
 
 @layer base {
@@ -114,12 +158,13 @@
     min-height: 100vh;
     min-height: 100dvh;
     background-image:
-      radial-gradient(circle at 88% -8%, color-mix(in oklab, var(--color-accent) 10%, transparent) 0, transparent 34rem),
-      radial-gradient(circle at -8% 48%, color-mix(in oklab, var(--color-accent-3) 6%, transparent) 0, transparent 28rem),
+      radial-gradient(circle at 88% -8%, color-mix(in oklab, var(--color-accent-3) 22%, transparent) 0, transparent 34rem),
+      radial-gradient(circle at -8% 52%, color-mix(in oklab, var(--color-peach) 45%, transparent) 0, transparent 26rem),
+      radial-gradient(circle at 100% 100%, color-mix(in oklab, var(--color-mint) 40%, transparent) 0, transparent 24rem),
       linear-gradient(180deg, color-mix(in oklab, var(--color-surface) 52%, transparent), transparent 20rem);
     background-attachment: fixed;
     font-size: 1rem;
-    line-height: 1.5;
+    line-height: 1.55;
     font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
     font-variant: normal;
     font-synthesis: none;
@@ -127,6 +172,26 @@
     transition:
       background-color 0.3s ease,
       color 0.3s ease;
+  }
+
+  /* tables everywhere: a pastel-blue header and soft banded rows, so the eye can follow a row across.
+     In the base layer, so a table or row that sets its own colour keeps it. */
+  thead th {
+    background-color: var(--color-table-head);
+    color: var(--color-table-head-ink);
+    font-weight: 600;
+  }
+
+  tbody tr:nth-child(even):not([class*="bg-"]) > td {
+    background-color: var(--color-table-band);
+  }
+
+  /* figures: equal-width digits so amounts line up in columns */
+  .font-mono,
+  .tabular-nums,
+  td,
+  input[type="number"] {
+    font-variant-numeric: tabular-nums;
   }
 
   body::before {
@@ -307,7 +372,7 @@
   select:not([multiple]):not([size]) {
     appearance: none;
     -webkit-appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23687287' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 7.5 5 5 5-5'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2359687e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 7.5 5 5 5-5'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.8rem center;
     background-size: 1rem;
@@ -316,7 +381,7 @@
   }
 
   [data-theme="dark"] select:not([multiple]):not([size]) {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%239ba3b7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 7.5 5 5 5-5'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23bfd0e4' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 7.5 5 5 5-5'/%3E%3C/svg%3E");
   }
 
   select.field-control.field-control--compact:not([multiple]):not([size]) {
@@ -415,6 +480,23 @@
       0 22px 50px -34px rgba(var(--shadow-rgb), calc(0.34 * var(--shadow-strength)));
   }
 
+  /* pastel tints for figure tiles and highlight boxes: <div class="subpanel tint-mint"> */
+  .tint-sky,
+  .tint-mint,
+  .tint-peach,
+  .tint-pink {
+    background: color-mix(in oklab, var(--tint) 88%, var(--color-surface)) !important;
+    border-color: color-mix(in oklab, var(--tint-ink) 28%, var(--color-border)) !important;
+    box-shadow: inset 0 3px 0 color-mix(in oklab, var(--tint-ink) 55%, transparent) !important;
+  }
+
+  .tint-sky { --tint: var(--color-sky); --tint-ink: var(--color-sky-ink); }
+  .tint-mint { --tint: var(--color-mint); --tint-ink: var(--color-mint-ink); }
+  .tint-peach { --tint: var(--color-peach); --tint-ink: var(--color-peach-ink); }
+  .tint-pink { --tint: var(--color-pink); --tint-ink: var(--color-pink-ink); }
+
+  .tint-label { color: var(--tint-ink); }
+
   .subpanel {
     border: 1px solid color-mix(in oklab, var(--color-border) 78%, transparent);
     border-radius: var(--radius-panel);
@@ -436,17 +518,13 @@
   }
 
   .icon-tile {
-    @apply grid shrink-0 place-items-center text-white;
-    border: 1px solid color-mix(in oklab, var(--color-accent) 84%, white);
-    background: var(--color-accent);
+    @apply grid shrink-0 place-items-center;
+    color: var(--color-accent-soft-ink);
+    border: 1px solid color-mix(in oklab, var(--color-accent-soft) 80%, white);
+    background: var(--color-accent-soft);
     box-shadow:
       inset 0 1px 0 var(--accent-edge-highlight),
-      0 12px 24px -16px color-mix(in oklab, var(--color-accent) 68%, transparent);
-  }
-
-  [data-theme="dark"] .icon-tile {
-    border-color: color-mix(in oklab, var(--color-accent-2) 82%, white);
-    background: var(--color-accent-2);
+      0 12px 24px -16px color-mix(in oklab, var(--color-accent) 50%, transparent);
   }
 
   .status-banner {
@@ -575,8 +653,8 @@
     overflow: clip;
   }
 
-  /* Sign-in: a flat, full-bleed dark panel beside a plain form. The ground is one
-     colour; the oversized mark is only a slightly lighter step of it. */
+  /* Sign-in: a flat, full-bleed panel in the suite's pastel blue (a deep step of
+     the same hue in the dark theme) beside a plain form. */
   .auth-hero {
     position: relative;
     overflow: hidden;
@@ -828,9 +906,9 @@
   }
 
   .tool-card--featured .tool-card-icon {
-    border: 1px solid color-mix(in oklab, var(--color-accent) 78%, var(--color-border));
-    background: var(--color-accent);
-    color: var(--color-accent-ink);
+    border: 1px solid color-mix(in oklab, var(--color-accent-soft) 78%, var(--color-border));
+    background: var(--color-accent-soft);
+    color: var(--color-accent-soft-ink);
     box-shadow:
       inset 0 1px 0 var(--accent-edge-highlight),
       0 14px 26px -18px color-mix(in oklab, var(--color-accent) 72%, transparent);
@@ -1043,4 +1121,160 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Night mode: status colours (green Active, red differences, amber warnings...) are written as fixed mid-tone shades
+   across the apps; on the blue night background they are lifted to their light pastel shade so they stay readable.
+   Unlayered on purpose, so it wins over the per-app classes. */
+[data-theme="dark"] .text-emerald-400,
+[data-theme="dark"] .text-emerald-500,
+[data-theme="dark"] .text-emerald-600,
+[data-theme="dark"] .text-emerald-700,
+[data-theme="dark"] .text-emerald-800,
+[data-theme="dark"] .text-emerald-900 {
+  color: var(--color-emerald-300);
+}
+[data-theme="dark"] .text-green-400,
+[data-theme="dark"] .text-green-500,
+[data-theme="dark"] .text-green-600,
+[data-theme="dark"] .text-green-700,
+[data-theme="dark"] .text-green-800,
+[data-theme="dark"] .text-green-900 {
+  color: var(--color-green-300);
+}
+[data-theme="dark"] .text-teal-400,
+[data-theme="dark"] .text-teal-500,
+[data-theme="dark"] .text-teal-600,
+[data-theme="dark"] .text-teal-700,
+[data-theme="dark"] .text-teal-800,
+[data-theme="dark"] .text-teal-900 {
+  color: var(--color-teal-300);
+}
+[data-theme="dark"] .text-cyan-400,
+[data-theme="dark"] .text-cyan-500,
+[data-theme="dark"] .text-cyan-600,
+[data-theme="dark"] .text-cyan-700,
+[data-theme="dark"] .text-cyan-800,
+[data-theme="dark"] .text-cyan-900 {
+  color: var(--color-cyan-300);
+}
+[data-theme="dark"] .text-sky-400,
+[data-theme="dark"] .text-sky-500,
+[data-theme="dark"] .text-sky-600,
+[data-theme="dark"] .text-sky-700,
+[data-theme="dark"] .text-sky-800,
+[data-theme="dark"] .text-sky-900 {
+  color: var(--color-sky-300);
+}
+[data-theme="dark"] .text-blue-400,
+[data-theme="dark"] .text-blue-500,
+[data-theme="dark"] .text-blue-600,
+[data-theme="dark"] .text-blue-700,
+[data-theme="dark"] .text-blue-800,
+[data-theme="dark"] .text-blue-900 {
+  color: var(--color-blue-300);
+}
+[data-theme="dark"] .text-indigo-400,
+[data-theme="dark"] .text-indigo-500,
+[data-theme="dark"] .text-indigo-600,
+[data-theme="dark"] .text-indigo-700,
+[data-theme="dark"] .text-indigo-800,
+[data-theme="dark"] .text-indigo-900 {
+  color: var(--color-indigo-300);
+}
+[data-theme="dark"] .text-violet-400,
+[data-theme="dark"] .text-violet-500,
+[data-theme="dark"] .text-violet-600,
+[data-theme="dark"] .text-violet-700,
+[data-theme="dark"] .text-violet-800,
+[data-theme="dark"] .text-violet-900 {
+  color: var(--color-violet-300);
+}
+[data-theme="dark"] .text-purple-400,
+[data-theme="dark"] .text-purple-500,
+[data-theme="dark"] .text-purple-600,
+[data-theme="dark"] .text-purple-700,
+[data-theme="dark"] .text-purple-800,
+[data-theme="dark"] .text-purple-900 {
+  color: var(--color-purple-300);
+}
+[data-theme="dark"] .text-fuchsia-400,
+[data-theme="dark"] .text-fuchsia-500,
+[data-theme="dark"] .text-fuchsia-600,
+[data-theme="dark"] .text-fuchsia-700,
+[data-theme="dark"] .text-fuchsia-800,
+[data-theme="dark"] .text-fuchsia-900 {
+  color: var(--color-fuchsia-300);
+}
+[data-theme="dark"] .text-pink-400,
+[data-theme="dark"] .text-pink-500,
+[data-theme="dark"] .text-pink-600,
+[data-theme="dark"] .text-pink-700,
+[data-theme="dark"] .text-pink-800,
+[data-theme="dark"] .text-pink-900 {
+  color: var(--color-pink-300);
+}
+[data-theme="dark"] .text-rose-400,
+[data-theme="dark"] .text-rose-500,
+[data-theme="dark"] .text-rose-600,
+[data-theme="dark"] .text-rose-700,
+[data-theme="dark"] .text-rose-800,
+[data-theme="dark"] .text-rose-900 {
+  color: var(--color-rose-300);
+}
+[data-theme="dark"] .text-red-400,
+[data-theme="dark"] .text-red-500,
+[data-theme="dark"] .text-red-600,
+[data-theme="dark"] .text-red-700,
+[data-theme="dark"] .text-red-800,
+[data-theme="dark"] .text-red-900 {
+  color: var(--color-red-300);
+}
+[data-theme="dark"] .text-orange-400,
+[data-theme="dark"] .text-orange-500,
+[data-theme="dark"] .text-orange-600,
+[data-theme="dark"] .text-orange-700,
+[data-theme="dark"] .text-orange-800,
+[data-theme="dark"] .text-orange-900 {
+  color: var(--color-orange-300);
+}
+[data-theme="dark"] .text-amber-400,
+[data-theme="dark"] .text-amber-500,
+[data-theme="dark"] .text-amber-600,
+[data-theme="dark"] .text-amber-700,
+[data-theme="dark"] .text-amber-800,
+[data-theme="dark"] .text-amber-900 {
+  color: var(--color-amber-300);
+}
+[data-theme="dark"] .text-yellow-400,
+[data-theme="dark"] .text-yellow-500,
+[data-theme="dark"] .text-yellow-600,
+[data-theme="dark"] .text-yellow-700,
+[data-theme="dark"] .text-yellow-800,
+[data-theme="dark"] .text-yellow-900 {
+  color: var(--color-yellow-300);
+}
+[data-theme="dark"] .text-lime-400,
+[data-theme="dark"] .text-lime-500,
+[data-theme="dark"] .text-lime-600,
+[data-theme="dark"] .text-lime-700,
+[data-theme="dark"] .text-lime-800,
+[data-theme="dark"] .text-lime-900 {
+  color: var(--color-lime-300);
+}
+[data-theme="dark"] .text-slate-400,
+[data-theme="dark"] .text-slate-500,
+[data-theme="dark"] .text-slate-600,
+[data-theme="dark"] .text-slate-700,
+[data-theme="dark"] .text-slate-800,
+[data-theme="dark"] .text-slate-900 {
+  color: var(--color-slate-300);
+}
+[data-theme="dark"] .text-gray-400,
+[data-theme="dark"] .text-gray-500,
+[data-theme="dark"] .text-gray-600,
+[data-theme="dark"] .text-gray-700,
+[data-theme="dark"] .text-gray-800,
+[data-theme="dark"] .text-gray-900 {
+  color: var(--color-gray-300);
 }

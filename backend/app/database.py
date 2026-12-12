@@ -453,6 +453,7 @@ def _init_db_unlocked():
     from app.services.hsbc_tradepay import models as _hsbc_tradepay_models  # noqa: F401
     from app.services.sales_invoices import models as _sales_invoices_models  # noqa: F401
     from app.services.bank_reco import models as _bank_reco_models  # noqa: F401
+    from app.services.rdc_balance_reminder import models as _balance_reminder_models  # noqa: F401
 
     _rename_debtors_mail_plan_table()
     Base.metadata.create_all(bind=engine)
@@ -490,6 +491,8 @@ def _init_db_unlocked():
         trial_balance_formatter_mappings.seed_missing_from_json(db)
         ultrafine_cashflow_seed.seed_missing_from_json(db)
         bank_reco_banks.seed_missing(db)
+        from app.services.bank_reco import statement_store as bank_reco_statements
+        bank_reco_statements.repair_day_order(db)
         # A database-backed semaphore prevents separate worker processes from
         # multiplying the GST tool's own eight-connection Oracle pool. Slots
         # are never deleted; reducing the configured limit soft-deletes only

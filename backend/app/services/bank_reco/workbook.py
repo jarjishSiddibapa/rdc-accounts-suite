@@ -3,7 +3,7 @@
 Sheets: Negotiable · Received, not credited by bank · Journal entries · Bank Transfer ·
 (Lines marked as errors, only when there are any) · Reconciled payments · Cleared receipts.
 No summary sheet and no SQL queries sheet (neither wanted); the page shows what the rules removed.
-Dates are real Excel dates; amounts are numbers.
+Dates are real Excel dates; amounts are numbers; every total is a live Excel SUM of the lines above it.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 
 import xlsxwriter
+import xlsxwriter.utility
 from xlsxwriter.worksheet import Worksheet
 
 from app.services.bank_reco.rules import num
@@ -103,8 +104,11 @@ def _table(ws, st, cols, rows, total_label="Total"):
     for c, (_h, _k, _w, t) in enumerate(cols):
         if c == 0:
             ws.write_string(row, 0, f"{total_label} ({len(rows)} lines)", st.total_label)
-        elif t == "num":
-            ws.write_number(row, c, sum(sums[c]), st.total_num)  # sum(): the script's (compensated) addition
+        elif t == "num" and not rows:
+            ws.write_number(row, c, 0, st.total_num)
+        elif t == "num":  # a live SUM of the column; its saved value is the script's (compensated) sum()
+            letter = xlsxwriter.utility.xl_col_to_name(c)
+            ws.write_formula(row, c, f"=SUM({letter}{first + 2}:{letter}{row})", st.total_num, float("%.16g" % sum(sums[c])))
         else:
             ws.write_blank(row, c, None, st.total)
 

@@ -16,11 +16,13 @@ const OLD_BROWSER_KEY = 'dms-invoice-downloader:login'   // the earlier version 
 
 interface Status { dms_url: string; max_rows: number; max_docs_limit: number; saved_user_id: string | null }
 interface UploadedList {
-  token: string; name: string; sheet: string; count: number; with_vendor: number; first: string[]
+  token: string; name: string; sheet: string; mode: 'invoice' | 'vendor'; count: number; with_vendor: number; first: string[]
+  all_count: number; sample_count: number; years: string[]
   repeats: { row: number; invoice: string }[]; repeat_count: number
 }
 interface ResultRow { row: number; invoice: string; vendor: string; status: string; files: string[]; remark: string }
 interface RunResult {
+  mode?: 'invoice' | 'vendor'
   counts: Record<string, number>; files: number; total: number; stopped: string; rows: ResultRow[]
   download_name: string; report_name: string
 }
@@ -30,8 +32,11 @@ const DOWNLOADED = 'Downloaded'
 const NOT_FOUND = 'Not found in DMS'
 const SEVERAL = 'Not downloaded - several documents'
 const FAILED = 'Download failed'
+const PARTLY = 'Partly downloaded'
+const NONE_IN_YEARS = 'None in the years asked'
 const TONE: Record<string, string> = {
   [DOWNLOADED]: 'text-emerald-500', [NOT_FOUND]: 'text-red-500', [SEVERAL]: 'text-amber-500', [FAILED]: 'text-red-500',
+  [PARTLY]: 'text-amber-500', [NONE_IN_YEARS]: 'text-amber-500',
 }
 
 async function pollRun(jobId: string): Promise<JobState<RunResult>> {
@@ -175,6 +180,9 @@ export default function DmsDownloader() {
   const ready = !!list && !!userId.trim() && (!!password || usesSaved)
   const counts = result?.counts ?? {}
   const shown = (result?.rows ?? []).filter((r) => !onlyProblems || r.status !== DOWNLOADED)
+  const vendorList = list?.mode === 'vendor'
+  const vendorResult = result?.mode === 'vendor'
+  const noun = vendorResult ? 'vendor' : 'invoice'
 
   return (
     <AppShell title="DMS Invoice Downloader">
@@ -185,8 +193,9 @@ export default function DmsDownloader() {
             <p className="text-sm font-semibold text-accent">DMS (KRYSTAL)</p>
             <h2 className="mt-1.5 font-display text-xl font-semibold tracking-[-0.025em] text-ink">Download invoices from the DMS</h2>
             <p className="mt-1 text-sm leading-6 text-ink-dim">
-              Give an Excel list of invoice numbers. Each one is searched in the DMS, the documents whose Invoice Number is that
-              number are downloaded, and a report says for every row whether it was found, not found, or needs a decision.
+              Give an Excel list of <b className="font-semibold text-ink">invoice numbers</b>: the matching documents are downloaded into one folder.
+              Or give a list of <b className="font-semibold text-ink">vendors</b> (GSTIN and name, with “All invoices” or “Sample invoices 5 for
+              each F.Year”): each vendor's documents go into a folder of its own. A report says for every row what was found.
             </p>
           </div>
         </GlassCard>
@@ -233,7 +242,7 @@ export default function DmsDownloader() {
           </p>
         </Step>
 
-        <Step n={2} title="Invoice list" hint={`One invoice number per row, up to ${formatIndianNumber(status.max_rows)} per file. A vendor name in column B is optional.`}>
+        <Step n={2} title="Invoice or vendor list" hint={`Invoice numbers (one per row, vendor name optional), or vendors with their GSTIN: up to ${formatIndianNumber(status.max_rows)} rows. The kind of list is found from its headings.`}>
           <div className="flex flex-wrap items-center gap-3">
             <input ref={fileInput} type="file" accept=".xlsx,.xlsm,.xlsb,.csv" className="sr-only" aria-label="Invoice list (Excel)"
               onChange={(e) => void chooseList(e.target.files?.[0])} />
@@ -248,7 +257,7 @@ export default function DmsDownloader() {
             {list && (
               <span className="inline-flex max-w-full items-center gap-2 rounded-lg border border-border bg-bg-soft px-3 py-1.5 text-sm text-ink">
                 <span className="truncate">{list.name}</span>
-                <span className="shrink-0 text-ink-dim">{formatIndianNumber(list.count)} invoice{list.count === 1 ? '' : 's'}</span>
+                <span className="shrink-0 text-ink-dim">{formatIndianNumber(list.count)} {vendorList ? 'vendor' : 'invoice'}{list.count === 1 ? '' : 's'}</span>
                 <button type="button" aria-label="Remove the list" disabled={active} onClick={() => setList(null)} className="text-ink-faint hover:text-ink">
                   <X className="h-4 w-4" />
                 </button>
@@ -256,10 +265,19 @@ export default function DmsDownloader() {
             )}
           </div>
           {list && (
-            <p className="text-xs text-ink-faint" data-testid="dms-list-summary">
-              First: <span className="font-mono">{list.first.join(', ')}</span>{list.count > list.first.length ? ' …' : ''}
-              {list.with_vendor > 0 ? ` · ${formatIndianNumber(list.with_vendor)} with a vendor name` : ''}
-            </p>
+            <div className="flex flex-col gap-1.5" data-testid="dms-list-summary">
+              <p className="text-sm text-ink">
+                <span className={`mr-2 inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${vendorList ? 'tint-mint' : 'tint-sky'}`}>
+                  <span className="tint-label">{vendorList ? 'Vendor list: a folder per vendor' : 'Invoice list: one folder'}</span>
+                </span>
+                {vendorList && `All invoices for ${formatIndianNumber(list.all_count)}, samples for ${formatIndianNumber(list.sample_count)}`}
+                {vendorList && list.years.length > 0 && ` · financial years ${list.years.join(', ')}`}
+              </p>
+              <p className="text-xs text-ink-faint">
+                First: <span className="font-mono">{list.first.join(', ')}</span>{list.count > list.first.length ? ' …' : ''}
+                {!vendorList && list.with_vendor > 0 ? ` · ${formatIndianNumber(list.with_vendor)} with a vendor name` : ''}
+              </p>
+            </div>
           )}
           {list && list.repeat_count > 0 && (
             <p className="text-xs text-amber-600 dark:text-amber-400">
@@ -268,12 +286,12 @@ export default function DmsDownloader() {
             </p>
           )}
           {listError && <ErrorBanner>{listError}</ErrorBanner>}
-          <Field label="Documents per invoice"
+          {!vendorList && <Field label="Documents per invoice"
             note="When more documents than this have the same invoice number (for example 001 from many vendors), none is downloaded and the report lists them: add the vendor name in column B to pick one.">
             <input type="number" min={1} max={status.max_docs_limit} className="field-control w-28" value={maxDocs} disabled={active}
               aria-label="Documents per invoice"
               onChange={(e) => setMaxDocs(Math.max(1, Math.min(status.max_docs_limit, Number(e.target.value) || 1)))} />
-          </Field>
+          </Field>}
         </Step>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
@@ -281,7 +299,7 @@ export default function DmsDownloader() {
             Start again
           </Button>
           <Button icon={<Download className="h-4 w-4" />} loading={starting && !jobId} disabled={active || !ready} onClick={() => void run()}>
-            Download the invoices
+            {vendorList ? 'Download vendor-wise' : 'Download the invoices'}
           </Button>
         </div>
         {runError && !jobId && <ErrorBanner>{runError}</ErrorBanner>}
@@ -319,22 +337,24 @@ export default function DmsDownloader() {
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-emerald-500">{formatIndianNumber(counts[DOWNLOADED] ?? 0)}</p><p className="text-xs text-ink-faint">Downloaded</p></div>
                   <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-red-500">{formatIndianNumber(counts[NOT_FOUND] ?? 0)}</p><p className="text-xs text-ink-faint">Not found</p></div>
-                  <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-amber-500">{formatIndianNumber(counts[SEVERAL] ?? 0)}</p><p className="text-xs text-ink-faint">Need a decision</p></div>
+                  {vendorResult
+                    ? <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-amber-500">{formatIndianNumber((counts[PARTLY] ?? 0) + (counts[NONE_IN_YEARS] ?? 0))}</p><p className="text-xs text-ink-faint">Partly / none in the years</p></div>
+                    : <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-amber-500">{formatIndianNumber(counts[SEVERAL] ?? 0)}</p><p className="text-xs text-ink-faint">Need a decision</p></div>}
                   <div className="subpanel p-3 text-center"><p className="text-xl font-bold text-ink">{formatIndianNumber((counts[FAILED] ?? 0) + (counts['Not checked'] ?? 0))}</p><p className="text-xs text-ink-faint">Failed / not checked</p></div>
                 </div>
                 <p className="flex items-center gap-2 text-sm text-emerald-500">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  {formatIndianNumber(result.files)} file{result.files === 1 ? '' : 's'} for {formatIndianNumber(result.total)} invoice{result.total === 1 ? '' : 's'}. The zip also holds the report.
+                  {formatIndianNumber(result.files)} file{result.files === 1 ? '' : 's'} for {formatIndianNumber(result.total)} {noun}{result.total === 1 ? '' : 's'}.{vendorResult ? ' One folder per vendor; the zip' : ' The zip'} also holds the report.
                 </p>
                 {result.stopped && <ErrorBanner>{result.stopped}. The rows after that are marked “Not checked” in the report.</ErrorBanner>}
                 <label className="flex items-center gap-2 text-sm text-ink-dim">
                   <input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} />
-                  Show only the invoices that were not downloaded
+                  Show only the {noun}s that were not fully downloaded
                 </label>
                 <div className="max-h-[28rem] overflow-auto rounded-xl border border-border">
                   <table className="w-full min-w-[40rem] text-left text-sm" data-testid="dms-results">
                     <thead className="sticky top-0 bg-bg-soft text-xs text-ink-dim">
-                      <tr><th className="px-3 py-2">Row</th><th className="px-3 py-2">Invoice number</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Files / remarks</th></tr>
+                      <tr><th className="px-3 py-2">Row</th><th className="px-3 py-2">{vendorResult ? 'Vendor / GSTIN' : 'Invoice number'}</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Files / remarks</th></tr>
                     </thead>
                     <tbody>
                       {shown.map((r) => (
@@ -348,7 +368,7 @@ export default function DmsDownloader() {
                           </td>
                         </tr>
                       ))}
-                      {shown.length === 0 && <tr><td colSpan={4} className="px-3 py-4 text-center text-ink-faint">Every invoice was downloaded.</td></tr>}
+                      {shown.length === 0 && <tr><td colSpan={4} className="px-3 py-4 text-center text-ink-faint">Every {noun} was downloaded.</td></tr>}
                     </tbody>
                   </table>
                 </div>

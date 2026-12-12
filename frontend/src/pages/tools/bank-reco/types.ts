@@ -41,14 +41,19 @@ export interface BankResult {
     closing: number | null; credits: number; debits: number; proves: boolean; proof_difference: number; lines: number } | null
   control: ControlTotals | null; unmatched: [string, number, number][] | null; matching: Record<string, number> | null
 }
-export interface RunFile { name: string; path: string; kind: 'bank' | 'dashboard' | 'zip'; bank: string }
+export interface RunFile { name: string; path: string; kind: 'bank' | 'dashboard' | 'company' | 'zip'; bank: string; bank_id?: number | null }
 export interface RunResult {
   download_filename: string; dashboard_filename: string; cutoff: string; from_date: string | null
   files: RunFile[]; banks: BankResult[]
+  /** the id the run is kept under */
+  dashboard_id?: number
 }
-/** The Dashboard of the last finished run, kept on the server. */
-export interface StoredDashboard {
-  id: number; cutoff: string; from_date: string | null; created_at: string; created_by_name: string; banks: BankResult[]
-  /** the open items were stored with it: the company-wide reconciliation workbook can be downloaded */
-  has_company?: boolean
+/** A workbook kept with a run. */
+export interface KeptFile { kind: 'bank' | 'dashboard' | 'company' | 'zip'; bank: string; bank_id: number | null; name: string }
+/** A kept run as listed (every run is kept; none replaces another). */
+export interface DashboardListItem {
+  id: number; cutoff: string; from_date: string | null; created_at: string; created_by_name: string
+  bank_count: number; control_total: number; has_company: boolean; files: KeptFile[]
 }
+/** A kept run with its Dashboard rows. */
+export interface StoredDashboard extends DashboardListItem { banks: BankResult[] }

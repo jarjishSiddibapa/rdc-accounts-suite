@@ -3,6 +3,7 @@ import { Trash2 } from 'lucide-react'
 import {
   FIELDS, FIELD_LABELS, blankEntry, isBlank, parsePasted, type Entry, type EntryField,
 } from '@/lib/hsbcTradepay'
+import { Required } from './parts'
 
 const COLUMNS = 'sm:grid-cols-[2.5rem_1fr_1.4fr_1fr_2.75rem]'
 
@@ -22,8 +23,8 @@ const Row = memo(function Row({ entry, index, removable, onChange, onRemove, onP
     <div className={`grid grid-cols-1 items-center gap-2 border-b border-border pb-2 sm:border-0 sm:pb-0 ${COLUMNS}`}>
       <span className="text-xs text-ink-faint">{index + 1}</span>
       {FIELDS.map((field) => (
-        <input key={field} className="field-control w-full" value={entry[field]} placeholder={FIELD_LABELS[field]}
-          aria-label={`${FIELD_LABELS[field]}, row ${index + 1}`} autoComplete="off"
+        <input key={field} className="field-control w-full" value={entry[field]} placeholder={`${FIELD_LABELS[field]} *`}
+          aria-label={`${FIELD_LABELS[field]}, row ${index + 1}`} autoComplete="off" aria-required={!isBlank(entry)}
           data-entry={field === 'vendor_code' ? entry.id : undefined}
           inputMode={field === 'amount' ? 'decimal' : 'text'}
           onPaste={(e) => onPaste(e, entry.id, field)}
@@ -73,7 +74,7 @@ export function PaymentRows({ entries, onChange, onEnter }: {
   return (
     <div className="flex flex-col gap-2">
       <div className={`hidden gap-2 px-1 text-xs font-semibold text-ink-dim sm:grid ${COLUMNS}`}>
-        <span>#</span>{FIELDS.map((f) => <span key={f}>{FIELD_LABELS[f]}</span>)}<span />
+        <span>#</span>{FIELDS.map((f) => <span key={f}>{FIELD_LABELS[f]}<Required /></span>)}<span />
       </div>
       <div className="flex max-h-[28rem] flex-col gap-2 overflow-y-auto p-1">
         {entries.map((entry, index) => (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Landmark, Play } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
@@ -15,13 +15,12 @@ import { ClosingTable, parseClosing } from './bank-reco/ClosingTable'
 import { DashboardTab } from './bank-reco/DashboardTab'
 import { ManageBanks } from './bank-reco/ManageBanks'
 import { StatementsTab } from './bank-reco/StatementsTab'
-import type { BanksReply, CoverageReply, RunResult, StoredDashboard } from './bank-reco/types'
+import type { BanksReply, CoverageReply, DashboardListItem, RunResult, StoredDashboard } from './bank-reco/types'
 
 const BASE = '/tools/bank-reco'
 const TITLE = 'RDC Bank Reco Application'
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 
-type Scope = 'all' | 'selected' | 'one'
 type Tab = 'dashboard' | 'run' | 'statements' | 'banks'
 interface JobResponse { status: JobStatus; progress: number; phase: string; result: RunResult | null; error: string | null }
 
@@ -42,21 +41,20 @@ export default function BankReco() {
   const [tab, setTab] = useState<Tab | null>(null)
   const [reply, setReply] = useState<BanksReply | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [scope, setScope] = useState<Scope>('all')
-  const [picked, setPicked] = useState<Set<number>>(new Set())
-  const [oneId, setOneId] = useState<number | ''>('')
   const [fromDate, setFromDate] = useState('')
   const [cutoff, setCutoff] = useState(lastMonthEnd)
   const [closing, setClosing] = useState<Record<number, string>>({})
   const [cov, setCov] = useState<CoverageReply | null>(null)
   const [statementsBank, setStatementsBank] = useState<number | ''>('')
   const [dash, setDash] = useState<StoredDashboard | null>(null)
+  const [dashList, setDashList] = useState<DashboardListItem[]>([])
+  const [dashId, setDashId] = useState<number | null>(null)
+  const wanted = useRef<number | null>(null)
   const [dashLoading, setDashLoading] = useState(true)
   const [dashError, setDashError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
-  const [run_, setRun] = useState<{ result: RunResult; jobId: string } | null>(null)
   const today = getIndianDateInputValue()
 
   const load = useCallback(() => {
@@ -66,12 +64,24 @@ export default function BankReco() {
   }, [isAdmin])
   useEffect(() => { load() }, [load])
 
-  const loadDash = useCallback(() => {
-    return get<{ dashboard: StoredDashboard | null }>(`${BASE}/dashboard/last`)
-      .then((r) => { setDash(r.dashboard); setDashError(null); return r.dashboard })
-      .catch((err) => { setDashError(message(err, 'The last Dashboard could not be loaded.')); return null })
-      .finally(() => setDashLoading(false))
+  /** One kept run (the newest when id is null). A slower earlier answer never overwrites a later choice. */
+  const openDash = useCallback((id: number | null) => {
+    wanted.current = id
+    setDashLoading(true)
+    const path = id === null ? `${BASE}/dashboard/last` : `${BASE}/dashboards/${id}`
+    return get<{ dashboard: StoredDashboard | null }>(path)
+      .then((r) => {
+        if (wanted.current !== id) return r.dashboard
+        setDash(r.dashboard); setDashId(r.dashboard?.id ?? null); setDashError(null); return r.dashboard
+      })
+      .catch((err) => { if (wanted.current === id) setDashError(message(err, 'The reconciliation could not be loaded.')); return null })
+      .finally(() => { if (wanted.current === id) setDashLoading(false) })
   }, [])
+
+  const loadDash = useCallback((id: number | null = null) => {
+    get<{ dashboards: DashboardListItem[] }>(`${BASE}/dashboards`).then((r) => setDashList(r.dashboards)).catch(() => setDashList([]))
+    return openDash(id)
+  }, [openDash])
   useEffect(() => {
     void loadDash().then((d) => setTab((t) => t ?? (d ? 'dashboard' : 'run')))
   }, [loadDash])
@@ -88,11 +98,7 @@ export default function BankReco() {
 
   const all = reply?.banks ?? []
   const active = useMemo(() => all.filter((b) => b.is_active), [all])
-  const chosen = useMemo(() => {
-    if (scope === 'all') return active
-    if (scope === 'selected') return active.filter((b) => picked.has(b.id))
-    return active.filter((b) => b.id === oneId)
-  }, [scope, active, picked, oneId])
+  const chosen = active  // every run reconciles every active bank for the period
 
   const cutoffOk = ISO.test(cutoff) && cutoff <= today
   const fromBad = fromDate !== '' && (!ISO.test(fromDate) || fromDate > cutoff)
@@ -110,10 +116,8 @@ export default function BankReco() {
     setError(null)
     try {
       const form = new FormData()
-      form.append('scope', scope)
       form.append('cutoff', cutoff)
       if (fromDate) form.append('from_date', fromDate)
-      if (scope !== 'all') form.append('bank_ids', chosen.map((b) => b.id).join(','))
       for (const b of chosen) {
         const typed = hasStatement(b.id) ? null : parseClosing(closing[b.id] ?? '')
         if (typeof typed === 'number') form.append(`closing_${b.id}`, String(typed))
@@ -127,11 +131,9 @@ export default function BankReco() {
   }
 
   async function finished(next: RunResult | undefined) {
-    const id = jobId
     setJobId(null)
     setBusy(false)
-    if (next && id) setRun({ result: next, jobId: id })
-    await loadDash()
+    await loadDash(next?.dashboard_id ?? null)
     loadCov()
     setTab('dashboard')
   }
@@ -146,17 +148,6 @@ export default function BankReco() {
     setStatementsBank(id)
     setTab('statements')
   }
-
-  const scopeButton = (value: Scope, title: string, text: string) => (
-    <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm ${scope === value ? 'border-accent bg-accent/5' : 'border-border'}`}>
-      <input type="radio" name="bank-reco-scope" className="mt-1" checked={scope === value} disabled={busy}
-        onChange={() => setScope(value)} />
-      <span>
-        <span className="block font-semibold text-ink">{title}</span>
-        <span className="mt-0.5 block text-xs leading-5 text-ink-dim">{text}</span>
-      </span>
-    </label>
-  )
 
   const current: Tab = tab ?? 'dashboard'
   const tabs: { key: Tab; label: string }[] = [
@@ -175,8 +166,9 @@ export default function BankReco() {
             <p className="text-sm font-semibold text-accent">Bank reconciliation</p>
             <h2 className="mt-1.5 font-display text-xl font-semibold tracking-[-0.025em] text-ink">RDC Bank Reconciliation Dashboard</h2>
             <p className="mt-1 text-sm leading-6 text-ink-dim">
-              See the last Dashboard, run a new one, or add a bank's statements. The statement's closing balance is used for the
-              balance as per bank; for a bank with no statement you can type its closing balance instead.
+              Choose a period and every active bank is reconciled for it. Every reconciliation is kept: open any of them to download
+              the company-wide reco or a single bank's workbook. The statement's closing balance is the balance as per bank; for a
+              bank with no statement you can type its closing balance instead.
             </p>
           </div>
         </GlassCard>
@@ -193,44 +185,14 @@ export default function BankReco() {
         {loadError && <ErrorBanner>{loadError}</ErrorBanner>}
 
         {current === 'dashboard' && (
-          <DashboardTab dash={dash} loading={dashLoading} error={dashError} run={run_} onRun={() => setTab('run')} />
+          <DashboardTab list={dashList} selectedId={dashId} onSelect={(id) => void openDash(id)} dash={dash}
+            loading={dashLoading} error={dashError} onRun={() => setTab('run')} />
         )}
 
         {current === 'run' && (
           <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
             <div className="flex min-w-0 flex-col gap-6">
-              <Step n={1} title="Banks" hint="Company-wide takes every active bank; or choose the banks yourself.">
-                <fieldset className="grid gap-3 lg:grid-cols-3" disabled={busy}>
-                  <legend className="sr-only">Which banks</legend>
-                  {scopeButton('all', 'Company-wide', `All ${formatIndianNumber(active.length)} active banks.`)}
-                  {scopeButton('selected', 'Selected banks', 'Tick the banks to include.')}
-                  {scopeButton('one', 'One bank', 'Only the bank you choose.')}
-                </fieldset>
-                {scope === 'selected' && (
-                  <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    {active.map((b) => (
-                      <li key={b.id}>
-                        <label className="flex items-center gap-3 text-sm text-ink">
-                          <input type="checkbox" className="h-4 w-4 accent-accent" checked={picked.has(b.id)} disabled={busy}
-                            onChange={(e) => setPicked((p) => { const n = new Set(p); if (e.target.checked) n.add(b.id); else n.delete(b.id); return n })} />
-                          {b.name}
-                        </label>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {scope === 'one' && (
-                  <Field label="Bank">
-                    <select className="field-control w-full max-w-sm" value={oneId} disabled={busy} aria-label="Bank"
-                      onChange={(e) => setOneId(e.target.value === '' ? '' : Number(e.target.value))}>
-                      <option value="">Choose the bank</option>
-                      {active.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                    </select>
-                  </Field>
-                )}
-              </Step>
-
-              <Step n={2} title="Period" hint="The to date is the cut-off date; the from date is optional.">
+              <Step n={1} title="Period" hint={`Every active bank (${formatIndianNumber(active.length)}) is reconciled for this period. The to date is the cut-off date; the from date is optional.`}>
                 <div className="grid gap-4 sm:grid-cols-2 lg:max-w-3xl">
                   <Field label="From date (optional)"
                     note={fromBad ? 'The from date cannot be after the to date.'
@@ -251,7 +213,7 @@ export default function BankReco() {
                 </div>
               </Step>
 
-              <Step n={3} title="Statements and closing balances"
+              <Step n={2} title="Statements and closing balances"
                 hint="A bank's stored statement for the period gives its closing balance. A bank without one can have its closing balance typed in here, or is reconciled on its ERP side only.">
                 <ClosingTable banks={chosen} cov={cov} cutoff={cutoff} closing={closing} disabled={busy}
                   onClosing={(id, text) => setClosing((c) => ({ ...c, [id]: text }))} onOpenStatements={openStatements} />
@@ -262,7 +224,7 @@ export default function BankReco() {
               <div>
                 <h3 className="font-display text-lg font-semibold text-ink">Run</h3>
                 <p className="text-sm text-ink-dim" role="status">
-                  {chosen.length === 0 ? 'Choose at least one bank.' : (
+                  {chosen.length === 0 ? 'There is no active bank: an admin can activate banks under Manage banks.' : (
                     <>
                       {formatIndianNumber(chosen.length)} bank{chosen.length === 1 ? '' : 's'}:{' '}
                       {formatIndianNumber(withStatement)} with a statement, {formatIndianNumber(withTyped)} with a typed closing balance, {formatIndianNumber(erpOnly)} ERP side only.
@@ -270,7 +232,7 @@ export default function BankReco() {
                   )}
                 </p>
               </div>
-              {typedBad && <p className="text-sm text-red-600 dark:text-red-400" role="alert">A closing balance is not a number: correct it in step 3.</p>}
+              {typedBad && <p className="text-sm text-red-600 dark:text-red-400" role="alert">A closing balance is not a number: correct it in step 2.</p>}
               <Button icon={<Play className="h-4 w-4" />} disabled={!canRun} onClick={() => void run()} className="w-full">
                 {busy ? 'Running…' : 'Run the reconciliation'}
               </Button>
@@ -291,7 +253,7 @@ export default function BankReco() {
               {error && <ErrorBanner>{error}</ErrorBanner>}
               {!busy && dash && (
                 <button type="button" className="text-left text-xs font-semibold text-accent hover:underline" onClick={() => setTab('dashboard')}>
-                  See the last Dashboard
+                  See the kept reconciliations
                 </button>
               )}
             </GlassCard>

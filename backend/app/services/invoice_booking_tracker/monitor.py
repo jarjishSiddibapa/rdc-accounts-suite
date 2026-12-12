@@ -367,29 +367,45 @@ def _login(page, username: str, password: str, timeout_seconds: int) -> None:
     raise RuntimeError("DMS login timed out; verify the saved credentials or session")
 
 
-def _logout(page) -> bool:
-    """Release DMS's single-login server session before closing Chromium.
-
-    The live portal keeps an account marked logged-in after a browser process
-    merely closes. Prefer its visible logout control; the URL fallback covers
-    layouts that hide the control in a collapsed menu. Failure remains best-
-    effort because it must never replace the scan's real result/error.
-    """
+def _signed_out(page, base: str) -> bool:
+    """The DMS no longer knows this browser: opening its console lands on the sign-in form."""
     try:
-        controls = page.get_by_text(re.compile(r"^\s*(?:log\s*out|logout|sign\s*out)\s*$", re.IGNORECASE))
-        for index in range(controls.count()):
-            control = controls.nth(index)
-            if control.is_visible():
-                control.click(timeout=5000)
-                page.wait_for_timeout(500)
-                return True
-    except Exception:
-        pass
-    try:
-        page.goto(urljoin(page.url, "/logout"), wait_until="domcontentloaded", timeout=10_000)
-        return "/console" not in page.url.casefold()
+        page.goto(urljoin(base, "/console"), wait_until="domcontentloaded", timeout=15_000)
     except Exception:
         return False
+    if "/console" in page.url.casefold():
+        _, password_field = _find_login_fields(page)
+        return password_field is not None
+    return True
+
+
+def _logout(page) -> bool:
+    """Release DMS's single-login server session before closing Chromium, and make sure it is released.
+
+    The live portal keeps an account marked logged-in after a browser process merely closes, and then refuses
+    every sign-in with the same ID for about 15 minutes. Its Logout link asks "Are you sure, you want to logout?"
+    and only on Yes opens /logout, so a click on the link alone signs nothing out. This opens /logout itself,
+    then checks that the console now asks for a sign-in; if not, it clicks Logout and answers Yes, and checks
+    again. -> True only when the sign-out is confirmed. Best-effort: it must never replace the real result/error.
+    """
+    url = page.url or ""
+    if not url.startswith("http"):
+        return False
+    base = urljoin(url, "/")
+    try:
+        page.goto(urljoin(base, "/logout"), wait_until="domcontentloaded", timeout=15_000)
+    except Exception:
+        pass
+    if _signed_out(page, base):
+        return True
+    try:                                            # still signed in: the DMS's own Logout, answering Yes
+        link = page.locator("a[href$='/logout']").first
+        link.evaluate("a => a.click()")              # it sits in a closed menu: click it from the page itself
+        page.get_by_role("button", name=re.compile(r"^\s*(yes|ok)\s*$", re.IGNORECASE)).first.click(timeout=5000)
+        page.wait_for_load_state("domcontentloaded", timeout=15_000)
+    except Exception:
+        pass
+    return _signed_out(page, base)
 
 
 def _discover_queue_url(page, login_url: str, label: str, queue_key: str | None) -> str:

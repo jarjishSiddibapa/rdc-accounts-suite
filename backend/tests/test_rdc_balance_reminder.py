@@ -1,0 +1,325 @@
+"""RDC Customer Balance Reminder.
+
+Every customer, figure and address here is made up (example.com). The ERP is never read and no mail is ever sent:
+the ERP read, the mail function and (except where noted) the PDF drawing are replaced.
+"""
+
+import datetime as dt
+import smtplib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+from fastapi import HTTPException
+from openpyxl import load_workbook
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app import jobs
+from app.database import Base
+from app.jobs import JobUserError
+from app.permissions import APP_KEYS, APP_LABELS
+from app.routers import rdc_balance_reminder as router
+from app.services.rdc_balance_reminder import directory, erp, render, runner
+from app.services.rdc_balance_reminder.models import BalanceReminderList
+
+AS_ON = dt.date(2026, 11, 30)
+ALPHA = directory.Customer(1, "1001", "Alpha Test Traders", "Sample Group", "alpha@example.com", "Seller, One", True)
+BETA = directory.Customer(2, "1002", "Beta Test Works", "Sample Group", "beta@example.com", "Seller, Two", True)
+GAMMA = directory.Customer(3, "1003", "Gamma Demo Co", "", "", "Seller, One", True)
+DELTA = directory.Customer(4, "1004", "Delta Demo Co", "", "delta@example.com", "", True)
+
+
+def _erp_data(*_args, **_kwargs):
+    rows = [
+        # schedule, account, trx, class, number, date, amount
+        (1, 1, 11, "INV", "INV-1", dt.date(2026, 9, 1), 1000.50),      # 90 days: overdue
+        (2, 1, 12, "INV", "INV-2", dt.date(2026, 11, 25), 200.00),     # 5 days: not due
+        (3, 1, 13, "PMT", "RCPT-1", dt.date(2026, 11, 1), -300.00),
+        (4, 2, 14, "INV", "INV-3", dt.date(2026, 10, 1), 500.00),
+        (5, 3, 15, "INV", "INV-4", dt.date(2026, 8, 1), 700.00),
+    ]
+    items = pd.DataFrame.from_records(rows, columns=erp.ITEM_COLUMNS)
+    items["trx_date"] = pd.to_datetime(items["trx_date"])
+    return {
+        "items": items,
+        "terms": pd.DataFrame.from_records([(1, 30), (2, 30), (3, 30)], columns=["account_id", "due_days"]),
+        "salesperson": {"Seller, One": "one@example.com", "Seller, Two": "two@example.com"},
+        "left": {"Seller, Two"},
+        "gst": pd.DataFrame.from_records([(11, "GST/1", 1000.50)], columns=["customer_trx_id", "gst_number", "invoice_value"]),
+    }
+
+
+def _fake_draw(jobs_, progress=None, concurrency=4):
+    for number, (markup, path, _when) in enumerate(jobs_, start=1):
+        path.write_bytes(b"%PDF-1.4 fake " + markup[:40].encode("utf-8", "ignore"))
+        if progress:
+            progress(number, len(jobs_))
+
+
+SENDER = {"email": "me@example.com", "app_password": "not-a-real-password", "configured": True}
+
+
+class _Run(unittest.TestCase):
+    """A prepared run over the made-up data, with the drawing and the mail server replaced."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        directory.install_for_tests([ALPHA, BETA, GAMMA, DELTA], {1: (900.5, 3), 2: (500.0, 1)})
+        self.addCleanup(directory.install_for_tests, [])
+        self.draw = self._patch(render, "render_pdfs", side_effect=_fake_draw)
+        self.mail = self._patch(runner.mailer_shared, "send_mail")
+        self._patch(directory, "ensure_loaded")
+        self._patch(erp, "fetch", side_effect=_erp_data)
+
+    def _patch(self, target, name, **kwargs):
+        patcher = mock.patch.object(target, name, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def prepare(self, **overrides):
+        request = {"selection": [{"kind": "group", "key": "sample group", "cc": ""},
+                                 {"kind": "customer", "code": "1003", "cc": ""},
+                                 {"kind": "customer", "code": "1004", "cc": ""}],
+                   "as_on": AS_ON.isoformat(), "fixed_cc": "boss@example.com", "split": "group", "attach": "both"}
+        request.update(overrides)
+        return runner.prepare(request, self.folder, "Regards\nAccounts", today=dt.date(2026, 12, 1))
+
+
+class PrepareTest(_Run):
+    def test_figures_recipients_and_warnings(self):
+        result = self.prepare()
+        by_name = {g["name"]: g for g in result["groups"]}
+        self.assertEqual(sorted(by_name), ["Gamma Demo Co", "Sample Group"])
+        group = by_name["Sample Group"]
+        self.assertEqual((group["os"], group["net_os"], group["overdue"]), (1700.50, 1400.50, 1500.50))
+        self.assertEqual(abs(group["unapplied"]), 300.0)
+        self.assertEqual(group["to"], ["alpha@example.com", "beta@example.com"])
+        self.assertEqual(group["cc"], ["one@example.com", "two@example.com", "boss@example.com"])
+        self.assertTrue(any("no longer in HR service" in w for w in group["warnings"]))
+        self.assertTrue(group["selected"])
+        gamma = by_name["Gamma Demo Co"]
+        self.assertEqual(gamma["to"], [])
+        self.assertFalse(gamma["selected"])
+        self.assertEqual([c["code"] for c in result["no_dues"]], ["1004"])
+        self.assertEqual(result["totals"]["net_os"], 2100.50)
+
+    def test_one_mail_per_customer(self):
+        result = self.prepare(split="customer")
+        self.assertEqual(sorted(g["name"] for g in result["groups"]),
+                         ["Alpha Test Traders", "Beta Test Works", "Gamma Demo Co"])
+
+    def test_the_excel_file_holds_real_dates_and_numbers(self):
+        result = self.prepare()
+        book = load_workbook(self.folder / result["excel"], data_only=True)
+        self.assertEqual(book.sheetnames,
+                         ["Mails", "Customer ageing", "Open invoices", "Unapplied receipts", "Nothing open"])
+        cells = [c for row in book["Open invoices"].iter_rows(min_row=2) for c in row]
+        self.assertTrue(any(isinstance(c.value, dt.datetime) and c.is_date for c in cells))
+        self.assertFalse(any(isinstance(c.value, str) and c.value[:4] == "2026" for c in cells))
+        self.assertTrue(any(c.value == 1000.5 for c in cells))
+
+    def test_a_future_date_or_an_empty_pick_is_refused(self):
+        with self.assertRaises(JobUserError):
+            runner.prepare({"selection": [], "as_on": "2027-01-01"}, self.folder, "", today=dt.date(2026, 12, 1))
+        with self.assertRaises(JobUserError):
+            self.prepare(selection=[{"kind": "customer", "code": "999999"}])
+
+
+class SendTest(_Run):
+    def setUp(self):
+        super().setUp()
+        self.prepare()
+        self.data = runner.load(self.folder)
+        self.ids = {g["name"]: g["id"] for g in self.data["groups"]}
+
+    def test_sends_what_was_checked(self):
+        report = runner.send(self.folder, self.data, [{"id": self.ids["Sample Group"]}], SENDER)
+        self.assertEqual([r["status"] for r in report], ["sent"])
+        sender, password, to, cc, subject, body, attachments = self.mail.call_args.args
+        self.assertEqual((sender, to), ("me@example.com", ["alpha@example.com", "beta@example.com"]))
+        self.assertEqual(cc, ["one@example.com", "two@example.com", "boss@example.com"])
+        self.assertIn("Sample Group", subject)
+        self.assertIn("Regards", body)
+        self.assertEqual(len(attachments), 3)      # the group statement and one for each of its two customers
+
+    def test_edited_addresses_are_used_and_to_is_not_repeated_in_cc(self):
+        runner.send(self.folder, self.data, [{"id": self.ids["Gamma Demo Co"], "to": ["g@example.com"],
+                                              "cc": ["G@example.com", "x@example.com"]}], SENDER)
+        self.assertEqual(self.mail.call_args.args[2:4], (["g@example.com"], ["x@example.com"]))
+
+    def test_one_wrong_address_stops_everything_before_any_mail(self):
+        for bad in ([{"id": self.ids["Sample Group"]}, {"id": self.ids["Gamma Demo Co"]}],           # no To
+                    [{"id": self.ids["Sample Group"], "cc": ["not an address"]}],
+                    [{"id": 99}], []):
+            with self.assertRaises(ValueError):
+                runner.send(self.folder, self.data, bad, SENDER)
+        self.mail.assert_not_called()
+        self.draw.assert_not_called()
+
+    def test_a_test_mail_reaches_only_the_sender(self):
+        runner.send(self.folder, self.data, [{"id": self.ids["Sample Group"]}], SENDER, test_to="me@example.com")
+        _, _, to, cc, subject, _, _ = self.mail.call_args.args
+        self.assertEqual((to, cc), (["me@example.com"], []))
+        self.assertTrue(subject.startswith("[TEST] "))
+
+    def test_a_failed_drawing_sends_nothing(self):
+        self.draw.side_effect = RuntimeError("no browser")
+        with self.assertRaises(RuntimeError):
+            runner.send(self.folder, self.data, [{"id": self.ids["Sample Group"]}], SENDER)
+        self.mail.assert_not_called()
+
+    def test_a_refused_sign_in_stops_the_rest(self):
+        self.mail.side_effect = smtplib.SMTPAuthenticationError(535, b"refused")
+        chosen = [{"id": self.ids["Sample Group"]}, {"id": self.ids["Gamma Demo Co"], "to": ["g@example.com"]}]
+        with mock.patch.object(runner, "SEND_AT_ONCE", 1):
+            report = runner.send(self.folder, self.data, chosen, SENDER)
+        self.assertEqual([r["status"] for r in report], ["failed", "skipped"])
+        self.assertEqual(self.mail.call_count, 1)
+
+    def test_one_failure_does_not_stop_the_others(self):
+        self.mail.side_effect = [ConnectionError("dropped"), None]
+        chosen = [{"id": self.ids["Sample Group"]}, {"id": self.ids["Gamma Demo Co"], "to": ["g@example.com"]}]
+        with mock.patch.object(runner, "SEND_AT_ONCE", 1):
+            report = runner.send(self.folder, self.data, chosen, SENDER)
+        self.assertEqual([r["status"] for r in report], ["failed", "sent"])
+
+    def test_the_zip_holds_the_excel_and_every_statement(self):
+        import zipfile
+
+        name = runner.bundle(self.folder, self.data, [])
+        with zipfile.ZipFile(self.folder / name) as archive:
+            names = archive.namelist()
+        self.assertEqual(sum(n.endswith(".pdf") for n in names), 4)     # 3 for the group, 1 for Gamma
+        self.assertEqual(sum(n.endswith(".xlsx") for n in names), 1)
+
+
+class SameNameTest(_Run):
+    def test_two_customers_of_one_name_get_two_files_in_the_zip(self):
+        import zipfile
+
+        twin = directory.Customer(2, "1002", ALPHA.name, "Sample Group", "beta@example.com", "Seller, Two", True)
+        directory.install_for_tests([ALPHA, twin], {})
+        self.prepare(split="customer", selection=[{"kind": "group", "key": "sample group"}])
+        name = runner.bundle(self.folder, runner.load(self.folder), [])
+        with zipfile.ZipFile(self.folder / name) as archive:
+            pdfs = [n for n in archive.namelist() if n.endswith(".pdf")]
+        self.assertEqual(len(pdfs), 2)
+        self.assertEqual(len(set(pdfs)), 2)
+
+
+class AttachmentLimitTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.whole = Path(tmp.name) / "group.pdf"
+        self.one = Path(tmp.name) / "one.pdf"
+        self.whole.write_bytes(b"0" * 4000)
+        self.one.write_bytes(b"0" * 3000)
+
+    def test_everything_then_the_group_statement_then_a_zip(self):
+        self.assertEqual(runner.attachments_for([self.whole, self.one], 10_000), ([self.whole, self.one], ""))
+        files, note = runner.attachments_for([self.whole, self.one], 5_000)
+        self.assertEqual(files, [self.whole])
+        self.assertIn("group statement", note)
+        files, _ = runner.attachments_for([self.whole, self.one], 1_000)
+        self.assertEqual(files[0].suffix, ".zip")
+        with self.assertRaises(JobUserError):
+            runner.attachments_for([self.whole, self.one], 10)
+
+
+class StatementPageTest(_Run):
+    def test_the_first_page_is_cut_short_but_its_totals_are_not(self):
+        self.prepare()
+        data = runner.load(self.folder)
+        group = next(g for g in data["groups"] if g["name"] == "Sample Group")
+        with mock.patch.object(render, "FIRST_PAGE_ROWS", 1):
+            first = render.statement_screen_html(group, AS_ON, first_page=True)
+        whole = render.statement_screen_html(group, AS_ON, first_page=False)
+        self.assertIn('<body class="first-page">', first)
+        self.assertIn("Page 1", first)
+        self.assertIn("INV-1", first)
+        self.assertNotIn("INV-2", first)
+        self.assertIn("1,700.50", first)        # the outstanding of both customers, though only one row is listed
+        for number in ("INV-1", "INV-2", "INV-3", "RCPT-1"):
+            self.assertIn(number, whole)
+        self.assertNotIn("first-page\">", whole)
+        self.assertNotIn("<script", whole)
+
+
+class RouterTest(_Run):
+    def setUp(self):
+        super().setUp()
+        self.prepare()
+        self.user = mock.Mock(id=7)
+        self._patch(router.mailer_shared, "get_email_settings", return_value=SENDER)
+        self.job = {"status": "done", "result": {"status": "preview", "run": "x", "excel": "x.xlsx"}}
+        self._patch(router, "get_job", return_value=self.job)
+        self._patch(runner, "run_dir", return_value=self.folder)
+        self.claim = self._patch(router, "claim_job_action", return_value=("claimed", None))
+        self.finish = self._patch(router, "finish_job_action")
+        self.submit = self._patch(router, "submit_job", return_value="job-2")
+        ids = [g["id"] for g in runner.load(self.folder)["groups"] if g["name"] == "Sample Group"]
+        self.body = router.SendBody(job_id="job-1", selections=[{"id": ids[0], "to": ["a@example.com"]}])
+
+    def test_the_statement_page_of_this_users_preview(self):
+        group_id = self.body.selections[0].id
+        self.assertIn("Sample Group", router.statement_page("job-1", group_id, False, self.user)["html"])
+        with self.assertRaises(HTTPException) as unknown:
+            router.statement_page("job-1", 999, False, self.user)
+        self.assertEqual(unknown.exception.status_code, 404)
+
+    def test_send_claims_the_preview_once(self):
+        self.assertEqual(router.send(self.body, self.user), {"job_id": "job-2"})
+        self.assertFalse(self.submit.call_args.args[4])           # not a test send
+        self.claim.return_value = ("completed", None)
+        with self.assertRaises(HTTPException) as refused:
+            router.send(self.body, self.user)
+        self.assertEqual(refused.exception.status_code, 409)
+        self.assertEqual(self.submit.call_count, 1)
+
+    def test_a_test_send_does_not_use_up_the_preview(self):
+        router.send_test(self.body, self.user)
+        self.claim.assert_not_called()
+        self.assertTrue(self.submit.call_args.args[4])
+
+    def test_a_wrong_address_is_refused_before_the_claim(self):
+        body = router.SendBody(job_id="job-1", selections=[{"id": self.body.selections[0].id, "to": ["nobody"]}])
+        with self.assertRaises(HTTPException) as refused:
+            router.send(body, self.user)
+        self.assertEqual(refused.exception.status_code, 400)
+        self.claim.assert_not_called()
+
+    def test_saved_lists(self):
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine, tables=[BalanceReminderList.__table__])
+        db = sessionmaker(bind=engine)()
+        self.addCleanup(db.close)
+        body = router.ListBody(name="  Monday   list ", entries=[{"kind": "customer", "code": "1001"}])
+        saved = router.save_list(body, db, self.user)
+        self.assertEqual(saved["name"], "Monday list")
+        with self.assertRaises(HTTPException) as again:
+            router.save_list(body, db, self.user)
+        self.assertEqual(again.exception.status_code, 409)
+        router.delete_list(saved["id"], db)
+        self.assertEqual(router.lists(db), [])
+        self.assertEqual(router.save_list(body, db, self.user)["id"], saved["id"])     # the name comes back
+
+
+class RegisteredTest(unittest.TestCase):
+    def test_the_app_and_its_jobs_are_registered(self):
+        self.assertIn("rdc-balance-reminder", APP_KEYS)
+        self.assertEqual(APP_LABELS["rdc-balance-reminder"], "RDC Customer Balance Reminder")
+        for name in ("_job_preview", "_job_statement", "_job_zip", "_job_send"):
+            self.assertIn(f"app.routers.rdc_balance_reminder:{name}", jobs._ALLOWED_TASKS)
+        send = "app.routers.rdc_balance_reminder:_job_send"
+        self.assertIn(send, jobs._DETACHED_TASKS)
+        self.assertIn(send, jobs._NO_RERUN_AFTER_CRASH)
+
+
+if __name__ == "__main__":
+    unittest.main()

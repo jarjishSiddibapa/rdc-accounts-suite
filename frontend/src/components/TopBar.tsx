@@ -53,13 +53,13 @@ export function TopBar({ title, onMenuClick }: { title: string; onMenuClick?: ()
             title="Open profile settings"
             className="flex min-w-0 items-center gap-2 rounded-xl border border-border bg-surface p-1.5 text-sm shadow-[inset_0_1px_0_var(--surface-highlight)] transition duration-200 hover:border-accent/30 xl:pr-3"
           >
-            <span className="icon-tile grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[11px] font-bold">
+            <span className="icon-tile grid h-8 w-8 shrink-0 place-items-center rounded-lg text-xs font-bold">
               {getUserInitials(user)}
             </span>
             <span className="hidden min-w-0 leading-tight xl:block">
               <span className="block max-w-48 truncate font-medium text-ink">{getUserDisplayName(user)}</span>
               {getUserDisplayName(user) !== user.email && (
-                <span className="block max-w-48 truncate text-[11px] text-ink-faint">{user.email}</span>
+                <span className="block max-w-48 truncate text-xs text-ink-faint">{user.email}</span>
               )}
             </span>
           </Link>

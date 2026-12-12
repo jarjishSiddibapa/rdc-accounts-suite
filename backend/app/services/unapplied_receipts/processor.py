@@ -78,6 +78,9 @@ from app.jobs import JobCancelled, JobUserError
 from app.services import customer_region, tabular_input
 from app.oracle_runtime import initialize_oracle_client
 
+# a total that comes to zero keeps its formula and shows blank (positive; negative; zero section left empty)
+_ZERO_BLANK_FMT = "#,##0.00;-#,##0.00;;@"
+
 logger = logging.getLogger(__name__)
 
 
@@ -955,13 +958,10 @@ def _write_totals_row(ws, df: pd.DataFrame, cols: list, n_rows: int,
             c.font      = tot_font_w
             c.alignment = l_align
         elif col_name in _CURRENCY_COLS:
-            col_sum = pd.to_numeric(df[col_name], errors="coerce").fillna(0).sum()
-            if col_sum:
-                col_letter = get_column_letter(ci)
-                c.value = f"=SUBTOTAL(9,{col_letter}{first}:{col_letter}{tr - 1})"
-            else:
-                c.value = None
-            c.number_format = "#,##0.00"
+            # always the live total; a zero total shows blank through the number format, as before
+            col_letter = get_column_letter(ci)
+            c.value = f"=SUBTOTAL(9,{col_letter}{first}:{col_letter}{tr - 1})" if tr - 1 >= first else 0
+            c.number_format = _ZERO_BLANK_FMT
             c.font          = tot_num_f
             c.alignment     = r_align
         else:
@@ -1294,14 +1294,14 @@ def _write_pivot_sheet(wb, df: pd.DataFrame, as_on_date: _dt.date,
         for ci, (col_name, val) in enumerate(zip(all_cols, row_data), 3):
             is_grand = (col_name == GT_COL)
             c = ws.cell(row=ri, column=ci)
-            if is_grand and val and val != 0:
+            if is_grand:  # always the live row total (a zero shows blank through the number format)
                 c.value = (
                     f"=SUM({get_column_letter(bucket_first_col)}{ri}:"
                     f"{get_column_letter(bucket_last_col)}{ri})"
                 )
             else:
                 c.value = float(val) if val and val != 0 else None
-            c.number_format = "#,##0.00"
+            c.number_format = _ZERO_BLANK_FMT if is_grand else "#,##0.00"
             c.border        = bdr
             c.alignment     = c_right
             if is_grand:
@@ -1328,12 +1328,9 @@ def _write_pivot_sheet(wb, df: pd.DataFrame, as_on_date: _dt.date,
     # instead of the pre-computed value, so it recalculates in Excel.
     for ci, (col_name, val) in enumerate(zip(all_cols, grand_row), 3):
         c = ws.cell(row=gr, column=ci)
-        if val and val != 0:
-            col_letter = get_column_letter(ci)
-            c.value = f"=SUBTOTAL(9,{col_letter}{head + 1}:{col_letter}{gr - 1})"
-        else:
-            c.value = None
-        c.number_format = "#,##0.00"
+        col_letter = get_column_letter(ci)  # always the live column total (a zero shows blank)
+        c.value = f"=SUBTOTAL(9,{col_letter}{head + 1}:{col_letter}{gr - 1})" if gr - 1 >= head + 1 else 0
+        c.number_format = _ZERO_BLANK_FMT
         c.font          = grand_font
         c.fill          = PatternFill("solid", fgColor=HDR_BG)
         c.alignment     = c_right

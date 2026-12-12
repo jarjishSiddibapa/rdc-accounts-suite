@@ -21,7 +21,7 @@ from app.jobs import JobUserError
 from app.services import tabular_input
 
 SHEET = "Payments"
-HEADERS = ("Vendor Code", "Invoice No.", "Amount (net of TDS)")
+HEADERS = ("Vendor Code *", "Invoice No. *", "Amount (net of TDS) *")      # "*": required
 FILE_NAME = "HSBC_Tradepay_Input_Template.xlsx"
 KINDS = ("xlsx", "xlsb", "xls")
 
@@ -57,7 +57,8 @@ def template(max_rows: int) -> bytes:
     info = wb.create_sheet("How to fill")
     for line in (
         "RDC HSBC Tradepay - payments to put in the bank file", "",
-        f"Type one payment per row on the '{SHEET}' sheet, under the headings. Keep the heading row.", "",
+        f"Type one payment per row on the '{SHEET}' sheet, under the headings. Keep the heading row.",
+        "Columns marked * are required: fill all three in every row.", "",
         "Vendor Code           The vendor's code in the ERP.",
         "Invoice No.           The invoice number as it is in the ERP.",
         "Amount (net of TDS)   The amount to pay, after TDS. At most two decimals.", "",
