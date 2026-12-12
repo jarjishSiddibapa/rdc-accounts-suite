@@ -5,6 +5,7 @@ import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { ApiError, get, post } from '@/lib/api'
 import { formatIndianDateTime } from '@/lib/regional'
+import { MailPreviewHeading } from '@/components/PostageStamp'
 
 interface MailDefaults {
   available: boolean
@@ -143,7 +144,7 @@ export function MailNowCard({
             />
           </label>
           <div className="flex flex-col gap-1.5">
-            <span className="text-sm font-medium text-ink-dim">Email preview</span>
+            <MailPreviewHeading />
             <iframe
               title="Email body preview"
               srcDoc={defaults.html_body}

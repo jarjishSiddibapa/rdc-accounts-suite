@@ -1,9 +1,9 @@
 import { memo, useCallback, useLayoutEffect, useRef, type ClipboardEvent } from 'react'
-import { Trash2 } from 'lucide-react'
 import {
   FIELDS, FIELD_LABELS, blankEntry, isBlank, parsePasted, type Entry, type EntryField,
 } from '@/lib/hsbcTradepay'
 import { Required } from './parts'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 
 const COLUMNS = 'sm:grid-cols-[2.5rem_1fr_1.4fr_1fr_2.75rem]'
 
@@ -32,11 +32,8 @@ const Row = memo(function Row({ entry, index, removable, onChange, onRemove, onP
           onChange={(e) => onChange(entry.id, field, e.target.value)} />
       ))}
       {/* out of the Tab order, so Tab goes from the amount straight to the next vendor code */}
-      <button type="button" tabIndex={-1} aria-label={`Remove row ${index + 1}`} disabled={!removable}
-        className="grid h-11 w-11 place-items-center justify-self-end rounded-lg text-ink-faint transition hover:bg-red-500/10 hover:text-red-500 disabled:invisible"
-        onClick={() => onRemove(entry.id)}>
-        <Trash2 className="h-4 w-4" />
-      </button>
+      <HoldToConfirmButton tabIndex={-1} label={`Remove row ${index + 1}`} disabled={!removable} className="justify-self-end disabled:invisible"
+        onConfirm={() => onRemove(entry.id)} />
     </div>
   )
 })

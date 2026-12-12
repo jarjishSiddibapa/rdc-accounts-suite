@@ -23,7 +23,7 @@ from app.models import (
 )
 from app.regional import IST
 from app.services import scheduled_report_mail as mail
-from app.models import MailSchedule
+from app.models import MailSchedule, MappingAlertRecipients
 from app.services import xlsb_convert, xlsb_writer, xlsx_compact
 from app.services.gst_invoice_adder import auto_mail as gst_mail
 from app.services.mailer_shared import sheet_to_html
@@ -56,7 +56,7 @@ class _DbCase(unittest.TestCase):
         Base.metadata.create_all(
             engine, tables=[Application.__table__, ApplicationEmailRecipient.__table__, ScheduledReportMail.__table__, MailSchedule.__table__,
                     SystemEmailSettings.__table__, ScheduledReportMailLog.__table__,
-                    User.__table__, EmailSettings.__table__],
+                    User.__table__, EmailSettings.__table__, MappingAlertRecipients.__table__],
         )
         self.factory = sessionmaker(bind=engine, expire_on_commit=False)
         self.db = self.factory()

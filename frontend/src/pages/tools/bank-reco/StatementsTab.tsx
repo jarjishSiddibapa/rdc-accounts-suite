@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
-import { AlertTriangle, CheckCircle2, Eye, FileText, Loader2, Trash2, UploadCloud, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Eye, FileText, Loader2, Trash2, XCircle } from 'lucide-react'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { del, get, postForm } from '@/lib/api'
 import { formatIndianDate, formatIndianNumber } from '@/lib/regional'
-import { cn } from '@/utils/cn'
 import { Field, message } from '../hsbc/parts'
 import { StatementLinesModal } from './StatementLinesModal'
 import type { Bank, Coverage, StatementUpload, UploadReply } from './types'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
+import { Modal } from '@/components/Modal'
+import { FileDropzone } from '@/components/FileDropzone'
 
 const BASE = '/tools/bank-reco'
 const EXTENSIONS = ['.xlsx', '.xlsm', '.xlsb', '.xls', '.csv', '.txt', '.htm', '.html']
@@ -32,9 +34,8 @@ export function StatementsTab({ banks, bankId, onBank, isAdmin, onChanged }: {
   const [error, setError] = useState<string | null>(null)
   const [files, setFiles] = useState<FileState[]>([])
   const [working, setWorking] = useState(false)
-  const [dragging, setDragging] = useState(false)
   const [viewing, setViewing] = useState<StatementUpload | 'all' | null>(null)
-  const input = useRef<HTMLInputElement>(null)
+  const [forgetting, setForgetting] = useState<StatementUpload | null>(null)
   const seq = useRef(0)
 
   const load = useCallback((id: number) => {
@@ -79,7 +80,7 @@ export function StatementsTab({ banks, bankId, onBank, isAdmin, onChanged }: {
   }
 
   async function forget(u: StatementUpload) {
-    if (!window.confirm(`Forget the upload "${u.filename}" and the ${formatIndianNumber(u.added_lines)} lines it added? This cannot be undone.`)) return
+    setForgetting(null)
     try {
       await del(`${BASE}/statements/${u.id}`)
       load(u.bank_id)
@@ -89,11 +90,6 @@ export function StatementsTab({ banks, bankId, onBank, isAdmin, onChanged }: {
     }
   }
 
-  function onDrop(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault()
-    setDragging(false)
-    void uploadAll(Array.from(e.dataTransfer.files))
-  }
 
   const done = files.filter((f) => f.state === 'done').length
   const failed = files.filter((f) => f.state === 'failed').length
@@ -163,22 +159,10 @@ export function StatementsTab({ banks, bankId, onBank, isAdmin, onChanged }: {
           {/* upload */}
           <section aria-label="Add statements" className="flex flex-col gap-3">
             <h4 className="text-sm font-semibold text-ink">Add statements</h4>
-            <div
-              onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={onDrop}
-              className={cn('flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed px-4 py-8 text-center transition',
-                dragging ? 'border-accent bg-accent/5' : 'border-border bg-surface/40', working && 'pointer-events-none opacity-60')}
-            >
-              <UploadCloud className="h-8 w-8 text-accent" aria-hidden="true" />
-              <p className="text-sm text-ink">Drag the statement files of <span className="font-semibold">{bank.name}</span> here</p>
-              <p className="text-xs text-ink-faint">You can add several files at once, in any order. Lines already stored are not stored twice.</p>
-              <Button variant="secondary" icon={<UploadCloud className="h-4 w-4" />} disabled={working} onClick={() => input.current?.click()}>
-                {working ? 'Reading…' : 'Choose files'}
-              </Button>
-              <input ref={input} type="file" multiple accept={ACCEPT} className="sr-only" aria-label={`${bank.name} bank statements`} disabled={working}
-                onChange={(e) => { const list = Array.from(e.target.files ?? []); e.target.value = ''; void uploadAll(list) }} />
-            </div>
+            <FileDropzone multiple checkTypes={false} accept={ACCEPT} inputLabel={`${bank.name} bank statements`} disabled={working} busy={working}
+              label={`Drop the statement files of ${bank.name} here, or click to choose them`}
+              hint="You can add several files at once, in any order. Lines already stored are not stored twice."
+              onFilesSelected={(chosen) => void uploadAll(chosen)} />
 
             {files.length > 0 && (
               <div className="flex flex-col gap-2" role="status" aria-live="polite">
@@ -231,7 +215,7 @@ export function StatementsTab({ banks, bankId, onBank, isAdmin, onChanged }: {
                           </button>
                           {isAdmin && (
                             <button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-red-600 hover:bg-bg-soft dark:text-red-400"
-                              aria-label={`Forget the upload ${u.filename}`} onClick={() => void forget(u)}>
+                              aria-label={`Forget the upload ${u.filename}`} onClick={() => setForgetting(u)}>
                               <Trash2 className="h-3.5 w-3.5" /> Forget
                             </button>
                           )}
@@ -246,6 +230,15 @@ export function StatementsTab({ banks, bankId, onBank, isAdmin, onChanged }: {
         </GlassCard>
       )}
 
+      <Modal open={forgetting !== null} onClose={() => setForgetting(null)} title="Forget this upload">
+        <p className="mb-5 text-sm leading-6 text-ink-dim">
+          Forget “{forgetting?.filename}” and the {formatIndianNumber(forgetting?.added_lines ?? 0)} lines it added? This cannot be undone.
+        </p>
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Button variant="secondary" onClick={() => setForgetting(null)}>Keep it</Button>
+          <HoldToConfirmButton onConfirm={() => forgetting && void forget(forgetting)}>Forget</HoldToConfirmButton>
+        </div>
+      </Modal>
       {bank && viewing && <StatementLinesModal bank={bank} upload={viewing === 'all' ? null : viewing} onClose={() => setViewing(null)} />}
     </div>
   )

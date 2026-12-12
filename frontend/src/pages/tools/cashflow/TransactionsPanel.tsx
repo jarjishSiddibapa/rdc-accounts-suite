@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Pencil, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Pencil, Plus } from 'lucide-react'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
@@ -12,6 +12,7 @@ import { MonthYearPicker } from '@/components/TemporalPicker'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { ApiError, get, put } from '@/lib/api'
 import { formatIndianDateTime, formatIndianNumber } from '@/lib/regional'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 import { BASE, ISSUE_TEXT, money, type MappingOptions } from './shared'
 
 interface Allocation {
@@ -268,14 +269,7 @@ function OverrideModal({
                   )
                 }
               />
-              <button
-                type="button"
-                aria-label={`Remove split line ${index + 1}`}
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-ink-dim hover:bg-bg-soft hover:text-red-500"
-                onClick={() => setSplits((previous) => previous.filter((_, i) => i !== index))}
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
+              <HoldToConfirmButton label={`Remove split line ${index + 1}`} onConfirm={() => setSplits((previous) => previous.filter((_, i) => i !== index))} />
             </div>
           ))}
           {splits.length > 0 && (

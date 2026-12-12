@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { animate, useReducedMotion } from 'motion/react'
-import { ArrowRight, LayoutGrid, ShieldCheck } from 'lucide-react'
+import { ArrowRight, History, LayoutGrid, Search, ShieldCheck } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { DotField } from '@/components/DotField'
 import { Reveal, RevealGroup } from '@/components/Reveal'
 import { useAuth } from '@/lib/auth-context'
 import { formatIndianNumber, getIndianHour } from '@/lib/regional'
 import { getUserGreetingName } from '@/lib/user'
+import { preloadPage } from '@/lib/page-loaders'
+import { recentTools } from '@/lib/recent-tools'
+import { searchTools } from '@/lib/tool-search'
 import { TOOLS_CATALOG as tools, type Company } from '@/lib/toolsCatalog'
 import { cn } from '@/utils/cn'
 
@@ -78,12 +81,19 @@ export default function Dashboard() {
       ),
     [user],
   )
+  const [query, setQuery] = useState('')
+  const navigate = useNavigate()
   const visibleTools = useMemo(
     () =>
-      companyFilter === 'All'
-        ? accessibleTools
-        : accessibleTools.filter((tool) => tool.company === companyFilter),
-    [accessibleTools, companyFilter],
+      searchTools(
+        companyFilter === 'All' ? accessibleTools : accessibleTools.filter((tool) => tool.company === companyFilter),
+        query,
+      ),
+    [accessibleTools, companyFilter, query],
+  )
+  const recent = useMemo(
+    () => (user ? recentTools(user.email) : []).flatMap((path) => accessibleTools.find((tool) => tool.to === path) ?? []),
+    [user, accessibleTools],
   )
 
   const hour = getIndianHour()
@@ -131,12 +141,24 @@ export default function Dashboard() {
         </section>
       </Reveal>
 
-      <div className="mt-8 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+      <div className="mt-8 flex flex-col justify-between gap-4 2xl:flex-row 2xl:items-end">
         <div>
           <p className="text-sm font-semibold text-accent">Applications</p>
           <h2 className="mt-1.5 font-display text-2xl font-semibold tracking-[-0.02em] text-ink">Choose what you want to do</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <label className="relative w-full sm:w-64">
+            <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-faint" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => event.key === 'Enter' && query.trim() && visibleTools[0] && navigate(visibleTools[0].to)}
+              aria-label="Search applications"
+              placeholder="Search applications"
+              className="field-control w-full pl-10"
+            />
+          </label>
           {COMPANY_FILTERS.map((filter) => (
             <button
               key={filter.value}
@@ -155,11 +177,32 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {recent.length > 0 && !query && (
+        <nav aria-label="Recently opened" className="mt-4 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-faint">
+            <History aria-hidden="true" className="h-3.5 w-3.5" /> Recently opened
+          </span>
+          {recent.map((tool) => (
+            <Link
+              key={tool.to}
+              to={tool.to}
+              onPointerEnter={() => preloadPage(tool.to)}
+              className="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink-dim transition hover:-translate-y-0.5 hover:border-accent/50 hover:text-ink"
+            >
+              <tool.icon aria-hidden="true" className="h-3.5 w-3.5 text-accent" />
+              {tool.title}
+            </Link>
+          ))}
+        </nav>
+      )}
+
       <RevealGroup key={companyFilter} className="dashboard-tools-grid mt-5">
         {visibleTools.map((tool, index) => (
           <Reveal key={tool.to}>
             <Link
               to={tool.to}
+              onPointerEnter={() => preloadPage(tool.to)}
+              onFocus={() => preloadPage(tool.to)}
               onPointerMove={followPointer}
               onPointerLeave={releasePointer}
               className="group block h-full rounded-[1.25rem] focus-visible:outline-none"
@@ -194,7 +237,7 @@ export default function Dashboard() {
       </RevealGroup>
       {visibleTools.length === 0 && accessibleTools.length > 0 && (
         <div className="glass mt-8 rounded-2xl p-8 text-center">
-          <h2 className="font-display text-lg font-semibold text-ink">No applications in this filter</h2>
+          <h2 className="font-display text-lg font-semibold text-ink">{query ? `Nothing matches “${query}”` : 'No applications in this filter'}</h2>
           <p className="mt-1 text-sm text-ink-dim">Try “All Applications”, or pick a different company filter above.</p>
         </div>
       )}

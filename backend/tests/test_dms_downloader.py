@@ -59,7 +59,7 @@ class InputList(unittest.TestCase):
     def test_the_input_format_reads_back(self):
         data = input_sheet.template_bytes()
         wb = openpyxl.load_workbook(io.BytesIO(data))
-        self.assertEqual([c.value for c in wb["Invoices"][1]], ["Invoice Number", "Vendor Name"])
+        self.assertEqual([c.value for c in wb["Invoices"][1]], ["Invoice Number", "Vendor Name", "GSTIN", "Invoices required"])
         with self.assertRaises(input_sheet.InputError):           # the blank format has no invoices yet
             input_sheet.read_input(data, "x.xlsx")
 
@@ -121,31 +121,29 @@ def hits_for(query):
 
 class Matching(unittest.TestCase):
     def test_exact_number_only(self):
-        status, chosen, _ = engine.choose("2630200252", "", hits_for("2630200252"), 5)
+        status, chosen, _ = engine.choose("2630200252", hits_for("2630200252"), 5)
         self.assertEqual((status, [h.doc_id for h in chosen]), (engine.DOWNLOADED, ["106"]))
 
     def test_double_slash_spaces_and_leading_zeros(self):
-        status, chosen, remark = engine.choose("KM/2026//72", "", hits_for("KM/2026/72"), 5)
+        status, chosen, remark = engine.choose("KM/2026//72", hits_for("KM/2026/72"), 5)
         self.assertEqual(status, engine.DOWNLOADED)
-        status, chosen, remark = engine.choose("1293", "", hits_for("1293"), 5)
+        status, chosen, remark = engine.choose("1293", hits_for("1293"), 5)
         self.assertEqual([h.doc_id for h in chosen], ["102"])
         self.assertIn("001293", remark)                # said plainly when the DMS writes it differently
 
-    def test_several_vendors_need_a_decision_or_a_vendor_name(self):
-        status, chosen, remark = engine.choose("001", "", hits_for("001"), 2)
+    def test_several_vendors_need_a_decision(self):
+        status, chosen, remark = engine.choose("001", hits_for("001"), 2)
         self.assertEqual((status, chosen), (engine.SEVERAL, []))
         self.assertIn("3 documents", remark)
-        status, chosen, _ = engine.choose("001", "beta", hits_for("001"), 2)
-        self.assertEqual([h.doc_id for h in chosen], ["104"])
-        status, chosen, remark = engine.choose("001", "", hits_for("001"), 5)
+        status, chosen, remark = engine.choose("001", hits_for("001"), 5)
         self.assertEqual((status, len(chosen)), (engine.DOWNLOADED, 3))
         self.assertIn("all downloaded", remark)
 
     def test_not_found_and_mentioned_elsewhere(self):
-        status, _, remark = engine.choose("MC-13/26-27", "", [], 5)
+        status, _, remark = engine.choose("MC-13/26-27", [], 5)
         self.assertEqual(status, engine.NOT_FOUND)
         doc = Hit("9", "1", "t", "Note.pdf", "REF-77", {})
-        status, _, remark = engine.choose("77", "", [doc], 5)
+        status, _, remark = engine.choose("77", [doc], 5)
         self.assertEqual(status, engine.NOT_FOUND)
         self.assertIn("REF-77", remark)
 

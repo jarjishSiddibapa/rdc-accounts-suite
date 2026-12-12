@@ -521,7 +521,7 @@ export function ScheduleTag({ name }: { name: string }) {
     >
       <CalendarClock className="h-3.5 w-3.5 shrink-0" />
       <span className="shrink-0 font-medium text-ink-dim">Schedule:</span>
-      <span className="truncate">{name}</span>
+      <span className="line-clamp-2 min-w-0 break-words">{name}</span>
     </span>
   )
 }

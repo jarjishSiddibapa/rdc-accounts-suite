@@ -1,3 +1,4 @@
+import { LoadingNotice } from '@/components/LoadingNotice'
 import { useMemo } from 'react'
 import { Archive, Building2, Download, FileSpreadsheet, History, LayoutDashboard, Play } from 'lucide-react'
 import { GlassCard } from '@/components/GlassCard'
@@ -56,7 +57,7 @@ export function DashboardTab({ list, selectedId, onSelect, dash, loading, error,
   }, [banks])
 
   if (loading && !dash) {
-    return <GlassCard padding="lg" className="text-sm text-ink-dim" role="status">Loading the reconciliations…</GlassCard>
+    return <GlassCard padding="lg"><LoadingNotice detail="Loading the reconciliations…" /></GlassCard>
   }
   if (!dash) {
     return (

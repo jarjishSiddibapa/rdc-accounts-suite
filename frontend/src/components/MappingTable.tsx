@@ -18,6 +18,7 @@ import { SearchBox } from '@/components/SearchBox'
 import { usePagination } from '@/hooks/usePagination'
 import { CreatableCombobox } from '@/components/CreatableCombobox'
 import { ErrorBanner } from '@/components/ErrorBanner'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 
 export interface MappingColumn {
   key: string
@@ -429,9 +430,7 @@ export function MappingTable({
           <Button variant="secondary" onClick={() => setDeleteIndex(null)}>
             Cancel
           </Button>
-          <Button variant="danger" loading={busy} onClick={() => void confirmDelete()}>
-            {archive ? 'Archive' : 'Remove'}
-          </Button>
+          <HoldToConfirmButton loading={busy} onConfirm={() => void confirmDelete()}>{archive ? 'Archive' : 'Remove'}</HoldToConfirmButton>
         </div>
       </Modal>
 

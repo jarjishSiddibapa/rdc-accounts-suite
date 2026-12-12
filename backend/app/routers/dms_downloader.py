@@ -141,12 +141,13 @@ def upload_list(file: UploadFile = File(...)):
     (_ROOT / f"{token}{suffix}").write_bytes(data)
     (_ROOT / f"{token}.name").write_text(name, encoding="utf-8")
     rows, repeats = found["rows"], found["repeats"]
-    vendor_mode = found["mode"] == "vendor"
+    invoices = [r for r in rows if r.get("invoice")]
     return {"token": token, "name": name, "sheet": found["sheet"], "mode": found["mode"], "count": len(rows),
-            "with_vendor": sum(1 for r in rows if r["vendor"]),
-            "first": [(r["vendor"] or r["gstin"]) if vendor_mode else r["invoice"] for r in rows[:5]],
-            "all_count": sum(1 for r in rows if r.get("wanted") == input_sheet.ALL) if vendor_mode else 0,
-            "sample_count": sum(1 for r in rows if r.get("wanted") == input_sheet.SAMPLE) if vendor_mode else 0,
+            "invoice_count": len(invoices), "vendor_count": len(rows) - len(invoices),
+            "with_vendor": sum(1 for r in invoices if r["vendor"] or r.get("gstin")),
+            "first": [r.get("invoice") or r["vendor"] or r["gstin"] for r in rows[:5]],
+            "all_count": sum(1 for r in rows if r.get("wanted") == input_sheet.ALL),
+            "sample_count": sum(1 for r in rows if r.get("wanted") == input_sheet.SAMPLE),
             "years": [vendor_run.fy_label(y) for y in found["years"]],
             "repeats": repeats[:20], "repeat_count": len(repeats)}
 
@@ -175,7 +176,7 @@ def _list_file(token: str) -> tuple[Path, str]:
 
 
 def _run_job(spec: dict, secret: str, output_path: str, report_path: str, progress_cb=None, cancel_event=None) -> dict:
-    runner = vendor_run.run if spec.get("mode") == "vendor" else engine.run
+    runner = vendor_run.run if spec.get("mode") in ("vendor", "mixed") else engine.run
     try:
         result = runner(
             spec, security.decrypt(secret), output_path, report_path,

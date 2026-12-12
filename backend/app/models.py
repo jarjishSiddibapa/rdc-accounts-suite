@@ -513,6 +513,20 @@ class MailSchedule(Base):
     is_deleted = Column(Boolean, default=False, nullable=False)
 
 
+class MappingAlertRecipients(Base):
+    """Who is mailed when a scheduled mail finds values with no mapping (see app.services.mapping_alerts). The row
+    "*" is the suite-wide list; a row of an application's key replaces it for that application."""
+
+    __tablename__ = "mapping_alert_recipients"
+
+    app_key    = Column(String(64), primary_key=True)
+    to_list    = Column(Text, nullable=True)
+    cc_list    = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_by = Column(String(255), nullable=True)
+    is_deleted = Column(Boolean, default=False, nullable=False)
+
+
 class ScheduledReportMailLog(Base):
     """Append-only history of every automatic or on-demand report mail run:
     when it started and finished, who asked, what happened, who it went to and
@@ -543,7 +557,8 @@ class BackgroundJob(Base):
     __tablename__ = "background_jobs"
 
     id = Column(String(36), primary_key=True)
-    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # not tied to users: what the scheduler queues has no person behind it (owner 0)
+    owner_id = Column(Integer, nullable=False, index=True)
     task_name = Column(String(255), nullable=False)
     args_json = Column(LONGTEXT, nullable=False)
     kwargs_json = Column(LONGTEXT, nullable=False)

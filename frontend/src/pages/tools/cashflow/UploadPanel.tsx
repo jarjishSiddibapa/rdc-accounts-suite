@@ -37,6 +37,7 @@ import {
   type UnmappedOther,
 } from "./shared";
 import { EXCEL_ACCEPT } from '@/lib/fileTypes'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 
 interface UploadFileResult {
   file: string;
@@ -591,9 +592,7 @@ function StatementHistory({
           <Button variant="secondary" onClick={() => setRemoving(null)}>
             Cancel
           </Button>
-          <Button variant="danger" loading={busy} onClick={() => void remove()}>
-            Remove
-          </Button>
+          <HoldToConfirmButton loading={busy} onConfirm={() => void remove()}>Remove</HoldToConfirmButton>
         </div>
       </Modal>
     </GlassCard>

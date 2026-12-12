@@ -1,12 +1,12 @@
 import { Link } from 'react-router-dom'
-import { CalendarDays, Menu } from 'lucide-react'
+import { CalendarDays, Menu, Search } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { useAuth } from '@/lib/auth-context'
 import { formatIndianDate } from '@/lib/regional'
 import { getUserDisplayName, getUserInitials } from '@/lib/user'
 
-export function TopBar({ title, onMenuClick }: { title: string; onMenuClick?: () => void }) {
+export function TopBar({ title, onMenuClick, onFind }: { title: string; onMenuClick?: () => void; onFind?: () => void }) {
   const { user } = useAuth()
   const reduceMotion = useReducedMotion()
   const today = formatIndianDate(new Date(), {
@@ -36,7 +36,7 @@ export function TopBar({ title, onMenuClick }: { title: string; onMenuClick?: ()
           <p className="hidden text-xs font-medium text-ink-faint sm:block">
             Accounts workspace
           </p>
-          <h1 className="truncate font-display text-lg font-semibold tracking-[-0.015em] text-ink sm:text-xl">
+          <h1 title={title} className="line-clamp-2 font-display text-[0.95rem] leading-tight font-semibold tracking-[-0.015em] text-ink sm:line-clamp-1 sm:text-xl sm:leading-normal">
             {title}
           </h1>
         </div>
@@ -46,6 +46,16 @@ export function TopBar({ title, onMenuClick }: { title: string; onMenuClick?: ()
           <CalendarDays className="h-3.5 w-3.5 text-accent" />
           {today}
         </div>
+        <button
+          type="button"
+          onClick={onFind}
+          aria-label="Find a tool (Ctrl+K)"
+          title="Find a tool (Ctrl+K)"
+          className="flex h-11 min-w-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface/55 px-3 text-ink-dim transition hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface hover:text-accent"
+        >
+          <Search className="h-4 w-4" />
+          <kbd className="hidden rounded-md border border-border px-1.5 text-[0.65rem] font-semibold text-ink-faint lg:inline">Ctrl K</kbd>
+        </button>
         <ThemeToggle />
         {user && (
           <Link

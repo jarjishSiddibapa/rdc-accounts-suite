@@ -1,21 +1,20 @@
 import { useSyncExternalStore } from 'react'
-import { Loader2 } from 'lucide-react'
-import { GLOBAL_LOADING_MESSAGE, getGlobalLoadingSnapshot, subscribeGlobalLoading } from '@/lib/loading-state'
+import { LoadingWord, LogoLoader } from '@/components/LogoLoader'
+import { getGlobalLoadingSnapshot, subscribeGlobalLoading } from '@/lib/loading-state'
 import { cn } from '@/utils/cn'
 
-export function LoadingNotice({ className, detail }: { className?: string; detail?: string }) {
+/** Loading shows the logo drawing itself with "Loading" under it; what exactly is loading is read out to screen readers. */
+export function LoadingNotice({ className, detail, size = 200 }: { className?: string; detail?: string; size?: number }) {
   return (
     <div
-      className={cn('flex items-center justify-center gap-3 py-8 text-sm font-medium text-ink-dim', className)}
+      className={cn('flex flex-col items-center justify-center py-8', className)}
       role="status"
       aria-live="polite"
       aria-busy="true"
     >
-      <Loader2 className="h-5 w-5 shrink-0 animate-spin text-accent motion-reduce:animate-none" />
-      <span>
-        {GLOBAL_LOADING_MESSAGE}
-        {detail && <span className="mt-1 block text-xs font-normal text-ink-faint">{detail}</span>}
-      </span>
+      <LogoLoader size={size} />
+      <LoadingWord className={size < 100 ? 'loading-word-small' : undefined} />
+      <span className="sr-only">{detail ?? 'Loading'}</span>
     </div>
   )
 }
@@ -30,8 +29,8 @@ export function GlobalLoadingIndicator() {
   if (!active) return null
 
   return (
-    <div className="pointer-events-none fixed inset-x-3 top-3 z-[100] flex justify-center sm:inset-x-auto sm:right-5">
-      <LoadingNotice className="glass max-w-full rounded-xl px-4 py-3 shadow-lg" />
+    <div className="pointer-events-none fixed inset-x-3 bottom-3 z-[100] flex justify-center sm:inset-x-auto sm:right-5 sm:bottom-5">
+      <LoadingNotice size={84} className="glass rounded-xl px-4 py-3 shadow-lg" />
     </div>
   )
 }

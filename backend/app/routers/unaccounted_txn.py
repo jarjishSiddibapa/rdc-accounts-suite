@@ -10,18 +10,21 @@ always derived from the Location<->Incharge table), and the combined
 MailPanel).
 """
 
+import re
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
+import oracledb
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app import config
 from app.auth import get_current_user
 from app.config import SCRATCH_DIR
 from app.database import get_db
@@ -37,7 +40,7 @@ from app.jobs import (
 from app.permissions import require_app_access
 from app.regional import now_ist
 from app.services import attachment_fit, mailer_shared, send_history, supplier_region
-from app.services.unaccounted import excel_writers, mappings, processing
+from app.services.unaccounted import erp_fetch, excel_writers, mappings, processing
 from app.uploads import save_upload
 
 router = APIRouter(
@@ -479,6 +482,150 @@ async def process_po(
         owner_id=user.id,
     )
     return {"job_id": job_id}
+
+
+# ── Fetching the data straight from the ERP (instead of uploading an export) ───
+#
+# A fetch writes files in the same shape as the ERP report's own export. The browser then hands them to the
+# report endpoints above like any chosen file, so a report built from a fetch is processed exactly as an
+# uploaded one.
+
+_ERP_REPORT_NAMES = {"unaccounted": "Unaccounted Transactions", "mrn": "Pending MRN", "po": "Uninvoiced Expense PO"}
+_ERP_MAX_DAYS = 1100
+_ERP_MAX_PERIODS = 24
+_PERIOD_NAME = re.compile(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}")
+
+
+def _erp_configured() -> bool:
+    return bool(config.ORACLE_HOST and config.ORACLE_SERVICE_NAME and config.ORACLE_USER and config.ORACLE_PASSWORD)
+
+
+def _month_start(day: date, months_back: int) -> date:
+    index = day.year * 12 + day.month - 1 - months_back
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def _previous_quarter_start(today: date) -> date:
+    return _month_start(today, (today.month - 1) % 3 + 3)
+
+
+@router.get("/erp/options")
+def erp_options():
+    today = now_ist().date()
+    start = _previous_quarter_start(today)
+    periods = [_month_start(today, back).strftime("%b-%y") for back in range(_ERP_MAX_PERIODS // 2)]
+    covered = (today.year - start.year) * 12 + today.month - start.month + 1
+    return {
+        "available": _erp_configured(),
+        "from_date": start.isoformat(),
+        "to_date": today.isoformat(),
+        "periods": periods,               # newest first
+        "default_periods": periods[:covered],
+    }
+
+
+def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
+                   progress_cb=None, cancel_event=None) -> dict:
+    label = _ERP_REPORT_NAMES[kind]
+
+    def step(fraction: float, phase: str) -> None:
+        if progress_cb:
+            progress_cb(fraction, phase)
+
+    step(0.05, f"Reading {label} from the ERP...")
+    files: list[dict] = []
+    empty: list[str] = []
+
+    def save(name: str, headers: list, rows: list, period: str | None = None) -> None:
+        path = SCRATCH_DIR / f"{uuid.uuid4()}_{name}"
+        erp_fetch.write_export(path, headers, rows, period=period)
+        files.append({"name": name, "rows": len(rows), "output_path": str(path)})
+
+    try:
+        if kind == "unaccounted":
+            done = []
+
+            def on_period(period: str) -> None:
+                step(0.05 + 0.85 * len(done) / len(periods), f"Reading {period} from the ERP...")
+                done.append(period)
+
+            for period, rows in erp_fetch.fetch_unaccounted(periods, cancel_event, on_period=on_period):
+                if rows:
+                    save(f"ERP Unaccounted {period}.xls", erp_fetch.UNACCOUNTED_HEADERS, rows, period)
+                else:
+                    empty.append(period)
+            nothing = f"The ERP has no unaccounted transactions in {', '.join(periods)}."
+        else:
+            start, end = date.fromisoformat(from_date), date.fromisoformat(to_date)
+            fetch, headers, short = (
+                (erp_fetch.fetch_mrn, erp_fetch.MRN_HEADERS, "Pending MRN") if kind == "mrn"
+                else (erp_fetch.fetch_po, erp_fetch.PO_HEADERS, "Expense PO")
+            )
+            rows = fetch(start, end, cancel_event)
+            if rows:
+                step(0.9, f"Saving {len(rows):,} rows...")
+                save(f"ERP {short} {start:%d-%b-%y} to {end:%d-%b-%y}.xls", headers, rows)
+            nothing = f"The ERP has no {label} rows from {start:%d-%b-%Y} to {end:%d-%b-%Y}."
+    except oracledb.Error as exc:
+        raise JobUserError(
+            f"Could not reach the ERP ({str(exc).splitlines()[0]}). Try again, or upload the export file instead."
+        ) from exc
+
+    if not files:
+        raise JobUserError(nothing)
+    step(0.97, "Fetched")
+    return {"kind": kind, "files": files, "empty_periods": empty}
+
+
+class ErpFetchBody(BaseModel):
+    kind: str
+    from_date: Optional[date] = None
+    to_date: Optional[date] = None
+    periods: list[str] = []
+
+
+@router.post("/erp/fetch")
+def erp_fetch_start(body: ErpFetchBody, user=Depends(get_current_user)):
+    if body.kind not in _ERP_REPORT_NAMES:
+        raise HTTPException(status_code=422, detail="Unknown report.")
+    if not _erp_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="The ERP connection is not set up on this server. Upload the export file instead.",
+        )
+    periods: list[str] = []
+    start = end = ""
+    if body.kind == "unaccounted":
+        periods = list(dict.fromkeys(body.periods))
+        if not periods:
+            raise HTTPException(status_code=422, detail="Choose at least one period.")
+        if len(periods) > _ERP_MAX_PERIODS or not all(_PERIOD_NAME.fullmatch(p) for p in periods):
+            raise HTTPException(status_code=422, detail="Those are not valid accounting periods.")
+    else:
+        if body.from_date is None or body.to_date is None:
+            raise HTTPException(status_code=422, detail="Choose the From and To dates.")
+        if body.from_date > body.to_date:
+            raise HTTPException(status_code=422, detail="The From date is after the To date.")
+        if body.to_date - body.from_date > timedelta(days=_ERP_MAX_DAYS):
+            raise HTTPException(status_code=422, detail="Choose a range of three years or less.")
+        start, end = body.from_date.isoformat(), body.to_date.isoformat()
+    job_id = submit_job(_job_erp_fetch, body.kind, start, end, periods, owner_id=user.id)
+    return {"job_id": job_id}
+
+
+@router.get("/erp/download/{job_id}")
+def erp_download(job_id: str, index: int = Query(0, ge=0), user=Depends(get_current_user)):
+    job = get_job(job_id, owner_id=user.id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job["status"] != "done":
+        raise HTTPException(status_code=409, detail="Job is not finished yet")
+    files = (job.get("result") or {}).get("files") or []
+    if index >= len(files) or not Path(files[index]["output_path"]).is_file():
+        raise HTTPException(status_code=404, detail="The fetched data is no longer there. Fetch it again.")
+    return FileResponse(
+        path=files[index]["output_path"], filename=files[index]["name"], media_type="application/vnd.ms-excel",
+    )
 
 
 # ── Period / PO-number detection helpers (needed to populate the exclude

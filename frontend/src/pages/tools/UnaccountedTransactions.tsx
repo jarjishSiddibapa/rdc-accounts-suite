@@ -44,6 +44,8 @@ import {
 import { cn } from '@/utils/cn'
 import { EXCEL_ACCEPT } from '@/lib/fileTypes'
 import { segmentClass } from '@/utils/segment'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
+import { ErpSource, useErpOptions, type ErpKind } from '@/components/ErpSource'
 
 const BASE = '/tools/unaccounted'
 
@@ -147,6 +149,10 @@ async function pollReportJob(jobId: string): Promise<JobState<ReportJobResult>> 
     result: job.result ?? undefined,
     error: job.error ?? undefined,
   }
+}
+
+function OrUpload() {
+  return <p className="-mb-2 text-xs font-medium text-ink-faint">Or upload the ERP export instead</p>
 }
 
 function levelColor(level: string): string {
@@ -448,9 +454,13 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
   const [result, setResult] = useState<ReportJobResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const autoDownload = useRef(false)   // "Download anyway": save the file as soon as it is written
+  const erp = useErpOptions(BASE)
+  const [fetching, setFetching] = useState(false)
 
-  async function handleRun(allowUnmapped = false) {
-    if (files.length === 0) return
+  /** `fetched`: files just read from the ERP, not yet in state. */
+  async function handleRun(allowUnmapped = false, fetched?: File[]) {
+    const source = fetched ?? files
+    if (source.length === 0) return
     autoDownload.current = allowUnmapped
     setSubmitting(true)
     setError(null)
@@ -458,7 +468,7 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
     setJobId(null)
     try {
       const fd = new FormData()
-      files.forEach((f) => fd.append('files', f))
+      source.forEach((f) => fd.append('files', f))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
       const res = await postForm<{ job_id: string }>(`${BASE}/unaccounted/process`, fd)
       setJobId(res.job_id)
@@ -483,17 +493,37 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <FileDropzone
-        multiple
-        accept={EXCEL_ACCEPT}
-        label="Drag & drop weekly export files here, or click to browse"
-        hint="Multiple weekly exports are merged automatically"
-        files={files}
-        onFilesSelected={(f) => setFiles((prev) => [...prev, ...f])}
-        onRemove={(i) => setFiles((prev) => prev.filter((_, idx) => idx !== i))}
-      />
+      {erp && (
+        <>
+          <ErpSource
+            base={BASE}
+            options={erp}
+            kinds={['unaccounted']}
+            actionLabel="Fetch from ERP & generate report"
+            loaded={files.length > 0 ? ['unaccounted'] : []}
+            disabled={submitting}
+            onBusyChange={setFetching}
+            onFiles={(_, fetched) => {
+              setFiles(fetched)
+              void handleRun(false, fetched)
+            }}
+          />
+          <OrUpload />
+        </>
+      )}
+      {!fetching && (
+        <FileDropzone
+          multiple
+          accept={EXCEL_ACCEPT}
+          label="Drag & drop weekly export files here, or click to browse"
+          hint="Multiple weekly exports are merged automatically"
+          files={files}
+          onFilesSelected={(f) => setFiles((prev) => [...prev, ...f])}
+          onRemove={(i) => setFiles((prev) => prev.filter((_, idx) => idx !== i))}
+        />
+      )}
       <div className="flex justify-stretch sm:justify-end">
-        <Button onClick={() => void handleRun()} loading={submitting} disabled={files.length === 0}>
+        <Button onClick={() => void handleRun()} loading={submitting} disabled={files.length === 0 || fetching}>
           Generate report
         </Button>
       </div>
@@ -551,8 +581,11 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
   const autoDownload = useRef(false)   // "Download anyway": save the file as soon as it is written
   const detectionRequest = useRef(0)
   const periodPagination = usePagination(periods, 10, file?.name)
+  const erp = useErpOptions(BASE)
+  const [fetching, setFetching] = useState(false)
 
-  async function handleFileSelected(f: File[]) {
+  /** True once the file's periods are known, so a report can be made from it. */
+  async function handleFileSelected(f: File[]): Promise<boolean> {
     const requestId = ++detectionRequest.current
     const picked = f[0] ?? null
     setFile(picked)
@@ -563,29 +596,33 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
     setError(null)
     if (!picked) {
       setDetectionStatus('idle')
-      return
+      return false
     }
     setDetectionStatus('detecting')
     try {
       const fd = new FormData()
       fd.append('file', picked)
       const res = await postForm<{ periods: string[] }>(`${BASE}/mrn/detect-periods`, fd)
-      if (requestId !== detectionRequest.current) return
+      if (requestId !== detectionRequest.current) return false
       if (res.periods.length === 0) {
         throw new Error('No periods were detected in the Pending MRN file.')
       }
       setPeriods(res.periods)
       setIncludedPeriods(Object.fromEntries(res.periods.map((p) => [p, true])))
       setDetectionStatus('complete')
+      return true
     } catch (err) {
-      if (requestId !== detectionRequest.current) return
+      if (requestId !== detectionRequest.current) return false
       setDetectionStatus('failed')
       setError(periodDetectionError(err, 'Pending MRN'))
+      return false
     }
   }
 
-  async function handleRun(allowUnmapped = false) {
-    if (!file || detectionStatus !== 'complete') {
+  /** `fetched`: a file just read from the ERP and checked, not yet in state; all its periods are included. */
+  async function handleRun(allowUnmapped = false, fetched?: File) {
+    const source = fetched ?? file
+    if (!source || (!fetched && detectionStatus !== 'complete')) {
       setError('Period detection must complete successfully before generating the Pending MRN report.')
       return
     }
@@ -595,9 +632,9 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
     setResult(null)
     setJobId(null)
     try {
-      const excludePeriods = periods.filter((p) => !includedPeriods[p])
+      const excludePeriods = fetched ? [] : periods.filter((p) => !includedPeriods[p])
       const fd = new FormData()
-      fd.append('file', file)
+      fd.append('file', source)
       fd.append('exclude_periods', excludePeriods.join(','))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
       const res = await postForm<{ job_id: string }>(`${BASE}/mrn/process`, fd)
@@ -620,13 +657,34 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <FileDropzone
-        accept={EXCEL_ACCEPT}
-        label="Drag & drop the MRN export here, or click to browse"
-        files={file ? [file] : []}
-        onFilesSelected={(f) => void handleFileSelected(f)}
-        onRemove={() => void handleFileSelected([])}
-      />
+      {erp && (
+        <>
+          <ErpSource
+            base={BASE}
+            options={erp}
+            kinds={['mrn']}
+            actionLabel="Fetch from ERP & generate report"
+            loaded={file ? ['mrn'] : []}
+            disabled={submitting || detectionStatus === 'detecting'}
+            onBusyChange={setFetching}
+            onFiles={(_, fetched) =>
+              void handleFileSelected(fetched).then((ok) => {
+                if (ok) void handleRun(false, fetched[0])
+              })
+            }
+          />
+          <OrUpload />
+        </>
+      )}
+      {!fetching && (
+        <FileDropzone
+          accept={EXCEL_ACCEPT}
+          label="Drag & drop the MRN export here, or click to browse"
+          files={file ? [file] : []}
+          onFilesSelected={(f) => void handleFileSelected(f)}
+          onRemove={() => void handleFileSelected([])}
+        />
+      )}
       {file && (
         <PeriodDetectionNotice
           status={detectionStatus}
@@ -669,7 +727,7 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
         <Button
           onClick={() => void handleRun()}
           loading={submitting}
-          disabled={!file || detectionStatus !== 'complete'}
+          disabled={!file || detectionStatus !== 'complete' || fetching}
         >
           Generate report
         </Button>
@@ -728,8 +786,11 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
   const autoDownload = useRef(false)   // "Download anyway": save the file as soon as it is written
   const detectionRequest = useRef(0)
   const monthPagination = usePagination(months, 10, file?.name)
+  const erp = useErpOptions(BASE)
+  const [fetching, setFetching] = useState(false)
 
-  async function handleFileSelected(f: File[]) {
+  /** True once the file's months are known, so a report can be made from it. */
+  async function handleFileSelected(f: File[]): Promise<boolean> {
     const requestId = ++detectionRequest.current
     const picked = f[0] ?? null
     setFile(picked)
@@ -740,29 +801,33 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
     setError(null)
     if (!picked) {
       setDetectionStatus('idle')
-      return
+      return false
     }
     setDetectionStatus('detecting')
     try {
       const fd = new FormData()
       fd.append('file', picked)
       const res = await postForm<{ periods: string[]; po_numbers: string[] }>(`${BASE}/po/detect-periods`, fd)
-      if (requestId !== detectionRequest.current) return
+      if (requestId !== detectionRequest.current) return false
       if (res.periods.length === 0) {
         throw new Error('No months were detected in the Uninvoiced Expense PO file.')
       }
       setMonths(res.periods)
       setIncludedMonths(Object.fromEntries(res.periods.map((p) => [p, true])))
       setDetectionStatus('complete')
+      return true
     } catch (err) {
-      if (requestId !== detectionRequest.current) return
+      if (requestId !== detectionRequest.current) return false
       setDetectionStatus('failed')
       setError(periodDetectionError(err, 'Uninvoiced Expense PO'))
+      return false
     }
   }
 
-  async function handleRun(allowUnmapped = false) {
-    if (!file || detectionStatus !== 'complete') {
+  /** `fetched`: a file just read from the ERP and checked, not yet in state; all its months are included. */
+  async function handleRun(allowUnmapped = false, fetched?: File) {
+    const source = fetched ?? file
+    if (!source || (!fetched && detectionStatus !== 'complete')) {
       setError('Period detection must complete successfully before generating the Uninvoiced Expense PO report.')
       return
     }
@@ -772,9 +837,9 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
     setResult(null)
     setJobId(null)
     try {
-      const excludeMonths = months.filter((m) => !includedMonths[m])
+      const excludeMonths = fetched ? [] : months.filter((m) => !includedMonths[m])
       const fd = new FormData()
-      fd.append('file', file)
+      fd.append('file', source)
       fd.append('exclude_months', excludeMonths.join(','))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
       // keywords/fuzzy_threshold deliberately omitted - backend falls back to
@@ -799,13 +864,34 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <FileDropzone
-        accept={EXCEL_ACCEPT}
-        label="Drag & drop the PO export here, or click to browse"
-        files={file ? [file] : []}
-        onFilesSelected={(f) => void handleFileSelected(f)}
-        onRemove={() => void handleFileSelected([])}
-      />
+      {erp && (
+        <>
+          <ErpSource
+            base={BASE}
+            options={erp}
+            kinds={['po']}
+            actionLabel="Fetch from ERP & generate report"
+            loaded={file ? ['po'] : []}
+            disabled={submitting || detectionStatus === 'detecting'}
+            onBusyChange={setFetching}
+            onFiles={(_, fetched) =>
+              void handleFileSelected(fetched).then((ok) => {
+                if (ok) void handleRun(false, fetched[0])
+              })
+            }
+          />
+          <OrUpload />
+        </>
+      )}
+      {!fetching && (
+        <FileDropzone
+          accept={EXCEL_ACCEPT}
+          label="Drag & drop the PO export here, or click to browse"
+          files={file ? [file] : []}
+          onFilesSelected={(f) => void handleFileSelected(f)}
+          onRemove={() => void handleFileSelected([])}
+        />
+      )}
       {file && (
         <PeriodDetectionNotice
           status={detectionStatus}
@@ -854,7 +940,7 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
         <Button
           onClick={() => void handleRun()}
           loading={submitting}
-          disabled={!file || detectionStatus !== 'complete'}
+          disabled={!file || detectionStatus !== 'complete' || fetching}
         >
           Generate report
         </Button>
@@ -1186,6 +1272,8 @@ function MailTab({
   )
   const mrnDetectionRequest = useRef(0)
   const poDetectionRequest = useRef(0)
+  const erp = useErpOptions(BASE)
+  const [fetching, setFetching] = useState(false)
   const mrnPeriodPagination = usePagination(mrnPeriods, 10, mrnFile?.name)
   const poMonthPagination = usePagination(poMonths, 10, poFile?.name)
   const suggestedSubject = buildSuggestedMailSubject(
@@ -1286,6 +1374,16 @@ function MailTab({
       setPoDetectionStatus('failed')
       setPoDetectionError(periodDetectionError(err, 'Uninvoiced Expense PO'))
     }
+  }
+
+  function handleErpFiles(kind: ErpKind, files: File[]) {
+    // a preview built from other data must not stay on screen to be sent
+    setJobId(null)
+    setJobResult(null)
+    setSentResult(null)
+    if (kind === 'unaccounted') setUaFiles(files)
+    else if (kind === 'mrn') void handleMrnFileSelected(files)
+    else void handlePoFileSelected(files)
   }
 
   async function handleSend(forceSend: boolean) {
@@ -1410,7 +1508,17 @@ function MailTab({
     (!includeMrn || mrnDetectionStatus === 'complete') &&
     (!includePo || poDetectionStatus === 'complete')
   const canPrepareReports = hasSelectedReport && selectedFilesReady && requiredDetectionReady
-  const canSend = canPrepareReports && !submitting && !confirmSending
+  const canSend = canPrepareReports && !submitting && !confirmSending && !fetching
+  const erpKinds: ErpKind[] = [
+    ...(includeUa ? (['unaccounted'] as const) : []),
+    ...(includeMrn ? (['mrn'] as const) : []),
+    ...(includePo ? (['po'] as const) : []),
+  ]
+  const erpLoaded: ErpKind[] = [
+    ...(uaFiles.length > 0 ? (['unaccounted'] as const) : []),
+    ...(mrnFile ? (['mrn'] as const) : []),
+    ...(poFile ? (['po'] as const) : []),
+  ]
 
   const unmappedGroups = jobResult?.status === 'needs_mapping_fix' ? jobResult.unmapped_sites ?? {} : {}
   const inchargeGroups = jobResult?.status === 'needs_mapping_fix' ? jobResult.missing_incharge_locations ?? {} : {}
@@ -1470,6 +1578,24 @@ function MailTab({
           </label>
         </div>
       </div>
+
+      {erp && erpKinds.length > 0 && (
+        <>
+          <ErpSource
+            base={BASE}
+            options={erp}
+            kinds={erpKinds}
+            actionLabel={erpKinds.length > 1 ? `Fetch all ${erpKinds.length} reports from ERP` : 'Fetch from ERP'}
+            loaded={erpLoaded}
+            disabled={submitting || confirmSending}
+            onBusyChange={setFetching}
+            onFiles={handleErpFiles}
+          />
+          <p className="-mb-3 text-xs font-medium text-ink-faint">
+            The data for each report appears below. You can also upload an ERP export there instead.
+          </p>
+        </>
+      )}
 
       {includeUa && (
         <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
@@ -1778,14 +1904,7 @@ function MailTab({
         sent without your explicit confirmation on the next screen.
       </p>
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-        <Button
-          variant="secondary"
-          icon={<Trash2 className="h-4 w-4" />}
-          onClick={handleClearAll}
-          disabled={submitting || confirmSending}
-        >
-          Clear all
-        </Button>
+        <HoldToConfirmButton label="Clear all files and choices on this form" onConfirm={handleClearAll} disabled={submitting || confirmSending || fetching}>Clear all</HoldToConfirmButton>
         <Button
           icon={<Eye className="h-4 w-4" />}
           onClick={() => void handleSend(false)}
@@ -2493,9 +2612,7 @@ function PoExcludedPanel() {
           <Button variant="secondary" onClick={() => setConfirmClearOpen(false)} disabled={clearing}>
             Cancel
           </Button>
-          <Button variant="danger" onClick={() => void handleClearExcluded()} loading={clearing}>
-            Clear all
-          </Button>
+          <HoldToConfirmButton onConfirm={() => void handleClearExcluded()} loading={clearing}>Clear all</HoldToConfirmButton>
         </div>
       </Modal>
 
@@ -2516,13 +2633,7 @@ function PoExcludedPanel() {
           >
             Cancel
           </Button>
-          <Button
-            variant="danger"
-            onClick={() => confirmRemovePo && void handleRemove(confirmRemovePo)}
-            loading={removingPo !== null}
-          >
-            Remove
-          </Button>
+          <HoldToConfirmButton onConfirm={() => confirmRemovePo && void handleRemove(confirmRemovePo)} loading={removingPo !== null}>Remove</HoldToConfirmButton>
         </div>
       </Modal>
 

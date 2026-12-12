@@ -9,6 +9,7 @@ import { SearchBox } from '@/components/SearchBox'
 import { apiUrl, del, get } from '@/lib/api'
 import { BASE, type MadeFile } from '@/lib/hsbcTradepay'
 import { formatIndianCurrency, formatIndianDate, formatIndianDateTime } from '@/lib/regional'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 import { message } from './parts'
 
 /** The files made so far. */
@@ -119,7 +120,7 @@ export function FileHistory({ version, onRemoved }: { version: number; onRemoved
           </p>
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button variant="secondary" onClick={() => setRemoving(null)}>Keep it</Button>
-            <Button variant="danger" loading={busy} onClick={() => void remove()}>Remove</Button>
+            <HoldToConfirmButton loading={busy} onConfirm={() => void remove()}>Remove</HoldToConfirmButton>
           </div>
         </div>
       </Modal>

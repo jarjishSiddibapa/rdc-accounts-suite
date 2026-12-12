@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle, CheckCircle2, ClipboardPaste, Download, FileSpreadsheet, FileText, Filter as FilterIcon,
-  Loader2, Play, RotateCcw, ScanText, ShieldCheck, Stamp as StampIcon, Trash2, Upload, Wand2,
+  Loader2, Play, RotateCcw, ScanText, ShieldCheck, Stamp as StampIcon, Wand2,
 } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
@@ -17,6 +17,8 @@ import {
   type Capabilities, type ListSummary, type Mode, type RunResult, type Settings, type StagedDocument,
 } from '@/lib/lcStamper'
 import { cn } from '@/utils/cn'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
+import { FileDropzone } from '@/components/FileDropzone'
 
 // ── small building blocks ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -105,10 +107,7 @@ export default function LcStamper() {
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [overflow, setOverflow] = useState(false)
-  const [dragging, setDragging] = useState(false)
   const resultsRef = useRef<HTMLDivElement>(null)
-  const pdfInput = useRef<HTMLInputElement>(null)
-  const listInput = useRef<HTMLInputElement>(null)
   const textArea = useRef<HTMLTextAreaElement>(null)
 
   const { mode, rules, stamp, output } = settings
@@ -359,19 +358,10 @@ export default function LcStamper() {
             {/* 1 ── documents */}
             <Step n={1} title="PDF documents" done={docs.length > 0}
               hint="Add as many as you like. They are read and stamped side by side, each one separately.">
-              <div
-                onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(e) => { e.preventDefault(); setDragging(false); void addDocuments(Array.from(e.dataTransfer.files)) }}
-                className={cn('flex flex-col items-center gap-2 rounded-xl border-2 border-dashed p-6 text-center transition',
-                  dragging ? 'border-accent bg-accent/10' : 'border-border bg-surface/60')}>
-                <Upload className="h-6 w-6 text-accent" />
-                <p className="text-sm font-medium text-ink">Drop PDFs here</p>
-                <Button variant="secondary" onClick={() => pdfInput.current?.click()}>Choose PDFs</Button>
-                <p className="text-xs text-ink-faint">Up to {caps?.max_upload_mb ?? 600} MB each · kept for {caps?.retention_hours ?? 24} hours so you can run again with other settings</p>
-                <input ref={pdfInput} type="file" accept=".pdf,application/pdf" multiple hidden
-                  onChange={(e) => { void addDocuments(Array.from(e.target.files ?? [])); e.target.value = '' }} />
-              </div>
+              <FileDropzone multiple checkTypes={false} accept=".pdf,application/pdf" inputLabel="PDFs to stamp"
+                label="Drop PDFs here, or click to choose them"
+                hint={`Up to ${caps?.max_upload_mb ?? 600} MB each · kept for ${caps?.retention_hours ?? 24} hours so you can run again with other settings`}
+                onFilesSelected={(files) => void addDocuments(files)} />
               {(docs.length > 0 || uploading.length > 0) && (
                 <ul className="flex flex-col gap-2">
                   {docs.map((d) => {
@@ -383,10 +373,7 @@ export default function LcStamper() {
                           <span className="block truncate text-sm font-medium text-ink" title={d.name}>{d.name}</span>
                           <span className="text-xs text-ink-faint">{formatIndianNumber(d.pages)} pages · {formatSize(d.size)} · <span className={TONE[r.tone]}>{r.label}</span></span>
                         </span>
-                        <button type="button" aria-label={`Remove ${d.name}`} onClick={() => void removeDoc(d.id)}
-                          className="grid h-9 w-9 place-items-center rounded-lg text-ink-faint transition hover:bg-red-500/10 hover:text-red-500">
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        <HoldToConfirmButton size="sm" label={`Remove ${d.name}`} onConfirm={() => void removeDoc(d.id)} />
                       </li>
                     )
                   })}
@@ -417,11 +404,9 @@ export default function LcStamper() {
               </div>
               {listTab === 'file' ? (
                 <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center">
-                  <Button variant="secondary" loading={listBusy} icon={<Upload className="h-4 w-4" />} onClick={() => listInput.current?.click()}>
-                    {list && list.name !== 'Typed invoice numbers' ? 'Replace the list' : 'Choose the list'}
-                  </Button>
-                  <input ref={listInput} type="file" accept=".xlsx,.xls,.csv" hidden
-                    onChange={(e) => { void useListFile(e.target.files?.[0]); e.target.value = '' }} />
+                  <FileDropzone compact className="w-full" accept=".xlsx,.xls,.csv" inputLabel="Invoice list file" busy={listBusy}
+                    label={list && list.name !== 'Typed invoice numbers' ? 'Drop a new list here to replace it' : 'Drop the list here, or click to choose it'}
+                    onFilesSelected={(files) => void useListFile(files[0])} />
                   <a href={apiUrl(`${BASE}/templates/${filterMode ? 'filter' : 'full'}`)} download
                     className="inline-flex min-h-10 items-center gap-2 text-sm font-medium text-accent hover:underline">
                     <Download className="h-4 w-4" />Download the {filterMode ? 'filter-only' : 'invoice list'} template

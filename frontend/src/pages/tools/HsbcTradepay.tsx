@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, IndianRupee, Plus, RotateCcw, Search, Upload } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, IndianRupee, Plus, RotateCcw, Search } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
@@ -17,6 +17,7 @@ import { HsbcId } from './hsbc/HsbcId'
 import { PaymentRows } from './hsbc/Payments'
 import { Review } from './hsbc/Review'
 import { Field, Step, message } from './hsbc/parts'
+import { FileDropzone } from '@/components/FileDropzone'
 
 const ERP_TIMEOUT_MS = 120_000
 
@@ -51,7 +52,6 @@ export default function HsbcTradepay() {
   const reviewRef = useRef<HTMLDivElement>(null)
   const madeRef = useRef<HTMLDivElement>(null)
   const entryErrorRef = useRef<HTMLDivElement>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
   const firstLoad = useRef(true)
   const remembered = useRef(new Map<number, ReviewRow>())       // choices survive "fetch again" after a correction
 
@@ -273,10 +273,8 @@ export default function HsbcTradepay() {
                   className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-accent hover:underline">
                   <Download className="h-4 w-4" />Download Excel template
                 </a>
-                <Button variant="secondary" icon={<Upload className="h-4 w-4" />} loading={uploading}
-                  onClick={() => fileInput.current?.click()}>Upload filled Excel</Button>
-                <input ref={fileInput} type="file" accept=".xlsx,.xlsm,.xlsb,.xls" hidden aria-label="Filled Excel template"
-                  onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = '' }} />
+                <FileDropzone compact accept=".xlsx,.xlsm,.xlsb,.xls" inputLabel="Filled Excel template" busy={uploading}
+                  label="Drop the filled Excel here" onFilesSelected={(files) => void upload(files[0])} />
               </div>
             </div>
             {uploadError && <ErrorBanner>{uploadError}</ErrorBanner>}

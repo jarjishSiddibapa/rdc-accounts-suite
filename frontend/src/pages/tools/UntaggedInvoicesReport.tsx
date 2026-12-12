@@ -12,12 +12,14 @@ import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
+import { untaggedReceipt } from '@/lib/receipts'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { MappingTable, type MappingColumn, type MappingRow } from '@/components/MappingTable'
 import { CreatableCombobox } from '@/components/CreatableCombobox'
 import { Pagination } from '@/components/Pagination'
 import { LoadingNotice } from '@/components/LoadingNotice'
 import { MailSchedules } from '@/components/MailSchedules'
+import { type MappingFix } from '@/components/ReportMailPanel'
 import { usePagination } from '@/hooks/usePagination'
 import { ApiError, apiUrl, del, get, post, postForm, put } from '@/lib/api'
 import { formatIndianNumber } from '@/lib/regional'
@@ -146,6 +148,14 @@ const WARNING_FIX_CONFIGS: Record<string, WarningFixConfig> = {
     buildBody: (item, value) => ({ location: item, accounts_incharge: value }),
   },
 }
+
+// the same two tables, mapped on the spot while sending a schedule's mail by hand
+const MAIL_MAPPING_FIXES: Record<string, MappingFix> = Object.fromEntries(
+  Object.entries(WARNING_FIX_CONFIGS).map(([category, fix]) => [
+    category,
+    { ...fix, suggestionKey: fix.mappingKey === 'locations' ? 'location' : 'accounts_incharge' },
+  ]),
+)
 
 function WarningCategoryFix({
   category,
@@ -535,6 +545,7 @@ export default function UntaggedInvoicesReport() {
           {jobId && (
             <ProgressPanel
               jobId={jobId}
+              receipt={untaggedReceipt}
               poller={pollProcessJob}
               onDone={(res) => {
                 setResult(res ?? null)
@@ -597,7 +608,12 @@ export default function UntaggedInvoicesReport() {
           <LogPanel log={activityLog} onClear={() => setActivityLog([])} />
         </GlassCard>
 
-        <MailSchedules base={BASE} reportName="the Untagged Invoices Report" />
+        <MailSchedules
+          base={BASE}
+          reportName="the Untagged Invoices Report"
+          mappingFixes={MAIL_MAPPING_FIXES}
+          unmappedHint='Map each value below and preview again, or preview anyway - they show as "-".'
+        />
 
         {/* ── Mapping tables ─────────────────────────────────────────── */}
         <GlassCard padding="lg" className="flex flex-col gap-5">

@@ -18,6 +18,8 @@ import { ReportMailPanel, type MappingFix } from '@/components/ReportMailPanel'
 import { ApiError, del, get, patch, post } from '@/lib/api'
 import { formatIndianDate } from '@/lib/regional'
 import { cn } from '@/utils/cn'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
+import { Ticket } from '@/components/Ticket'
 
 interface ScheduleSummary extends ScheduleFields {
   id: number
@@ -71,6 +73,25 @@ function describeSchedulePlan(schedule: ScheduleSummary, list: ScheduleList, rep
     : `Mails ${what}${asOn}. Automatic mail is switched off, so nothing goes out on its own. When switched on: ${when.charAt(0).toLowerCase()}${when.slice(1)} ${who}`
 }
 
+function NextMail({ schedule }: { schedule: ScheduleSummary }) {
+  const next = schedule.enabled && schedule.next_run ? schedule.next_run : null
+  return (
+    <>
+      <span className="text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-ink-faint">{schedule.running ? 'Right now' : 'Next mail'}</span>
+      {schedule.running ? (
+        <span className="text-lg font-bold text-accent">Sending…</span>
+      ) : next ? (
+        <>
+          <span className="font-display text-2xl font-bold text-ink">{formatIndianDate(next, { day: '2-digit', month: 'short' })}</span>
+          <span className="text-sm tabular-nums text-ink-dim">{formatIndianDate(next, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+        </>
+      ) : (
+        <span className="text-lg font-bold text-ink-faint">Off</span>
+      )}
+    </>
+  )
+}
+
 function OnOff({ on }: { on: boolean }) {
   return (
     <span
@@ -116,7 +137,7 @@ function ScheduleChip({
       )}
     >
       <span className="flex w-full items-center justify-between gap-3">
-        <span className="truncate text-sm font-semibold text-ink">{schedule.name}</span>
+        <span title={schedule.name} className="line-clamp-2 min-w-0 text-sm font-semibold break-words text-ink">{schedule.name}</span>
         <OnOff on={schedule.enabled} />
       </span>
       <span className="text-xs text-ink-dim">{parts.join(' · ')}</span>
@@ -316,9 +337,7 @@ function DeleteDialog({
           <Button variant="ghost" onClick={onClose}>
             Keep it
           </Button>
-          <Button variant="danger" loading={deleting} onClick={() => void remove()}>
-            Delete schedule
-          </Button>
+          <HoldToConfirmButton loading={deleting} onConfirm={() => void remove()}>Delete schedule</HoldToConfirmButton>
         </div>
       </div>
     </Modal>
@@ -563,36 +582,38 @@ function SchedulePanel({
 
   return (
     <div className="flex flex-col gap-6 border-l-4 border-accent/50 pl-3 sm:pl-5">
-      <GlassCard padding="lg" className="flex flex-col gap-3">
-        <p className="text-xs font-semibold tracking-[0.08em] text-accent uppercase">The schedule you are working on</p>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <h2 className="truncate font-display text-xl font-semibold tracking-[-0.025em] text-ink">
-              {schedule.name}
-            </h2>
-            <OnOff on={schedule.enabled} />
-          </div>
-          {list.can_manage && (
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" icon={<Pencil className="h-4 w-4" />} onClick={onRename}>
-                Rename
-              </Button>
-              <Button variant="secondary" icon={<Copy className="h-4 w-4" />} loading={duplicating} onClick={onDuplicate}>
-                Duplicate
-              </Button>
-              <Button variant="ghost" icon={<Trash2 className="h-4 w-4" />} onClick={onDelete}>
-                Delete
-              </Button>
+      <Ticket stub={<NextMail schedule={schedule} />}>
+        <div className="flex flex-col gap-3">
+          <p className="text-xs font-semibold tracking-[0.08em] text-accent uppercase">The schedule you are working on</p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <h2 className="line-clamp-2 min-w-0 font-display text-xl font-semibold tracking-[-0.025em] break-words text-ink">
+                {schedule.name}
+              </h2>
+              <OnOff on={schedule.enabled} />
             </div>
+            {list.can_manage && (
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" icon={<Pencil className="h-4 w-4" />} onClick={onRename}>
+                  Rename
+                </Button>
+                <Button variant="secondary" icon={<Copy className="h-4 w-4" />} loading={duplicating} onClick={onDuplicate}>
+                  Duplicate
+                </Button>
+                <Button variant="ghost" icon={<Trash2 className="h-4 w-4" />} onClick={onDelete}>
+                  Delete
+                </Button>
+              </div>
+            )}
+          </div>
+          <p className="text-sm leading-6 text-ink-dim">{describeSchedulePlan(schedule, list, reportName)}</p>
+          {!list.can_manage && (
+            <p className="text-xs text-ink-faint">
+              Only an administrator changes a schedule. You can send its mail by hand below.
+            </p>
           )}
         </div>
-        <p className="text-sm leading-6 text-ink-dim">{describeSchedulePlan(schedule, list, reportName)}</p>
-        {!list.can_manage && (
-          <p className="text-xs text-ink-faint">
-            Only an administrator changes a schedule. You can send its mail by hand below.
-          </p>
-        )}
-      </GlassCard>
+      </Ticket>
 
       {list.can_manage && (
         <AutoMailCard

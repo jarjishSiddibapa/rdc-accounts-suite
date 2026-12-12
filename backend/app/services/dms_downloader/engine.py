@@ -21,9 +21,12 @@ logger = logging.getLogger(__name__)
 DOWNLOADED = "Downloaded"
 NOT_FOUND = "Not found in DMS"
 SEVERAL = "Not downloaded - several documents"
+CHECK = "Downloaded - please check"                              # only rows that name a vendor
+OTHERS = "Not downloaded - other vendors have this number"       # only rows that name a vendor
+CHECK_FOLDER = "_please check/"
 FAILED = "Download failed"
 NOT_RUN = "Not checked"
-COLORS = {DOWNLOADED: "FFE2F0D9", NOT_FOUND: "FFF8CBAD", SEVERAL: "FFFFE699", FAILED: "FFF4B084", NOT_RUN: "FFD9D9D9"}
+COLORS = {DOWNLOADED: "FFE2F0D9", CHECK: "FFFFD966", OTHERS: "FFFCE4D6", NOT_FOUND: "FFF8CBAD", SEVERAL: "FFFFE699", FAILED: "FFF4B084", NOT_RUN: "FFD9D9D9"}
 REPORT_NAME = "DMS download report.xlsx"
 PAUSE = 0.25                                    # between portal requests: one person's pace, not a flood
 
@@ -40,14 +43,8 @@ def search_text(invoice: str) -> str:
     return re.sub(r"/+", "/", re.sub(r"\s+", " ", invoice).strip())
 
 
-def _vendor_fits(hit: Hit, vendor: str) -> bool:
-    words = [w for w in re.split(r"\W+", vendor.lower()) if w]
-    haystack = (hit.file_name + " " + " ".join(hit.fields.values())).lower()
-    return bool(words) and all(w in haystack for w in words)
-
-
-def choose(invoice: str, vendor: str, hits: list[Hit], max_docs: int) -> tuple[str, list[Hit], str]:
-    """-> (status, documents to download, remark) for one listed invoice."""
+def choose(invoice: str, hits: list[Hit], max_docs: int) -> tuple[str, list[Hit], str]:
+    """-> (status, documents to download, remark) for one listed invoice with no vendor named."""
     want = norm(invoice)
     exact = [h for h in hits if h.invoice_no is not None and norm(h.invoice_no) == want]
     if not exact:
@@ -60,17 +57,10 @@ def choose(invoice: str, vendor: str, hits: list[Hit], max_docs: int) -> tuple[s
     differing = sorted({h.invoice_no for h in exact if h.invoice_no and h.invoice_no.strip().upper() != invoice.strip().upper()})
     if differing:
         notes.append("Written in the DMS as " + ", ".join(differing) + ".")
-    if len(exact) > 1 and vendor:
-        fitting = [h for h in exact if _vendor_fits(h, vendor)]
-        if fitting:
-            exact = fitting
-            notes.append(f"Kept the document(s) matching vendor '{vendor}'.")
-        else:
-            notes.append(f"No document matched vendor '{vendor}'.")
     if len(exact) > max_docs:
         parties = "; ".join(h.details(120) or h.file_name for h in exact[:8])
         return SEVERAL, [], (f"{len(exact)} documents have this invoice number (more than {max_docs}). Add the vendor "
-                             f"name in column B to pick one, or raise the limit. First ones: {parties}" + (" " + " ".join(notes) if notes else ""))
+                             f"name or GSTIN in its row to pick one, or raise the limit. First ones: {parties}" + (" " + " ".join(notes) if notes else ""))
     if len(exact) > 1:
         notes.append(f"{len(exact)} documents have this invoice number: all downloaded.")
     return DOWNLOADED, exact, " ".join(notes)
@@ -81,10 +71,15 @@ def _safe(name: str, limit: int = 120) -> str:
     return name[:limit]
 
 
-def write_report(rows: list[dict], meta: dict) -> bytes:
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Report"
+STATUSES = (DOWNLOADED, CHECK, OTHERS, NOT_FOUND, SEVERAL, FAILED, NOT_RUN)
+HOW_NUMBERS = ("A number on its own was searched in the DMS; a document was kept only when its Invoice Number field is "
+               "that number (capitals, spaces, doubled slashes and leading zeros ignored). A number with a vendor name "
+               "or GSTIN keeps only that vendor's document: the number is also looked for among all of the vendor's "
+               "documents, where it may be written a little differently. 'Please check' documents are in the folder "
+               "'_please check'.")
+
+
+def report_sheet(ws, rows: list[dict]) -> None:
     heads = ["#", "Row in your list", "Invoice number", "Vendor (from your list)", "Status", "Files", "DMS invoice number",
              "Details in the DMS", "Remarks"]
     ws.append(heads)
@@ -93,7 +88,7 @@ def write_report(rows: list[dict], meta: dict) -> bytes:
         c.fill = PatternFill("solid", fgColor="FF305496")
         c.alignment = Alignment(vertical="center", wrap_text=True)
     for n, r in enumerate(rows, 1):
-        ws.append([n, r["row"], r["invoice"], r.get("vendor") or "", r["status"], "\n".join(r.get("files") or []),
+        ws.append([n, r["row"], r["invoice"], r.get("vendor") or r.get("gstin") or "", r["status"], "\n".join(r.get("files") or []),
                    ", ".join(r.get("dms_numbers") or []), r.get("details") or "", r.get("remark") or ""])
         line = ws[ws.max_row]
         line[4].fill = PatternFill("solid", fgColor=COLORS.get(r["status"], "FFFFFFFF"))
@@ -105,12 +100,18 @@ def write_report(rows: list[dict], meta: dict) -> bytes:
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
 
+
+def write_report(rows: list[dict], meta: dict) -> bytes:
+    wb = openpyxl.Workbook()
+    wb.active.title = "Report"
+    report_sheet(wb.active, rows)
+
     s = wb.create_sheet("Summary")
     counts: dict[str, int] = {}
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     s.append(["Invoices in the list", len(rows)])
-    for status in (DOWNLOADED, NOT_FOUND, SEVERAL, FAILED, NOT_RUN):
+    for status in STATUSES:
         if counts.get(status):
             s.append([status, counts[status]])
     s.append(["Files downloaded", meta["files"]])
@@ -120,8 +121,7 @@ def write_report(rows: list[dict], meta: dict) -> bytes:
     s.append(["DMS", meta["url"]])
     s.append(["DMS ID used", meta["user_id"]])
     s.append(["Input file", meta["input_name"]])
-    s.append(["How it matched", "Each number was searched in the DMS; a document was kept only when its Invoice Number "
-                                "field is that number (capitals, spaces, doubled slashes and leading zeros ignored)."])
+    s.append(["How it matched", HOW_NUMBERS])
     s.column_dimensions["A"].width = 26
     s.column_dimensions["B"].width = 100
     for c in s["A"]:
@@ -131,12 +131,63 @@ def write_report(rows: list[dict], meta: dict) -> bytes:
     return out.getvalue()
 
 
+def take_invoice(portal, r: dict, max_docs: int, zf: zipfile.ZipFile, used_names: set[str], vendors,
+                 folder: str = "") -> int:
+    """One invoice row: search, decide, download into the zip, fill in the row. -> files saved. A lost DMS session or
+    browser is raised (the run stops); anything else is noted against the row."""
+    saved = 0
+    try:
+        if r.get("vendor") or r.get("gstin"):
+            from . import invoice_match
+
+            status, chosen, remark = invoice_match.find(portal, r, max_docs, vendors)
+        else:
+            count, hits = portal.search(search_text(r["invoice"]))
+            time.sleep(PAUSE)
+            status, chosen, remark = choose(r["invoice"], hits, max_docs)
+            if status == NOT_FOUND and count and count > len(hits):
+                remark += f" The DMS said {count} document(s) found but showed {len(hits)}."
+        r.update(status=status, remark=remark, dms_numbers=sorted({h.invoice_no for h in chosen if h.invoice_no}),
+                 details=" | ".join(h.details() for h in chosen))
+        where = folder + (CHECK_FOLDER if status == CHECK else "")
+        failed = []
+        for hit in chosen:
+            try:
+                for name, data in portal.download(hit):
+                    target = _safe(f"{_safe(r['invoice'], 60)} - {name}")
+                    stem, dot, ext = target.rpartition(".")
+                    k = 2
+                    while (where + target).lower() in used_names:
+                        target = f"{stem} ({k}).{ext}" if dot else f"{target} ({k})"
+                        k += 1
+                    used_names.add((where + target).lower())
+                    zf.writestr(where + target, data)
+                    r["files"].append(where + target)
+                    saved += 1
+            except PortalGone:
+                raise
+            except PortalError as exc:
+                failed.append(f"{hit.file_name or hit.doc_id}: {exc}")
+            time.sleep(PAUSE)
+        if failed:
+            r["status"] = status if r["files"] else FAILED
+            r["remark"] = (r["remark"] + " Could not download " + "; ".join(failed)).strip()
+    except PortalError as exc:
+        if isinstance(exc, PortalGone) or "ended the session" in str(exc):
+            raise
+        r.update(status=FAILED, remark=str(exc))
+    return saved
+
+
 def run(spec: dict, password: str, output_path: str, report_path: str, progress=lambda f, p: None,
         cancelled=lambda: False, portal_factory=Portal) -> dict:
     """spec: {url, user_id, rows, input_name, max_docs}. -> result for the page."""
     rows = [dict(r, status=NOT_RUN, files=[], remark="") for r in spec["rows"]]
     files_total = 0
     used_names: set[str] = set()
+    from .invoice_match import Vendors
+
+    vendors = Vendors(rows)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     stopped = ""
@@ -149,40 +200,7 @@ def run(spec: dict, password: str, output_path: str, report_path: str, progress=
                         from app.jobs import JobCancelled
                         raise JobCancelled("Job cancelled by user")      # leaving the with-block signs out first
                     progress(0.05 + 0.9 * i / max(1, len(rows)), f"Invoice {i + 1} of {len(rows)}: {r['invoice']}")
-                    try:
-                        count, hits = portal.search(search_text(r["invoice"]))
-                        time.sleep(PAUSE)
-                        status, chosen, remark = choose(r["invoice"], r.get("vendor") or "", hits, spec["max_docs"])
-                        if status == NOT_FOUND and count and count > len(hits):
-                            remark += f" The DMS said {count} document(s) found but showed {len(hits)}."
-                        r.update(status=status, remark=remark, dms_numbers=sorted({h.invoice_no for h in chosen if h.invoice_no}),
-                                 details=" | ".join(h.details() for h in chosen))
-                        failed = []
-                        for hit in chosen:
-                            try:
-                                for name, data in portal.download(hit):
-                                    target = _safe(f"{_safe(r['invoice'], 60)} - {name}")
-                                    stem, dot, ext = target.rpartition(".")
-                                    k = 2
-                                    while target.lower() in used_names:
-                                        target = f"{stem} ({k}).{ext}" if dot else f"{target} ({k})"
-                                        k += 1
-                                    used_names.add(target.lower())
-                                    zf.writestr(target, data)
-                                    r["files"].append(target)
-                                    files_total += 1
-                            except PortalGone:
-                                raise
-                            except PortalError as exc:
-                                failed.append(f"{hit.file_name or hit.doc_id}: {exc}")
-                            time.sleep(PAUSE)
-                        if failed:
-                            r["status"] = DOWNLOADED if r["files"] else FAILED
-                            r["remark"] = (r["remark"] + " Could not download " + "; ".join(failed)).strip()
-                    except PortalError as exc:
-                        if isinstance(exc, PortalGone) or "ended the session" in str(exc):
-                            raise
-                        r.update(status=FAILED, remark=str(exc))
+                    files_total += take_invoice(portal, r, spec["max_docs"], zf, used_names, vendors)
         except PortalError as exc:
             if not any(r["status"] != NOT_RUN for r in rows):
                 raise                                     # nothing done: the page shows why (bad password, ID in use...)

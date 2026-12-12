@@ -14,7 +14,7 @@ from app.database import Base
 from app.jobs import JobUserError
 from app.models import (
     Application, ApplicationEmailRecipient, EmailSettings, MailSchedule, ScheduledReportMail,
-    ScheduledReportMailLog, SystemEmailSettings, User,
+    MappingAlertRecipients, ScheduledReportMailLog, SystemEmailSettings, User,
 )
 from app.permissions import REPORT_RECIPIENT_APP_KEYS
 from app.regional import IST
@@ -47,7 +47,7 @@ class _Case(unittest.TestCase):
         Base.metadata.create_all(engine, tables=[
             Application.__table__, ApplicationEmailRecipient.__table__, ScheduledReportMail.__table__,
             SystemEmailSettings.__table__, ScheduledReportMailLog.__table__, User.__table__,
-            EmailSettings.__table__, MailSchedule.__table__,
+            EmailSettings.__table__, MailSchedule.__table__, MappingAlertRecipients.__table__,
         ])
         self.factory = sessionmaker(bind=engine, expire_on_commit=False)
         self.db = self.factory()

@@ -210,7 +210,15 @@ def _apply_additive_schema_updates() -> None:
         job_columns = {
             column["name"] for column in inspector.get_columns("background_jobs")
         }
+        owner_rules = [
+            key["name"] for key in inspector.get_foreign_keys("background_jobs")
+            if key.get("name") and key.get("referred_table") == "users" and key.get("constrained_columns") == ["owner_id"]
+        ]
         with engine.begin() as connection:
+            # A database created while the owner was tied to users refuses the scheduler's own jobs (owner 0), so no
+            # scheduled mail or check could ever start on it.
+            for rule in owner_rules:
+                connection.execute(text(f"ALTER TABLE `background_jobs` DROP FOREIGN KEY `{rule}`"))
             if "client_tab_id" not in job_columns:
                 connection.execute(
                     text(

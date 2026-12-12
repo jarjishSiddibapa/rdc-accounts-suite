@@ -6,6 +6,7 @@ import { ErrorBanner } from '@/components/ErrorBanner'
 import { GlassCard } from '@/components/GlassCard'
 import { LoadingNotice } from '@/components/LoadingNotice'
 import { MailNowCard } from '@/components/MailNowCard'
+import { trackerReceipt } from '@/lib/receipts'
 import { ProgressPanel, type JobState } from '@/components/ProgressPanel'
 import { get, post } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
@@ -98,6 +99,7 @@ export default function InvoiceBookingTracker() {
           <ProgressPanel<CheckResult>
             jobId={jobId}
             cancelOnTabClose={false}
+            receipt={trackerReceipt}
             poller={(id) => get<JobState<CheckResult>>(`${BASE}/jobs/${id}`)}
             onCancel={() => post(`${BASE}/jobs/${jobId}/cancel`)}
             onStatusChange={(job) => { if (job.status === 'cancelled') finished({ ok: true, text: 'Check cancelled.' }) }}

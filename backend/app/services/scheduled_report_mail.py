@@ -38,6 +38,7 @@ from app.database import SessionLocal
 from app.jobs import JobCancelled, JobUserError
 from app.models import EmailSettings, MailSchedule, ScheduledReportMail, ScheduledReportMailLog, User
 from app.regional import now_ist
+from app.services import mapping_alerts
 from app.services.debtors_mailer import report_choice
 from app.services.mailer_shared import (
     _plain_to_html,
@@ -660,6 +661,9 @@ def _settings_view(db: Session, spec: MailSpec, row, recipients: dict) -> dict:
         "intro_template": row.intro_template,
         "signature": row.signature or "",
         "send_when_unmapped": bool(row.send_when_unmapped),
+        # who is told when a scheduled run finds a missing mapping; None: this mail has no mappings
+        "mapping_alert": (mapping_alerts.recipients_for(db, spec.app_key)
+                          if spec.app_key in mapping_alerts.APPS else None),
         "placeholders": list(spec.placeholders),
         "default_subject": spec.default_subject,
         "default_intro": spec.default_intro,
@@ -1066,6 +1070,7 @@ def run_mail_job(app_key: str, trigger: str, build, progress_cb=None, cancel_eve
     log_id = snapshot["log_id"]
     payload: MailPayload | None = None
     status, error, detail = "failed", None, {}
+    cancelled = False
     sent_messages: list[dict] = []
     recipients_used: dict | None = None
     try:
@@ -1107,7 +1112,7 @@ def run_mail_job(app_key: str, trigger: str, build, progress_cb=None, cancel_eve
             progress_cb(1.0, "Mail sent")
         return {"status": status, "detail": detail}
     except JobCancelled:
-        error = "Cancelled before the mail was sent."
+        error, cancelled = "Cancelled before the mail was sent.", True
         raise
     except Exception as exc:  # noqa: BLE001 - recorded for the administrator below
         logger.exception("Scheduled report mail failed (%s, %s)", app_key, trigger)
@@ -1117,6 +1122,13 @@ def run_mail_job(app_key: str, trigger: str, build, progress_cb=None, cancel_eve
             raise
         raise JobUserError(f"The automatic mail could not be sent: {exc}") from exc
     finally:
+        # Missing mappings found by a run nobody is watching: tell the people who fix them. A run by hand shows
+        # them on the page instead and mails nobody.
+        if payload is not None and trigger == "scheduled" and not cancelled and payload.detail.get("unmapped"):
+            alert = mapping_alerts.alert_for_run(
+                app_key, schedule_id, status, error, payload.detail["unmapped"], log_id)
+            if alert is not None:
+                detail["alert"] = alert
         if payload is not None:
             for path in payload.cleanup:
                 if Path(path).is_dir():

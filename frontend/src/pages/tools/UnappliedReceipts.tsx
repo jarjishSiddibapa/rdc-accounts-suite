@@ -14,6 +14,7 @@ import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { EmailReportCard } from '@/components/EmailReportCard'
 import { FileDropzone } from '@/components/FileDropzone'
+import { unappliedReceipt } from '@/lib/receipts'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { MappingTable, type MappingColumn, type MappingRow } from '@/components/MappingTable'
 import { CreatableCombobox } from '@/components/CreatableCombobox'
@@ -573,6 +574,7 @@ export default function UnappliedReceipts() {
           {jobId && (
             <ProgressPanel
               jobId={jobId}
+              receipt={unappliedReceipt}
               poller={pollProcessJob}
               onDone={(res) => {
                 setResult(res ?? null)

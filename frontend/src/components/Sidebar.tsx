@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import { motion, useReducedMotion } from 'motion/react'
 import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from '@/lib/sidebarLayout'
 import {
@@ -41,6 +41,7 @@ import {
 import { cn } from '@/utils/cn'
 import { LogoMark } from '@/components/Logo'
 import { useAuth } from '@/lib/auth-context'
+import { preloadPage } from '@/lib/page-loaders'
 
 interface NavItem {
   to: string
@@ -144,6 +145,20 @@ export function Sidebar({
   const reduceMotion = useReducedMotion()
   const [resizing, setResizing] = useState(false)
   const dragStart = useRef({ x: 0, width: width ?? SIDEBAR_DEFAULT_WIDTH })
+  const { pathname } = useLocation()
+  const navRef = useRef<HTMLElement>(null)
+
+  // the open tool is often far down the list: bring it into view (only the list scrolls, never the page)
+  useEffect(() => {
+    const nav = navRef.current
+    const current = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!nav || !current) return
+    const box = nav.getBoundingClientRect()
+    const item = current.getBoundingClientRect()
+    if (item.top < box.top + 56 || item.bottom > box.bottom - 56) {
+      nav.scrollBy({ top: item.top - box.top - (box.height - item.height) / 2, behavior: reduceMotion ? 'auto' : 'smooth' })
+    }
+  }, [pathname, reduceMotion, user])
 
   useEffect(() => {
     if (!resizing) return
@@ -205,14 +220,9 @@ export function Sidebar({
       <div className={cn('flex min-h-12 items-center gap-2 px-1.5 pt-0.5', collapsed && 'xl:justify-center xl:px-0')}>
         <div className={cn('flex min-w-0 items-center gap-2', collapsed && 'xl:hidden')}>
           <LogoMark className="h-10 w-10" />
-          <div className="min-w-0 leading-tight">
-            <p className="truncate font-display text-sm font-bold tracking-tight text-ink">
-              RDC Accounts Suite
-            </p>
-            <p className="mt-0.5 truncate text-xs font-medium text-ink-faint">
-              Accounts operations
-            </p>
-          </div>
+          <p className="min-w-0 font-display text-sm leading-tight font-bold tracking-tight text-ink">
+            RDC Accounts Suite
+          </p>
         </div>
         <button
           type="button"
@@ -231,15 +241,24 @@ export function Sidebar({
           aria-controls="primary-navigation"
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           className={cn(
-            'hidden h-11 w-11 shrink-0 place-items-center rounded-xl border border-transparent text-ink-dim transition hover:border-border hover:bg-bg-soft hover:text-accent xl:grid',
+            'group hidden h-11 w-11 shrink-0 place-items-center rounded-xl border border-transparent text-ink-dim transition hover:border-border hover:bg-bg-soft hover:text-accent xl:grid',
             collapsed ? 'mx-auto' : 'ml-auto',
           )}
         >
-          {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
+          {collapsed ? (
+            // the logo stays on the folded sidebar; it turns into the unfold arrow under the pointer
+            <>
+              <LogoMark className="col-start-1 row-start-1 h-10 w-10 transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0" />
+              <PanelLeftOpen className="col-start-1 row-start-1 h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+            </>
+          ) : (
+            <PanelLeftClose className="h-5 w-5" />
+          )}
         </button>
       </div>
 
       <motion.nav
+        ref={navRef}
         className="sidebar-nav-scroll flex min-w-0 flex-1 flex-col gap-1.5 overflow-x-hidden overflow-y-auto py-1"
         initial={reduceMotion ? false : { opacity: 0, x: -10 }}
         animate={{ opacity: 1, x: 0 }}
@@ -338,6 +357,8 @@ function SidebarLink({
       to={item.to}
       end={end}
       onClick={onNavigate}
+      onPointerEnter={() => preloadPage(item.to)}
+      onFocus={() => preloadPage(item.to)}
       aria-label={item.label}
       title={item.label}
       className={({ isActive }) =>

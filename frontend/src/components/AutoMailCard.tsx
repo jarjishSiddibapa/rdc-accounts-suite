@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Mail } from 'lucide-react'
+import { AlertTriangle, BellRing, CheckCircle2, Mail } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
@@ -8,6 +9,7 @@ import {
   type AsOnSetting, type MonthMode, type MonthSetting, type PeriodMode, type PeriodSetting, type ReportOption,
 } from '@/components/ScheduleChoices'
 import { ApiError, get, put } from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 import { formatIndianDate, formatIndianDateTime } from '@/lib/regional'
 import { cn } from '@/utils/cn'
 import { segmentClass } from '@/utils/segment'
@@ -53,6 +55,8 @@ interface AutoMailSettings {
   intro_template: string
   signature: string
   send_when_unmapped: boolean
+  /** Who is alerted when a scheduled run finds a missing mapping; null or absent: this mail has no mappings. */
+  mapping_alert?: { to: string[]; cc: string[] } | null
   placeholders: string[]
   default_subject: string
   default_intro: string
@@ -95,6 +99,60 @@ interface LogPage {
 }
 
 const LOG_PAGE_SIZE = 10
+
+/** What happened to the missing-mapping alert of a scheduled run. */
+interface AlertOutcome {
+  status: 'sent' | 'already_sent_today' | 'not_set_up' | 'failed'
+  to?: string[]
+  cc?: string[]
+  problem?: string
+}
+
+function MappingAlertNote({ people }: { people: { to: string[]; cc: string[] } }) {
+  const { user } = useAuth()
+  const nobody = people.to.length === 0
+  return (
+    <p
+      className={cn(
+        'flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm',
+        nobody ? 'border-amber-500/40 bg-amber-500/10' : 'border-stroke/60 bg-surface/50',
+      )}
+    >
+      <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+      <span className="min-w-0 break-words text-ink">
+        {nobody ? (
+          <>If a scheduled run finds a missing mapping, <b>nobody is alerted yet</b>.</>
+        ) : (
+          <>
+            If a scheduled run finds a missing mapping, an alert goes to <b>{people.to.join(', ')}</b>
+            {people.cc.length > 0 && <> (Cc {people.cc.join(', ')})</>}. Sending by hand alerts nobody.
+          </>
+        )}{' '}
+        {user?.role === 'admin' ? (
+          <Link to="/admin/email" className="font-semibold text-accent underline">Change who is alerted</Link>
+        ) : (
+          'An administrator sets who is alerted.'
+        )}
+      </span>
+    </p>
+  )
+}
+
+function AlertOutcomeNote({ alert }: { alert?: AlertOutcome }) {
+  if (!alert) return null
+  const who = [...(alert.to ?? []), ...(alert.cc ?? [])].join(', ')
+  const text = {
+    sent: `Missing-mapping alert sent to ${who}.`,
+    already_sent_today: `Missing-mapping alert already sent today to ${who}, so not repeated.`,
+    not_set_up: 'Values are missing a mapping. No alert: nobody is set up to get it.',
+    failed: `Missing-mapping alert could not be sent: ${alert.problem ?? 'unknown problem'}`,
+  }[alert.status]
+  return (
+    <p className={cn('mt-1 break-words text-xs', alert.status === 'failed' ? 'text-red-500' : 'text-ink-faint')}>
+      {text}
+    </p>
+  )
+}
 
 const STATUS_STYLE: Record<string, { label: string; className: string }> = {
   sent: { label: 'Sent', className: 'bg-emerald-500/15 text-emerald-600' },
@@ -783,6 +841,8 @@ export function AutoMailCard({
         </label>
       )}
 
+      {current.mapping_alert && <MappingAlertNote people={current.mapping_alert} />}
+
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="font-medium text-ink-dim">To (comma-separated)</span>
@@ -916,6 +976,7 @@ export function AutoMailCard({
                 )}
                 {note && <p className="mt-1 text-xs text-ink-faint">Attachment: {note}</p>}
                 {entry.error && <p className="mt-1 whitespace-pre-wrap text-xs text-red-500">{entry.error}</p>}
+                <AlertOutcomeNote alert={entry.detail?.alert as AlertOutcome | undefined} />
               </div>
             )
           })}

@@ -1,5 +1,8 @@
 import { useCallback, useId, useRef, useState, type DragEvent } from 'react'
 import { UploadCloud, FileText, X } from 'lucide-react'
+import { motion } from 'motion/react'
+import { useMagnet } from '@/hooks/useMagnet'
+import { LogoLoader } from '@/components/LogoLoader'
 import { cn } from '@/utils/cn'
 import { formatIndianNumber } from '@/lib/regional'
 import { Pagination } from '@/components/Pagination'
@@ -15,6 +18,14 @@ interface FileDropzoneProps {
   className?: string
   files?: File[]
   onRemove?: (index: number) => void
+  /** A slim one-line area, for a page where choosing the file is one small step. */
+  compact?: boolean
+  disabled?: boolean
+  /** Shown while the chosen file is being read. */
+  busy?: boolean
+  inputLabel?: string
+  /** False where the page itself says, file by file, what it could not take. */
+  checkTypes?: boolean
 }
 
 export function FileDropzone({
@@ -26,11 +37,18 @@ export function FileDropzone({
   className,
   files,
   onRemove,
+  compact = false,
+  disabled = false,
+  busy = false,
+  inputLabel,
+  checkTypes = true,
 }: FileDropzoneProps) {
   const inputId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const [isDragging, setIsDragging] = useState(false)
   const [fileTypeError, setFileTypeError] = useState<string | null>(null)
+  const { ref: magnetRef, near, style: magnetStyle } = useMagnet()
+  const blocked = disabled || busy
   const filePagination = usePagination(
     (files ?? []).map((file, index) => ({ file, originalIndex: index })),
     5,
@@ -38,13 +56,13 @@ export function FileDropzone({
 
   const handleFiles = useCallback(
     (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return
+      if (blocked || !fileList || fileList.length === 0) return
       const arr = Array.from(fileList)
       // The native "accept" attribute is only enforced by the browser's file
       // picker, not on drag-and-drop, so re-check the dropped file's
       // extension ourselves and surface a message instead of silently
       // accepting a file the backend will later reject.
-      const acceptedExtensions = accept
+      const acceptedExtensions = accept && checkTypes
         ? accept
             .split(',')
             .map((entry) => entry.trim().toLowerCase())
@@ -69,7 +87,7 @@ export function FileDropzone({
       setFileTypeError(null)
       onFilesSelected(multiple ? arr : [arr[0]])
     },
-    [accept, multiple, onFilesSelected],
+    [accept, blocked, checkTypes, multiple, onFilesSelected],
   )
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -82,7 +100,7 @@ export function FileDropzone({
     const file = files[0]
     return (
       <div className={cn('flex flex-col gap-3', className)}>
-        <div className="subpanel flex items-center gap-3 px-3.5 py-2.5 text-sm">
+        <div className="subpanel flex items-center gap-3 px-3.5 py-2.5 text-sm" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
           <FileText className="h-4 w-4 shrink-0 text-accent" />
           <span className="min-w-0 flex-1 truncate text-ink">{file.name}</span>
           <span className="hidden shrink-0 text-xs text-ink-faint sm:inline">
@@ -110,7 +128,12 @@ export function FileDropzone({
           ref={inputRef}
           type="file"
           accept={accept}
-          onChange={(e) => handleFiles(e.target.files)}
+          aria-label={inputLabel}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              handleFiles(e.target.files)
+              e.target.value = '' // so the same file can be chosen again
+            }}
           className="hidden"
         />
       </div>
@@ -122,12 +145,20 @@ export function FileDropzone({
   return (
     <div className={cn('flex flex-col gap-3', className)}>
       {hasFiles ? (
-        <div
+        <motion.div
+          ref={magnetRef}
+          style={magnetStyle}
+          animate={{ scale: isDragging ? 1.025 : near ? 1.01 : 1 }}
+          data-near={near || isDragging}
           role="button"
-          tabIndex={0}
-          onClick={() => inputRef.current?.click()}
+          tabIndex={blocked ? -1 : 0}
+          aria-disabled={blocked || undefined}
+          onClick={() => !blocked && inputRef.current?.click()}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click()
+            if (!blocked && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault()
+              inputRef.current?.click()
+            }
           }}
           onDragOver={(e) => {
             e.preventDefault()
@@ -136,29 +167,43 @@ export function FileDropzone({
           onDragLeave={() => setIsDragging(false)}
           onDrop={onDrop}
           className={cn(
-            'subpanel flex cursor-pointer items-center justify-center gap-2 border-dashed px-3.5 py-2.5 text-sm font-semibold text-accent transition',
+            'drop-glow subpanel relative flex cursor-pointer items-center justify-center gap-2 border-dashed px-3.5 py-2.5 text-sm font-semibold text-accent transition-[border-color,background-color]',
+            blocked && 'pointer-events-none opacity-50',
             isDragging ? 'border-accent bg-accent/8' : 'hover:bg-accent/5',
           )}
         >
-          <UploadCloud className="h-4 w-4" />
-          Add another file
+          {busy ? <LogoLoader size={52} /> : <UploadCloud className="h-4 w-4" />}
+          {busy ? 'Reading the file…' : 'Add another file'}
           <input
             id={inputId}
             ref={inputRef}
             type="file"
             accept={accept}
             multiple={multiple}
-            onChange={(e) => handleFiles(e.target.files)}
+            aria-label={inputLabel}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              handleFiles(e.target.files)
+              e.target.value = '' // so the same file can be chosen again
+            }}
             className="hidden"
           />
-        </div>
+        </motion.div>
       ) : (
-        <div
+        <motion.div
+          ref={magnetRef}
+          style={magnetStyle}
+          animate={{ scale: isDragging ? 1.025 : near ? 1.01 : 1 }}
+          data-near={near || isDragging}
           role="button"
-          tabIndex={0}
-          onClick={() => inputRef.current?.click()}
+          tabIndex={blocked ? -1 : 0}
+          aria-disabled={blocked || undefined}
+          onClick={() => !blocked && inputRef.current?.click()}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click()
+            if (!blocked && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault()
+              inputRef.current?.click()
+            }
           }}
           onDragOver={(e) => {
             e.preventDefault()
@@ -167,27 +212,42 @@ export function FileDropzone({
           onDragLeave={() => setIsDragging(false)}
           onDrop={onDrop}
           className={cn(
-            'group relative flex min-h-40 cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-2xl border border-dashed border-border px-4 py-7 text-center transition duration-300 before:pointer-events-none before:absolute before:inset-0 before:bg-[radial-gradient(circle_at_50%_0%,color-mix(in_oklab,var(--color-accent)_12%,transparent),transparent_58%)] before:opacity-0 before:transition before:duration-300 sm:min-h-0 sm:px-6 sm:py-11',
-            isDragging
-              ? 'scale-[1.01] border-accent bg-accent/8 shadow-[0_18px_45px_-24px_color-mix(in_oklab,var(--color-accent)_70%,transparent)] before:opacity-100'
-              : 'bg-surface/35 hover:-translate-y-0.5 hover:border-accent/50 hover:bg-surface/60 hover:shadow-[0_18px_45px_-30px_rgba(var(--shadow-rgb),0.55)] hover:before:opacity-100',
+            'drop-glow group relative flex cursor-pointer overflow-hidden rounded-2xl border border-dashed border-border text-center transition-[border-color,background-color,box-shadow] duration-300',
+            compact
+              ? 'min-h-16 flex-row items-center justify-center gap-3 px-4 py-3'
+              : 'min-h-40 flex-col items-center justify-center gap-2 px-4 py-7 sm:min-h-0 sm:px-6 sm:py-11',
+            isDragging || near
+              ? 'border-accent bg-accent/8 shadow-[0_18px_45px_-24px_color-mix(in_oklab,var(--color-accent)_70%,transparent)]'
+              : 'bg-surface/35 hover:border-accent/50 hover:bg-surface/60 hover:shadow-[0_18px_45px_-30px_rgba(var(--shadow-rgb),0.55)]',
+            blocked && 'pointer-events-none opacity-60',
           )}
         >
-          <span className="icon-tile relative grid h-12 w-12 place-items-center rounded-2xl transition duration-300 group-hover:-translate-y-1 group-hover:scale-105">
-            <UploadCloud className="h-6 w-6" />
+          {busy ? (
+            <LogoLoader size={compact ? 64 : 120} />
+          ) : (
+            <span className={cn('icon-tile relative grid shrink-0 place-items-center rounded-2xl transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:scale-105', compact ? 'h-9 w-9' : 'h-12 w-12')}>
+              <UploadCloud className={compact ? 'h-5 w-5' : 'h-6 w-6'} />
+            </span>
+          )}
+          <span className={cn('relative flex min-w-0 flex-col', compact ? 'items-start text-left' : 'items-center')}>
+            <span className={cn('text-sm font-semibold text-ink', !compact && 'mt-1')}>{busy ? 'Reading the file…' : label}</span>
+            {hint && <span className="text-xs text-ink-faint">{hint}</span>}
           </span>
-          <p className="relative mt-1 text-sm font-semibold text-ink">{label}</p>
-          {hint && <p className="text-xs text-ink-faint">{hint}</p>}
           <input
             id={inputId}
             ref={inputRef}
             type="file"
             accept={accept}
             multiple={multiple}
-            onChange={(e) => handleFiles(e.target.files)}
+            aria-label={inputLabel}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              handleFiles(e.target.files)
+              e.target.value = '' // so the same file can be chosen again
+            }}
             className="hidden"
           />
-        </div>
+        </motion.div>
       )}
 
       {fileTypeError && <ErrorBanner>{fileTypeError}</ErrorBanner>}

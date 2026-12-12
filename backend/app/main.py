@@ -14,6 +14,7 @@ from app import audit_middleware, client_context, config, console_logging, datab
 from app.public_messages import PUBLIC_ISSUE_MESSAGE
 from app.routers import (
     admin_routes,
+    branding,
     auth_routes,
     closing_period,
     creditors_ageing,
@@ -150,6 +151,7 @@ def health():
 
 app.include_router(auth_routes.router)
 app.include_router(admin_routes.router)
+app.include_router(branding.router)
 app.include_router(system_admin_routes.router)
 app.include_router(settings_routes.router)
 app.include_router(job_control.router)

@@ -29,7 +29,7 @@ from app.services import scheduled_report_mail as mail
 
 from .generate import generate_month
 from .models import CashflowFile
-from .resolver import ISSUE_TEXT, load_maps
+from .resolver import ISSUE_TEXT, load_maps, unmapped_summary
 from .summary import PAYABLE_HEADER, MonthFigures, month_figures
 from .workbook import as_of_label
 
@@ -166,7 +166,13 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None, month: str | None
 
         if progress_cb:
             progress_cb(0.7, "Laying out the mail...")
-        figures = month_figures(db, month, load_maps(db))
+        maps = load_maps(db)
+        figures = month_figures(db, month, maps)
+        # sent although lines are unmapped: keep what they are, for the missing-mapping alert
+        unmapped = _warnings(unmapped_summary(figures.allocations, maps)) if outcome.get("unmapped_count") else []
+        if outcome.get("earlier_issue_count"):
+            unmapped.append({"category": "Unmapped bank lines in earlier months (they change the opening balances)",
+                             "items": [f"Lines still unmapped before {month} ({outcome['earlier_issue_count']})"]})
         stored = db.query(CashflowFile).filter(CashflowFile.month == month, CashflowFile.is_deleted == False).first()  # noqa: E712
         if stored is None or not Path(stored.file_path).is_file():
             raise JobUserError("The cashflow workbook could not be found after it was generated.")
@@ -196,6 +202,8 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None, month: str | None
         "unmapped_lines": outcome.get("unmapped_count", 0),
         "attachment": file_name,
     }
+    if unmapped:
+        payload.detail["unmapped"] = unmapped
     if outcome.get("unmapped_count"):
         payload.sender_notes.append(
             f"{outcome['unmapped_count']} bank line(s) are not mapped yet. They are highlighted in the "

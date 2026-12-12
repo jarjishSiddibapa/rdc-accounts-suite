@@ -1,6 +1,7 @@
 import { MailCheck, Send } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
+import { MappingAlertsSection } from '@/components/admin/MappingAlertsSection'
 import { NoReplyEmailSection, ReportRecipientsSection, SystemEmailSection } from '@/components/admin/EmailSettingsSections'
 
 export default function EmailAdministration() {
@@ -39,6 +40,7 @@ export default function EmailAdministration() {
         </GlassCard>
 
         <ReportRecipientsSection />
+        <MappingAlertsSection />
         <SystemEmailSection />
         <NoReplyEmailSection />
       </div>

@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -54,6 +55,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
   const [showIdleWarning, setShowIdleWarning] = useState(false)
+  // The check made as the app opens. Sign-in waits for it: a late "not signed in" (or the clean-up
+  // sign-out of a fresh tab) would otherwise undo a sign-in made while it was still running.
+  const openingCheck = useRef<Promise<void>>(Promise.resolve())
 
   const refresh = useCallback(async () => {
     try {
@@ -73,7 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false
-    ;(async () => {
+    openingCheck.current = (async () => {
       setLoading(true)
       try {
         const requireFreshLogin = await prepareTabSession()
@@ -153,6 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user])
 
   const login = useCallback(async (email: string, password: string) => {
+    await openingCheck.current
     const me = await post<AuthUser>('/auth/login', { email, password })
     setTechnicalErrorVisibility(me.role === 'admin')
     setUser(me)

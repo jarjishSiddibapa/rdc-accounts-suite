@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Archive, Building2, Filter, KeyRound, Plus, Power, RotateCcw, ShieldCheck, UserRoundPen } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { CreditLine } from '@/components/CreditLine'
+import { collaboratorNames } from '@/lib/credits'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { Modal } from '@/components/Modal'
@@ -16,6 +17,7 @@ import { generateStrongPassword, scorePasswordStrength } from '@/lib/passwordStr
 import { cn } from '@/utils/cn'
 import { ApiError, del, get, post, put } from '@/lib/api'
 import { getUserDisplayName, getUserFullName } from '@/lib/user'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 
 interface AdminUser {
   id: number
@@ -887,8 +889,8 @@ export default function Users() {
               <div>
                 <p className="text-sm font-semibold text-ink">Company ownership &amp; footer credit</p>
                 <p className="mt-1 text-xs leading-5 text-ink-dim">
-                  Classify each application as RDC or Ultrafine, and credit who it was built with. Its footer
-                  always reads &ldquo;Made with love by Jarjish&rdquo; (with a pink heart), plus those names if set.
+                  Classify each application as RDC or Ultrafine, and credit who it was built with. With no
+                  collaborator its footer reads &ldquo;<CreditLine />&rdquo;; with one, &ldquo;&amp; their name&rdquo; is added.
                   Type first and last name, with a comma between people. Changes save immediately and are available
                   only to administrators.
                 </p>
@@ -931,7 +933,7 @@ export default function Users() {
                     <div className="min-w-0 sm:basis-full">
                       <p className="text-sm font-semibold text-ink">{app.label}</p>
                       <p className="mt-0.5 truncate text-xs text-ink-faint">{app.key}</p>
-                      {app.collaborator && (
+                      {collaboratorNames(app.collaborator).length > 0 && (
                         <p className="mt-1 text-xs text-ink-dim">
                           <CreditLine collaborator={app.collaborator} />
                         </p>
@@ -992,9 +994,7 @@ export default function Users() {
           <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
             Cancel
           </Button>
-          <Button variant="danger" loading={busy} onClick={() => void handleDelete()}>
-            Archive
-          </Button>
+          <HoldToConfirmButton loading={busy} onConfirm={() => void handleDelete()}>Archive</HoldToConfirmButton>
         </div>
       </Modal>
     </AppShell>

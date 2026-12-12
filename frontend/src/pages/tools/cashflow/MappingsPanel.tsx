@@ -12,6 +12,7 @@ import { MonthYearPicker } from '@/components/TemporalPicker'
 import { cn } from '@/utils/cn'
 import { BASE, monthLabel, type MappingOptions } from './shared'
 import { segmentClass } from '@/utils/segment'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 
 type ApiRow = Record<string, unknown>
 
@@ -481,9 +482,7 @@ function RatioSetsSection({ options, onChanged }: { options: MappingOptions; onC
           <Button variant="secondary" onClick={() => setArchiving(null)}>
             Cancel
           </Button>
-          <Button variant="danger" loading={busy} onClick={() => void archive()}>
-            Archive
-          </Button>
+          <HoldToConfirmButton loading={busy} onConfirm={() => void archive()}>Archive</HoldToConfirmButton>
         </div>
       </Modal>
     </div>

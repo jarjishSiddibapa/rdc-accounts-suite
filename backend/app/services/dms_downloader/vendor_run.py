@@ -29,6 +29,7 @@ NOT_RUN = "Not checked"
 COLORS = {DOWNLOADED: "FFE2F0D9", PARTLY: "FFFFE699", NOT_FOUND: "FFF8CBAD", NONE_IN_YEARS: "FFFCE4D6",
           FAILED: "FFF4B084", NOT_RUN: "FFD9D9D9"}
 PER_VENDOR_LIMIT = 3000                    # documents read for one vendor
+INVOICE_SHEET, INVOICE_FOLDER = "Invoice numbers", "Invoice numbers/"        # a mixed list's invoice-number rows
 # legal-form and joining words: not needed for a document to belong to the vendor
 _FILLER = {"private", "pvt", "pvtltd", "prv", "pte", "limited", "ltd", "ltda", "the", "and", "co", "ms",
            "llp", "inc", "of", "company", "comp", "corp", "corpn", "corporation"}
@@ -304,7 +305,7 @@ def folder_name(r: dict) -> str:
     return f"{name} - {r['gstin']}" if r.get("gstin") and r.get("vendor") else name
 
 
-def write_report(rows: list[dict], docs: list[dict], meta: dict) -> bytes:
+def write_report(rows: list[dict], docs: list[dict], meta: dict, invoices: list[dict] | None = None) -> bytes:
     wb = openpyxl.Workbook()
     head_font, head_fill = Font(bold=True, color="FFFFFFFF"), PatternFill("solid", fgColor="FF305496")
 
@@ -318,6 +319,10 @@ def write_report(rows: list[dict], docs: list[dict], meta: dict) -> bytes:
         ws.freeze_panes = "A2"
 
     ws = wb.active
+    if invoices:                                    # a mixed list: its invoice-number rows get a sheet of their own
+        ws.title = INVOICE_SHEET
+        engine.report_sheet(ws, invoices)
+        ws = wb.create_sheet("Vendors")
     ws.title = "Vendors"
     heads(ws, ["#", "Row in your list", "GSTIN", "Vendor", "Invoices required", "Status", "Documents the searches found",
                "Vendor's documents in DMS", "Files downloaded", "Names it is under in the DMS (documents)",
@@ -355,6 +360,14 @@ def write_report(rows: list[dict], docs: list[dict], meta: dict) -> bytes:
     for status in (DOWNLOADED, PARTLY, NOT_FOUND, NONE_IN_YEARS, FAILED, NOT_RUN):
         if counts.get(status):
             s.append([status, counts[status]])
+    if invoices:
+        by_status = Counter(r["status"] for r in invoices)
+        s.append([])
+        s.append(["Invoice numbers in the list", len(invoices)])
+        for status in engine.STATUSES:
+            if by_status.get(status):
+                s.append([status, by_status[status]])
+        s.append([])
     s.append(["Files downloaded", meta["files"]])
     s.append(["Financial years", ", ".join(fy_label(y) for y in meta["years"]) or "All years"])
     s.append([])
@@ -378,6 +391,9 @@ def write_report(rows: list[dict], docs: list[dict], meta: dict) -> bytes:
                                 "alone when those found none of the vendor's documents). Sample invoices are spread over each "
                                 "financial year (April to March) by the document's Invoice Date in the DMS (else the end "
                                 "of the invoice period, else the day it was put in the DMS)."])
+    if invoices:
+        s.append(["Invoice numbers", engine.HOW_NUMBERS + " Their files are in the folder "
+                                     f"'{INVOICE_FOLDER.rstrip('/')}'; the financial years do not apply to them."])
     s.column_dimensions["A"].width = 26
     s.column_dimensions["B"].width = 110
     for c in s["A"]:
@@ -389,7 +405,8 @@ def write_report(rows: list[dict], docs: list[dict], meta: dict) -> bytes:
 
 def run(spec: dict, password: str, output_path: str, report_path: str, progress=lambda f, p: None,
         cancelled=lambda: False, portal_factory=None) -> dict:
-    """spec: {url, user_id, rows (vendor rows), years, input_name}. -> result for the page."""
+    """spec: {url, user_id, rows, years, input_name, max_docs}. Rows with an "invoice" are one invoice each, the rest
+    are vendors (a list may mix them). -> result for the page."""
     from .portal import Portal
 
     portal_factory = portal_factory or Portal
@@ -397,6 +414,10 @@ def run(spec: dict, password: str, output_path: str, report_path: str, progress=
     rows = [dict(r, status=NOT_RUN, files=[], remark="", folder="") for r in spec["rows"]]
     docs: list[dict] = []
     counter = [0]
+    from .invoice_match import Vendors
+
+    vendors, used_names = Vendors(rows), set()
+    mixed = any(r.get("invoice") for r in rows)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     stopped = ""
@@ -410,8 +431,13 @@ def run(spec: dict, password: str, output_path: str, report_path: str, progress=
                     if cancelled():
                         from app.jobs import JobCancelled
                         raise JobCancelled("Job cancelled by user")
-                    label = r.get("vendor") or r.get("gstin")
-                    progress(0.03 + 0.95 * i / max(1, len(rows)), f"Vendor {i + 1} of {len(rows)}: {label}")
+                    label = r.get("invoice") or r.get("vendor") or r.get("gstin")
+                    progress(0.03 + 0.95 * i / max(1, len(rows)),
+                             f"{'Row' if mixed else 'Vendor'} {i + 1} of {len(rows)}: {label}")
+                    if r.get("invoice"):
+                        counter[0] += engine.take_invoice(portal, r, spec.get("max_docs") or 5, zf, used_names, vendors,
+                                                          INVOICE_FOLDER)
+                        continue
                     try:
                         _one_vendor(portal, r, years, zf, docs, counter)
                     except PortalError as exc:
@@ -430,15 +456,18 @@ def run(spec: dict, password: str, output_path: str, report_path: str, progress=
         meta = {"files": files_total, "made_at": dt.datetime.now().replace(microsecond=0), "url": spec["url"],
                 "user_id": spec["user_id"], "input_name": spec.get("input_name") or "", "years": years,
                 "signed_out": signed_out, "sign_ins": getattr(used_portal[0], "sign_ins", 0) if used_portal else 0}
-        report = write_report(rows, docs, meta)
+        report = write_report([r for r in rows if not r.get("invoice")], docs, meta,
+                              [r for r in rows if r.get("invoice")])
         zf.writestr(engine.REPORT_NAME, report)
     Path(report_path).write_bytes(report)
     counts: dict[str, int] = {}
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     progress(1.0, "Done")
-    return {"mode": "vendor", "counts": counts, "files": files_total, "total": len(rows), "stopped": stopped,
-            "rows": [{"row": r["row"], "invoice": r.get("vendor") or r.get("gstin"), "vendor": r.get("gstin") or "",
+    return {"mode": "mixed" if mixed else "vendor", "counts": counts, "files": files_total, "total": len(rows),
+            "stopped": stopped,
+            "rows": [{"row": r["row"], "invoice": r.get("invoice") or r.get("vendor") or r.get("gstin"),
+                      "vendor": (r.get("vendor") or r.get("gstin") or "") if r.get("invoice") else r.get("gstin") or "",
                       "status": r["status"], "files": r["files"][:50], "remark": r["remark"]} for r in rows[:2000]]}
 
 

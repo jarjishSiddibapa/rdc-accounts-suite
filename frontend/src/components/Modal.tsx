@@ -84,7 +84,7 @@ export function Modal({ open, onClose, title, children, className }: ModalProps)
             aria-label={title ? undefined : 'Dialog'}
             tabIndex={-1}
             className={cn(
-              'glass premium-card relative max-h-[calc(100dvh-0.75rem)] w-full max-w-lg overflow-y-auto rounded-t-[1.25rem] rounded-b-none border-border p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-modal sm:max-h-[calc(100dvh-3rem)] sm:rounded-[1.25rem] sm:p-7',
+              'glass premium-card relative flex max-h-[calc(100dvh-0.75rem)] w-full max-w-lg flex-col overflow-hidden rounded-t-[1.25rem] rounded-b-none border-border shadow-modal sm:max-h-[calc(100dvh-3rem)] sm:rounded-[1.25rem]',
               className,
             )}
             initial={reduceMotion ? false : { opacity: 0, y: 22, scale: 0.965 }}
@@ -92,18 +92,21 @@ export function Modal({ open, onClose, title, children, className }: ModalProps)
             exit={{ opacity: 0, y: 12, scale: 0.98 }}
             transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
           >
-            <div className="mb-4 flex items-center justify-between gap-4">
-              {title && <h3 id={titleId} className="font-display text-xl font-semibold tracking-tight text-ink">{title}</h3>}
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close"
-                className="ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-transparent text-ink-dim transition hover:border-border hover:bg-bg-soft hover:text-ink"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            {/* The scrolling part is inside the card, so its faded edges never touch the card itself. */}
+            <div className="min-h-0 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-7">
+              <div className="mb-4 flex items-center justify-between gap-4">
+                {title && <h3 id={titleId} className="font-display text-xl font-semibold tracking-tight text-ink">{title}</h3>}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close"
+                  className="ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-transparent text-ink-dim transition hover:border-border hover:bg-bg-soft hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {children}
             </div>
-            {children}
           </motion.div>
         </div>
       )}

@@ -5,6 +5,7 @@ import { GlassCard } from '@/components/GlassCard'
 import { Modal } from '@/components/Modal'
 import { Pagination } from '@/components/Pagination'
 import { del, get, post, put } from '@/lib/api'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 import { BASE, Field, Flash, errorText, type FlashMessage, type Page } from './shared'
 
 interface QueueRow {
@@ -147,7 +148,7 @@ export function QueuesPanel() {
         <p className="mb-6 text-sm text-ink-dim">Archive “{archiving?.location}”? It is left out of every check until restored from “Show archived queues”.</p>
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           <Button variant="secondary" onClick={() => setArchiving(null)}>Cancel</Button>
-          <Button variant="danger" loading={busy === `row-${archiving?.id}`} onClick={() => void archive()}>Archive</Button>
+          <HoldToConfirmButton loading={busy === `row-${archiving?.id}`} onConfirm={() => void archive()}>Archive</HoldToConfirmButton>
         </div>
       </Modal>
     </GlassCard>

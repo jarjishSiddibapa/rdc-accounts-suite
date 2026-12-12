@@ -15,19 +15,24 @@ function PinkHeart() {
 
 /** "Made with (heart) by Jarjish", plus "& First Last, First Last" when the app has collaborators. A first name
  *  and last name are kept on one line together. */
-export function CreditLine({ collaborator }: { collaborator?: string | null }) {
+export function CreditLine({ collaborator, signed }: { collaborator?: string | null; signed?: boolean }) {
   const names = collaboratorNames(collaborator)
-  return (
-    <span>
+    return (
+    <span className={signed ? 'signed' : undefined}>
       Made with
       <PinkHeart />
       by Jarjish
       {names.map((name, index) => (
         <span key={`${name}-${index}`}>
           {index === 0 ? ' & ' : ', '}
-          <span className="inline-block">{name}</span>
+                    <span className="inline-block">{name}</span>
         </span>
       ))}
+      {signed && (
+        <svg className="sign-stroke" viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true">
+          <path pathLength={1} d="M2 8C30 3 62 10 96 6.5S150 2 168 6c8 2 4 6-3 4-9-3 6-8 33-7" />
+        </svg>
+      )}
     </span>
   )
 }

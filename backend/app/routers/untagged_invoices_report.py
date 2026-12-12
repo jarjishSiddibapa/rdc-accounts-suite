@@ -34,8 +34,6 @@ router = APIRouter(
     dependencies=[Depends(require_app_access("untagged-invoices-report"))],
 )
 
-# several mail schedules; only administrators change them, anyone with the application previews and sends
-router.include_router(make_schedules_router("untagged-invoices-report", auto_mail.run_preview_job, admin_only=True))
 
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -197,3 +195,17 @@ def delete_accounts_incharge(key: str, db: Session = Depends(get_db),
     if not mapping_store.delete_accounts_incharge(db, key):
         raise HTTPException(status_code=404, detail="Location not found")
     return {"ok": True}
+
+
+def _add_mapping_routes(one: APIRouter) -> None:
+    """The mapping tables under /schedules/{id} too, so a value found missing while previewing a schedule's mail
+    can be mapped on the spot."""
+    one.get("/mappings/locations")(list_locations)
+    one.post("/mappings/locations")(add_location)
+    one.get("/mappings/accounts-incharge")(list_accounts_incharge)
+    one.post("/mappings/accounts-incharge")(add_accounts_incharge)
+
+
+# several mail schedules; only administrators change them, anyone with the application previews and sends
+router.include_router(make_schedules_router(
+    "untagged-invoices-report", auto_mail.run_preview_job, admin_only=True, add_schedule_routes=_add_mapping_routes))

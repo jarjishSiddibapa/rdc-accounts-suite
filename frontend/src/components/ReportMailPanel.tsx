@@ -11,6 +11,7 @@ import { usePagination } from '@/hooks/usePagination'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { ApiError, apiUrl, get, post } from '@/lib/api'
 import { formatIndianDate } from '@/lib/regional'
+import { MailPreviewHeading } from '@/components/PostageStamp'
 
 interface Defaults {
   to: string[]
@@ -665,7 +666,7 @@ export function ReportMailPanel({
           )}
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-sm font-medium text-ink-dim">Email preview</span>
+            <MailPreviewHeading />
             <iframe
               title="Email body preview"
               srcDoc={first.html_body}

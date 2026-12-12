@@ -154,11 +154,12 @@ export default function Login() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, ease }}
         >
-          <LogoMark className="h-10 w-10" tileClassName="fill-accent-2" />
+          <LogoMark className="h-10 w-10" />
           <span className="font-display text-base font-semibold tracking-[-0.01em]">RDC Accounts Suite</span>
         </motion.div>
 
         <div className="pointer-events-none relative mt-auto [container-type:inline-size]">
+          {/* The logo is drawn for black on white, so it stands on its own light card. */}
           <h1 className="font-display [font-size:min(12.2cqi,7.25rem)] leading-[0.96] font-semibold tracking-[-0.045em]">
             {['Every workflow.', 'One workspace.'].map((line, index) => (
               <span key={line} className="block overflow-hidden pb-[0.08em]">
@@ -322,7 +323,7 @@ export default function Login() {
         </motion.div>
 
         <p className="pt-10 text-xs font-medium text-ink-faint">
-          RDC Accounts Suite. <CreditLine />
+          RDC Accounts Suite. <CreditLine signed />
         </p>
       </section>
     </main>

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, Download, FileSpreadsheet, FileText, RefreshCw, RotateCcw, Search, Upload, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { CheckCircle2, Download, FileSpreadsheet, FileText, RefreshCw, RotateCcw, Search, X } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { LoadingNotice } from '@/components/LoadingNotice'
+import { salesReceipt } from '@/lib/receipts'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { DatePicker } from '@/components/TemporalPicker'
 import { apiUrl, get, post, postForm } from '@/lib/api'
@@ -16,6 +17,7 @@ import { Field, Step, message } from './hsbc/parts'
 import { CustomerNames } from './sales-invoices/CustomerNames'
 import { Pictures } from './sales-invoices/Pictures'
 import { PreviewPanel } from './sales-invoices/PreviewPanel'
+import { FileDropzone } from '@/components/FileDropzone'
 
 interface JobResponse { status: JobStatus; progress: number; phase: string; result: RunResult | null; error: string | null }
 
@@ -54,7 +56,6 @@ export default function SalesInvoices() {
   const [result, setResult] = useState<RunResult | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
 
   const loadStatus = useCallback(async () => {
     try {
@@ -101,7 +102,6 @@ export default function SalesInvoices() {
       setListError(message(err, 'The list could not be read.'))
     } finally {
       setListBusy(false)
-      if (fileInput.current) fileInput.current.value = ''
     }
   }
 
@@ -195,12 +195,8 @@ export default function SalesInvoices() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <input ref={fileInput} type="file" accept=".xlsx,.xlsm,.xlsb" className="sr-only" aria-label="Invoice list (Excel)"
-              onChange={(e) => void chooseList(e.target.files?.[0])} />
-            <Button variant="secondary" icon={<Upload className="h-4 w-4" />} loading={listBusy} disabled={active}
-              onClick={() => fileInput.current?.click()}>
-              Choose an Excel list
-            </Button>
+            <FileDropzone compact className="w-full" accept=".xlsx,.xlsm,.xlsb" inputLabel="Invoice list (Excel)" busy={listBusy} disabled={active}
+              label="Drop an Excel list here, or click to choose it" onFilesSelected={(files) => void chooseList(files[0])} />
             <a className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline"
               href={apiUrl(`${BASE}/template`)} download>
               <FileSpreadsheet className="h-4 w-4" />Download input format
@@ -325,6 +321,7 @@ export default function SalesInvoices() {
             </div>
             <ProgressPanel
               jobId={jobId}
+              receipt={salesReceipt(start, end, list?.count)}
               poller={pollRun}
               onDone={(next) => { setResult(next ?? null); setStarting(false) }}
               onError={(msg) => { setRunError(msg); setStarting(false) }}

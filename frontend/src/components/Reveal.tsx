@@ -63,7 +63,7 @@ export function RevealGroup({
         className={cn(className)}
         initial={reduceMotion ? false : 'hidden'}
         whileInView="show"
-        viewport={{ once: true, amount: 0.08 }}
+        viewport={{ once: true, amount: 'some' }}
         variants={{
           hidden: {},
           show: { transition: { staggerChildren: stagger, delayChildren: 0.04 } },

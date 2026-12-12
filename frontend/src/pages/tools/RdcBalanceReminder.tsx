@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle, ChevronDown, ChevronRight, ClipboardPaste, Eye, FileArchive, FileSpreadsheet,
-  FileText, FlaskConical, FolderOpen, Save, Search, Send, Trash2, Users, X,
+  FileText, FlaskConical, FolderOpen, Save, Search, Send, Users, X,
 } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
@@ -21,6 +21,8 @@ import { ApiError, apiUrl, del, get, post } from '@/lib/api'
 import { formatIndianDate, formatIndianNumber, getIndianDateInputValue } from '@/lib/regional'
 import { segmentClass } from '@/utils/segment'
 import { cn } from '@/utils/cn'
+import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
+import { PostageStamp } from '@/components/PostageStamp'
 
 const BASE = '/tools/rdc-balance-reminder'
 const FIXED_CC_KEY = 'rdc-balance-reminder.fixed-cc'
@@ -400,7 +402,7 @@ export default function RdcBalanceReminder() {
   }
 
   async function removeList(list: SavedList) {
-    if (!window.confirm(`Delete the saved list "${list.name}"?`)) return
+    
     try {
       await del(`${BASE}/lists/${list.id}`)
       await loadLists()
@@ -513,11 +515,8 @@ export default function RdcBalanceReminder() {
                       placeholder="Extra Cc for this one (optional)"
                       onChange={(e) => setPicks((current) => current.map((p) => (pickId(p) === pickId(pick) ? { ...p, cc: e.target.value } : p)))}
                       className={cn('field-control sm:w-80', badEmails(pick.cc).length > 0 && 'border-red-500')} />
-                    <button type="button" disabled={busy} aria-label={`Remove ${pick.label}`}
-                      onClick={() => setPicks((current) => current.filter((p) => pickId(p) !== pickId(pick)))}
-                      className="self-end rounded-lg p-2 text-ink-faint hover:text-red-500 sm:self-auto">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <HoldToConfirmButton size="sm" className="self-end sm:self-auto" disabled={busy} label={`Remove ${pick.label}`}
+                      onConfirm={() => setPicks((current) => current.filter((p) => pickId(p) !== pickId(pick)))} />
                   </li>
                 ))}
               </ul>
@@ -799,7 +798,10 @@ export default function RdcBalanceReminder() {
       <Modal open={mail !== null} onClose={() => setMail(null)} title="The mail" className="max-w-5xl">
         {mail && (
           <div className="flex flex-col gap-2 text-sm text-ink">
-            <p><b>Subject:</b> {mail.subject}</p>
+            <div className="flex items-start justify-between gap-3">
+              <p className="min-w-0 break-words"><b>Subject:</b> {mail.subject}</p>
+              <PostageStamp />
+            </div>
             <p className="break-words text-xs text-ink-dim"><b>To:</b> {editOf(mail.group).to || 'none'}</p>
             <p className="break-words text-xs text-ink-dim"><b>Cc:</b> {editOf(mail.group).cc || 'none'}</p>
             <iframe title="Mail preview" sandbox="" srcDoc={mail.html} className="h-[60vh] w-full rounded-xl border border-border bg-white" />
@@ -838,10 +840,7 @@ export default function RdcBalanceReminder() {
                   <span className="block truncate font-semibold text-ink">{list.name}</span>
                   <span className="text-xs text-ink-faint">{list.entries.length} picks</span>
                 </button>
-                <button type="button" aria-label={`Delete ${list.name}`} className="rounded-lg p-2 text-ink-faint hover:text-red-500"
-                  onClick={() => void removeList(list)}>
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                <HoldToConfirmButton size="sm" label={`Delete the saved list ${list.name}`} onConfirm={() => void removeList(list)} />
               </li>
             ))}
           </ul>

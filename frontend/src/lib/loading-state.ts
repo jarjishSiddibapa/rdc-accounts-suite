@@ -1,5 +1,3 @@
-export const GLOBAL_LOADING_MESSAGE = 'One sec… pretending this is very complicated 😎'
-
 type Listener = () => void
 
 let pendingRequests = 0

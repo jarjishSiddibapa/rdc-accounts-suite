@@ -1,0 +1,6 @@
+import{c as r,r as n,j as e}from"./index-D9qsSlnb.js";import{M as d}from"./Modal-B1B2JCqw.js";import{B as m}from"./Button-CFMEBeyS.js";/**
+ * @license lucide-react v0.469.0 - ISC
+ *
+ * This source code is licensed under the ISC license.
+ * See the LICENSE file in the root directory of this source tree.
+ */const x=r("Clock",[["circle",{cx:"12",cy:"12",r:"10",key:"1mglay"}],["polyline",{points:"12 6 12 12 16 14",key:"68esgv"}]]),a=60;function h({open:t,onStayLoggedIn:s}){const[c,i]=n.useState(a);return n.useEffect(()=>{if(!t)return;i(a);const l=window.setInterval(()=>{i(o=>Math.max(0,o-1))},1e3);return()=>window.clearInterval(l)},[t]),e.jsx(d,{open:t,onClose:s,title:"You’re about to be signed out",children:e.jsxs("div",{className:"flex flex-col gap-4",children:[e.jsxs("p",{className:"flex items-center gap-2 text-sm text-ink-dim",children:[e.jsx(x,{className:"h-4 w-4 shrink-0 text-accent"}),"Due to inactivity, you’ll be automatically logged out in"," ",e.jsxs("span",{className:"font-semibold text-ink",children:[c,"s"]}),"."]}),e.jsx("p",{className:"text-sm text-ink-dim",children:"Click below or interact with the page to stay signed in."}),e.jsx(m,{onClick:s,className:"self-end",children:"Stay signed in"})]})})}export{h as IdleWarningModal};

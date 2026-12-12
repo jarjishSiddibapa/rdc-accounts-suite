@@ -4,6 +4,7 @@ import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
+import { gstReceipt } from '@/lib/receipts'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { ApiError, apiUrl, get, post } from '@/lib/api'
 import { formatIndianNumber } from '@/lib/regional'
@@ -130,6 +131,7 @@ export default function GstInvoiceAdder() {
 
             <ProgressPanel
               jobId={jobId}
+              receipt={gstReceipt}
               poller={pollEnrichJob}
               onDone={(next) => {
                 setResult(next ?? null)

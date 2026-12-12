@@ -409,9 +409,8 @@ Suite-wide frontend API errors follow the same role-aware presentation through
 `frontend/src/lib/error-visibility.ts`: authenticated administrators see the
 technical response, while regular and unauthenticated users see only the fixed
 public message. Render failures are handled the same way by `AppErrorBoundary`.
-Loading states use the shared `LoadingNotice` and the exact copy
-`One sec… pretending this is very complicated 😎`; background-job phases remain
-visible as secondary detail. Do not reintroduce page-specific “Loading…” copy or
+Loading states use the shared `LoadingNotice`: the logo animation
+with the word "Loading" under it, and no other caption. Background-job phases, time and percentage stay visible. Do not reintroduce page-specific “Loading…” copy or
 display raw job/API failures directly to regular users.
 
 Trial Balance's two-step upload flow stores owner/expiry metadata in MySQL and

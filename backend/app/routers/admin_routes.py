@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth, security, system_mailer
+from app.services import mapping_alerts
 from app.database import get_db
 from app.models import Application, SystemEmailSettings, User
 from app.permissions import (
@@ -500,6 +501,36 @@ def put_no_reply_email(body: SystemEmailBody, db: Session = Depends(get_db)):
 @router.post("/no-reply-email/test", dependencies=[Depends(auth.require_admin)])
 def test_no_reply_email(body: SmtpTestBody, db: Session = Depends(get_db)):
     return _test_email_account(db, system_mailer.NO_REPLY_ACCOUNT_ID, body)
+
+
+class AlertPeople(BaseModel):
+    to: list[str] = Field(default_factory=list, max_length=100)
+    cc: list[str] = Field(default_factory=list, max_length=100)
+
+
+class MappingAlertsBody(BaseModel):
+    default: AlertPeople
+    # app key -> its own people, or null for the suite-wide list
+    applications: dict[str, AlertPeople | None] = Field(default_factory=dict)
+
+
+@router.get("/mapping-alerts", dependencies=[Depends(auth.require_admin)])
+def get_mapping_alerts(db: Session = Depends(get_db)):
+    """Who is mailed when a scheduled mail finds values with no mapping."""
+    return mapping_alerts.view(db)
+
+
+@router.put("/mapping-alerts")
+def put_mapping_alerts(body: MappingAlertsBody, db: Session = Depends(get_db),
+                       admin: User = Depends(auth.require_admin)):
+    try:
+        return mapping_alerts.save(
+            db, body.default.model_dump(),
+            {key: people.model_dump() if people else None for key, people in body.applications.items()},
+            admin.email)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/report-recipients", dependencies=[Depends(auth.require_admin)])
