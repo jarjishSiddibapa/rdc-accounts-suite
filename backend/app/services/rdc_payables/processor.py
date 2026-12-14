@@ -16,6 +16,7 @@ from xlsxwriter.utility import xl_rowcol_to_cell
 
 from . import mapping_store
 from app.services.report_progress import row_progress_reporter
+from app.services.xlsx_formulas import column_ref, mixed_case, sum_ifs, text as formula_text
 
 # ── Public constants ──────────────────────────────────────────────────────────
 
@@ -755,7 +756,7 @@ def process_report(columns, data_rows, cutoff_year, cutoff_month,
 # Excel output
 # ---------------------------------------------------------------------------
 
-def to_excel_bytes(df, missing_codes=None, progress_cb=None):
+def to_excel_bytes(df, missing_codes=None, progress_cb=None, reporting_ref_date=None):
     """
     Write the report DataFrame to xlsx bytes with rich formatting.
 
@@ -764,6 +765,9 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
     1. "Main"               – pivot by Transaction Type × Aging Bucket
     2. "Summary"            – main transformed data (all entries)
     3. "Mapping Not Found"  – (optional) vendor site codes with no mapping
+
+    Figures worked out from the rows are Excel formulas over "Summary": every pivot cell (SUMIFS) and, when
+    ``reporting_ref_date`` is given, each row's Aging Bucket.
 
     This runs on the calling thread, not the CPU process pool - unlike
     the other tools' writers, RDC Payables is left alone by that pool
@@ -792,7 +796,7 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
     def _write_sheet(ws, columns, rows_iter, col_widths,
                      date_col_indices=(), num_col_indices=(),
                      hidden_col_indices=(), subtotal_col_index=None,
-                     subtotal_value=None, parsed_dates=None, parsed_amounts=None):
+                     subtotal_value=None, parsed_dates=None, parsed_amounts=None, row_formulas=None):
         """Write the sheet body with appropriate cell formats.
 
         Normally: header row at 0, data starting at row 1.
@@ -839,11 +843,14 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
 
         parsed_dates   = parsed_dates or {}
         parsed_amounts = parsed_amounts or {}
+        row_formulas   = row_formulas or {}       # {column: formula for a sheet row}; the value is its result
 
         for pos, row in enumerate(rows):
             r = data_row_start + pos
             for c, val in enumerate(row):
-                if c in date_col_indices:
+                if c in row_formulas:
+                    ws.write_formula(r, c, row_formulas[c](r), cell_fmt, val)
+                elif c in date_col_indices:
                     # Reuse the value already parsed once up front (each
                     # date/amount column would otherwise be re-parsed from
                     # its original string here, on top of every earlier
@@ -961,6 +968,20 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
         outstanding_subtotal = sum(
             v for v in _parsed_amounts[outstanding_col_idx] if v is not None)
 
+    # Aging Bucket as a formula over the row's own invoice date: the same "30 days back from the end of the
+    # reporting month" that process_report applied.
+    row_formulas = {}
+    invoice_date_idx = next((ci for ci, col in enumerate(cols) if col.strip().lower() == "invoice date"), None)
+    if reporting_ref_date and invoice_date_idx in date_col_indices and "Aging Bucket" in cols:
+        month_end = f"DATE({reporting_ref_date.year},{reporting_ref_date.month},{reporting_ref_date.day})"
+
+        def _bucket_formula(r):
+            invoiced = xl_rowcol_to_cell(r, invoice_date_idx)
+            return (f'=IF(ISNUMBER({invoiced}),IF({month_end}-{invoiced}<31,{formula_text(LE30)},{formula_text(GT30)}),'
+                    f'{formula_text(GT30)})')
+
+        row_formulas[cols.index("Aging Bucket")] = _bucket_formula
+
     header_row, data_row_start = _write_sheet(ws_main, cols,
                  (tuple(row) for row in df.itertuples(index=False)),
                  col_widths,
@@ -970,7 +991,8 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
                  subtotal_col_index=outstanding_col_idx,
                  subtotal_value=outstanding_subtotal,
                  parsed_dates=_parsed_dates,
-                 parsed_amounts=_parsed_amounts)
+                 parsed_amounts=_parsed_amounts,
+                 row_formulas=row_formulas)
     ws_main.autofilter(header_row, 0, max(header_row, data_row_start + len(df) - 1), len(cols) - 1)
 
     # Zoomed out a bit so the tightened widths above comfortably fit every
@@ -1105,12 +1127,23 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
             ws_piv.write_formula(row_i, col_i, f"=SUBTOTAL(9,{cell_range})",
                                   sub_dsh_fmt if value == 0.0 else sub_num_fmt, value)
 
-        def _piv_write(ws_p, row_i, col_i, value, fmt_nonzero=num_fmt_p, fmt_dash=dash_fmt_p):
-            """Write a numeric pivot cell; replace exactly-zero with '-'."""
-            if value == 0.0:
-                ws_p.write(row_i, col_i, "-", fmt_dash)
-            else:
-                ws_p.write_number(row_i, col_i, value, fmt_nonzero)
+        # the Summary columns the pivot cells add up
+        def _summary_column(index):
+            return column_ref("Summary", index + 1, data_row_start + 1, data_row_start + len(df))
+
+        amounts_ref = _summary_column(outstanding_col_idx)
+        group_names = ("Region", "Accounts Incharge", "Transaction Type", "Aging Bucket")
+        group_refs = [_summary_column(cols.index(name)) for name in group_names]
+        # COUNTIFS and SUMIFS ignore capitals: two names that differ only in those need the exact comparison
+        exact = any(mixed_case(df[name].dropna().unique()) for name in group_names[:3])
+
+        def _piv_write(ws_p, row_i, col_i, value, criteria):
+            """A pivot cell: the sum of the Summary rows it stands for. Zero shows as "-"."""
+            formula = sum_ifs(amounts_ref, list(zip(group_refs, criteria)), exact)
+            nil = round(value, 2) == 0
+            # to the paisa, so amounts that cancel out are a true zero and not 0.0000000001
+            ws_p.write_formula(row_i, col_i, f"=ROUND({formula[1:]},2)",
+                               dash_fmt_p if nil else num_fmt_p, 0 if nil else value)
 
         def _piv_write_sum(ws_p, row_i, col_i, value, cell_refs, fmt_nonzero, fmt_dash):
             """Write a data-row total as a live =SUM(...) over the row's own
@@ -1192,8 +1225,8 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None):
             c = 3
             le30_cols, gt30_cols = [], []
             for tx in TX_ORDER:
-                _piv_write(ws_piv, ri, c,     d[(tx, LE30)])
-                _piv_write(ws_piv, ri, c + 1, d[(tx, GT30)])
+                _piv_write(ws_piv, ri, c,     d[(tx, LE30)], (region, incharge, tx, LE30))
+                _piv_write(ws_piv, ri, c + 1, d[(tx, GT30)], (region, incharge, tx, GT30))
                 le30_cols.append(xl_rowcol_to_cell(ri, c))
                 gt30_cols.append(xl_rowcol_to_cell(ri, c + 1))
                 c += 2

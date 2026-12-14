@@ -890,7 +890,9 @@ class RegistrationTests(unittest.TestCase):
             one = f"/api/tools/{key}/schedules/{{schedule_id}}"
             for suffix in ("/mail/preview", "/mail/confirm-send", "/mail/defaults", "/auto-mail", "/auto-mail/log"):
                 self.assertIn(one + suffix, paths)
-            for gone in (f"/api/tools/{key}/auto-mail", f"/api/tools/{key}/mail/preview", one + "/auto-mail/send-now"):
+            for suffix in ("/mail/preview", "/mail/confirm-send", "/mail/defaults", "/mail/log"):
+                self.assertIn(f"/api/tools/{key}{suffix}", paths)        # "Send by hand", without a schedule
+            for gone in (f"/api/tools/{key}/auto-mail", one + "/auto-mail/send-now"):
                 self.assertNotIn(gone, paths)       # the one way to send now is the preview, then confirm
 
 

@@ -47,7 +47,7 @@ EARLIEST = date(2000, 1, 1)
 
 # the columns a copy of a schedule starts with
 _COPIED = ("ageing", "unapplied", "untagged", "as_on_mode", "as_on_date", "period_mode", "period_from", "period_to",
-           "month_mode", "month_value",
+           "month_mode", "month_value", "erp_from", "po_organization",
            "to_list", "cc_list", "sender_user_id",
            "send_mode", "send_days", "send_month_days", "send_time", "send_times", "send_times_enabled",
            "send_every_hours", "send_every_start", "subject_template", "intro_template", "signature",
@@ -255,7 +255,7 @@ def last_month_of(today: date) -> str:
     return _month_of(today.replace(day=1) - timedelta(days=1))
 
 
-def resolve_month(mode: str, value: str | None, today: date) -> str:
+def resolve_month(mode: str, value: str | None, today: date, cutoff: bool = False) -> str:
     """The month (YYYY-MM) a run on ``today`` is of: this month, the month before, or the one that was picked
     (never a month still to come)."""
     if mode == MONTH_CURRENT:
@@ -264,23 +264,25 @@ def resolve_month(mode: str, value: str | None, today: date) -> str:
         return last_month_of(today)
     if mode == MONTH_PICK:
         if not value or not _MONTH_RE.fullmatch(str(value)):
-            raise ScheduleError("Pick the month the cashflow is of.")
+            raise ScheduleError("Pick the cut-off month." if cutoff else "Pick the month the cashflow is of.")
         if str(value) < EARLIEST_MONTH:
             raise ScheduleError("That month is too far back.")
         if str(value) > _month_of(today):
-            raise ScheduleError("The cashflow of a month that has not started yet cannot be mailed.")
+            raise ScheduleError("The cut-off month cannot be in the future." if cutoff
+                                else "The cashflow of a month that has not started yet cannot be mailed.")
         return str(value)
     raise ScheduleError("Choose this month, last month, or a month to pick.")
 
 
-def check_month(mode: str, value: str | None, today: date) -> None:
+def check_month(mode: str, value: str | None, today: date, cutoff: bool = False) -> None:
     """Refuse a month choice that cannot be run (a bad choice, no month, a month still to come)."""
-    resolve_month(mode, value, today)
+    resolve_month(mode, value, today, cutoff)
 
 
 def month_for_run(row: MailSchedule, today: date | None = None) -> str:
     """The month (YYYY-MM) a run of this schedule is of; ScheduleError when the schedule's choice cannot be run."""
-    return resolve_month(row.month_mode or MONTH_CURRENT, row.month_value, today or today_ist())
+    return resolve_month(row.month_mode or MONTH_CURRENT, row.month_value, today or today_ist(),
+                         mail.SPECS[row.app_key].month_cutoff)
 
 
 def month_view(row: MailSchedule, today: date | None = None) -> dict:
@@ -288,7 +290,7 @@ def month_view(row: MailSchedule, today: date | None = None) -> dict:
     today = today or today_ist()
     mode = row.month_mode if row.month_mode in MONTH_MODES else MONTH_CURRENT
     try:
-        resolved, problem = resolve_month(mode, row.month_value, today), None
+        resolved, problem = resolve_month(mode, row.month_value, today, mail.SPECS[row.app_key].month_cutoff), None
     except ScheduleError as exc:
         resolved, problem = None, str(exc)
     return {
@@ -301,15 +303,55 @@ def month_view(row: MailSchedule, today: date | None = None) -> dict:
     }
 
 
+# ── how far back the ERP is read (Unaccounted / MRN / Expense PO) ──────────
+
+def erp_source_view(row: MailSchedule) -> dict:
+    return {
+        "from": row.erp_from.isoformat() if row.erp_from else None,      # None: chosen from the cut-off month
+        "po_organization": row.po_organization or "",                    # "": every organization
+        "today": today_ist().isoformat(),
+    }
+
+
+def _checked_erp_source(data: dict, today: date) -> dict:
+    out: dict = {}
+    mode = data.get("erp_from_mode")
+    if mode is not None:
+        picked = data.get("erp_from")
+        if isinstance(picked, str):
+            try:
+                picked = date.fromisoformat(picked) if picked else None
+            except ValueError as exc:
+                raise ScheduleError("Pick the date the data starts from.") from exc
+        if mode == "auto":
+            picked = None
+        elif mode != "date":
+            raise ScheduleError("Choose the automatic start date, or pick one.")
+        elif picked is None:
+            raise ScheduleError("Pick the date the data starts from.")
+        elif picked > today:
+            raise ScheduleError("The data cannot start in the future.")
+        elif today - picked > timedelta(days=1100):
+            raise ScheduleError("Choose a start date within the last three years.")
+        out["erp_from"] = picked
+    if data.get("po_organization") is not None:
+        organization = str(data["po_organization"]).strip()
+        if len(organization) > 240:
+            raise ScheduleError("That organization name is too long.")
+        out["po_organization"] = organization or None
+    return out
+
+
 # ── the choices a schedule makes about its content ──────────────────────────
 
-def reports_selected(row: MailSchedule) -> tuple[str, ...]:
-    """The Debtors Reports a schedule sends, in the mail's order (all three when none is ticked)."""
-    from app.services.debtors_mailer import report_choice
+# a schedule's report ticks, in the order of its application's report_choices (three at most)
+_REPORT_COLUMNS = ("ageing", "unapplied", "untagged")
 
-    flags = {report_choice.AGEING: row.ageing, report_choice.UNAPPLIED: row.unapplied,
-             report_choice.UNTAGGED: row.untagged}
-    return tuple(key for key in report_choice.ALL_REPORTS if flags[key]) or report_choice.ALL_REPORTS
+
+def reports_selected(row: MailSchedule) -> tuple[str, ...]:
+    """The reports a schedule sends, in the mail's order (all of them when none is ticked)."""
+    keys = tuple(key for key, _ in mail.SPECS[row.app_key].report_choices)
+    return tuple(key for key, column in zip(keys, _REPORT_COLUMNS) if getattr(row, column)) or keys
 
 
 def _checked_reports(spec: mail.MailSpec, wanted) -> list[str]:
@@ -349,9 +391,11 @@ def checked_content(spec: mail.MailSpec, data: dict, today: date | None = None) 
     if spec.month and data.get("month_mode") is not None:
         mode = str(data["month_mode"])
         value = data.get("month_value") or None
-        check_month(mode, value, today)
+        check_month(mode, value, today, spec.month_cutoff)
         out["month_mode"] = mode
         out["month_value"] = str(value) if mode == MONTH_PICK else None
+    if spec.erp_source:
+        out.update(_checked_erp_source(data, today))
     if spec.report_choices and data.get("reports") is not None:
         out["reports"] = _checked_reports(spec, data["reports"])
     return out
@@ -371,10 +415,13 @@ def apply_content(row: MailSchedule, content: dict) -> None:
         row.month_mode = content["month_mode"]
         if content["month_value"] is not None:          # the picked month is kept when the person switches rule
             row.month_value = content["month_value"]
+    for column in ("erp_from", "po_organization"):
+        if column in content:
+            setattr(row, column, content[column])
     if "reports" in content:
-        from app.services.debtors_mailer import report_choice
-
-        row.ageing, row.unapplied, row.untagged = (key in content["reports"] for key in report_choice.ALL_REPORTS)
+        keys = [key for key, _ in mail.SPECS[row.app_key].report_choices]
+        for index, column in enumerate(_REPORT_COLUMNS):
+            setattr(row, column, index < len(keys) and keys[index] in content["reports"])
 
 
 # ── creating, renaming, copying, deleting ───────────────────────────────────
@@ -460,7 +507,8 @@ def summary(db: Session, row: MailSchedule) -> dict:
         "reports": list(reports_selected(row)) if spec.report_choices else None,
         "as_on": as_on_view(row) if spec.as_on else None,
         "period": period_view(row) if spec.period else None,
-        "month": month_view(row) if spec.month else None,
+        "month": {**month_view(row), "cutoff": spec.month_cutoff} if spec.month else None,
+        "erp_source": erp_source_view(row) if spec.erp_source else None,
         "to_count": len(view["to"]),
         "cc_count": len(view["cc"]),
     }
@@ -475,6 +523,7 @@ def list_view(db: Session, app_key: str) -> dict:
         "has_as_on": spec.as_on,
         "has_period": spec.period,
         "has_month": spec.month,
+        "month_is_cutoff": spec.month_cutoff,
     }
 
 
@@ -509,16 +558,41 @@ def validate_overrides(app_key: str, reports, as_on_mode: str | None, as_on_date
     return out or None
 
 
-def run_options(schedule_id: int, today: date | None = None, overrides: dict | None = None) -> dict:
+BY_HAND = "Sent by hand"
+
+
+def blank_row(app_key: str) -> MailSchedule:
+    """What a mail sent by hand, with no schedule behind it, starts from: every choice at its plain value (as the
+    ERP is now, the automatic days, every report). It is never saved."""
+    return MailSchedule(app_key=app_key, name=BY_HAND, as_on_mode=AS_ON_TODAY, period_mode=PERIOD_AUTO,
+                        month_mode=MONTH_CURRENT, ageing=True, unapplied=True, untagged=True)
+
+
+def choices_view(app_key: str) -> dict:
+    """The choices of a mail sent by hand, in the shape the schedule list uses for a schedule's."""
+    spec = mail.SPECS[app_key]
+    row = blank_row(app_key)
+    return {
+        "reports": list(reports_selected(row)) if spec.report_choices else None,
+        "report_labels": dict(spec.report_choices) or None,
+        "as_on": as_on_view(row) if spec.as_on else None,
+        "period": period_view(row) if spec.period else None,
+        "month": {**month_view(row), "cutoff": spec.month_cutoff} if spec.month else None,
+    }
+
+
+def run_options(schedule_id: int | None, today: date | None = None, overrides: dict | None = None,
+                app_key: str | None = None) -> dict:
     """Read fresh when a run starts: the schedule's name, the date for the ERP and (Debtors Reports) the reports.
     ``overrides``: the one-off changes of a mail sent by hand (see validate_overrides); they win over what the
-    schedule has saved."""
+    schedule has saved. ``schedule_id`` None: a mail sent by hand without a schedule, of the application
+    ``app_key``."""
     from app.database import SessionLocal
 
     today = today or today_ist()
     db = SessionLocal()
     try:
-        row = require_id(db, schedule_id)
+        row = blank_row(app_key) if schedule_id is None else require_id(db, schedule_id)
         spec = mail.SPECS[row.app_key]
         overrides = overrides or {}
         if "as_on_mode" in overrides:
@@ -550,8 +624,10 @@ def run_options(schedule_id: int, today: date | None = None, overrides: dict | N
                 month_mode, month_value = overrides["month_mode"], overrides.get("month_value")
             else:
                 month_mode, month_value = row.month_mode or MONTH_CURRENT, row.month_value
-            options["month"] = resolve_month(month_mode, month_value, today)
+            options["month"] = resolve_month(month_mode, month_value, today, spec.month_cutoff)
             options["month_mode"] = month_mode
+        if spec.erp_source:
+            options["erp_source"] = {"erp_from": row.erp_from, "po_organization": row.po_organization}
         if spec.report_choices:
             options["reports"] = tuple(overrides["reports"]) if overrides.get("reports") else reports_selected(row)
         return options
@@ -559,7 +635,7 @@ def run_options(schedule_id: int, today: date | None = None, overrides: dict | N
         db.close()
 
 
-def scheduled_build(build, schedule_id: int, overrides: dict | None = None):
+def scheduled_build(build, schedule_id: int | None, overrides: dict | None = None, app_key: str | None = None):
     """An application's builder for one of its schedules: the date (and reports) the schedule is set to are read
     fresh when the run starts and handed to ``build`` in the snapshot as ``as_on`` (a date, or None for as it is
     now) and ``reports``. The run's detail records the schedule and the as-on rule used."""
@@ -567,7 +643,7 @@ def scheduled_build(build, schedule_id: int, overrides: dict | None = None):
 
     def build_schedule(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPayload:
         try:
-            options = run_options(schedule_id, overrides=overrides)
+            options = run_options(schedule_id, overrides=overrides, app_key=app_key)
         except ScheduleError as exc:
             raise JobUserError(str(exc)) from exc
         extra = {"as_on": options["as_on"]}
@@ -577,6 +653,7 @@ def scheduled_build(build, schedule_id: int, overrides: dict | None = None):
             extra["period"] = options["period"]
         if options["has_month"]:
             extra["month"] = options["month"]
+        extra.update(options.get("erp_source", {}))
         payload = build({**snapshot, **extra}, progress_cb, cancel_event)
         payload.detail["schedule"] = options["schedule_name"]
         if options["has_as_on"]:
@@ -610,7 +687,8 @@ def migrate_legacy(db: Session, app_key: str, name: str | None = None) -> MailSc
         send_when_unmapped=spec.send_unmapped_default, to_list="[]", cc_list="[]", created_at=datetime.utcnow(),
         updated_at=datetime.utcnow(),
     )
-    people = get_report_recipient_defaults(db, app_key)
+    # an application that never had that mail has nothing to bring across (and no recipients to look up)
+    people = get_report_recipient_defaults(db, app_key) if legacy is not None else {"to": [], "cc": []}
     if legacy is not None and not legacy.is_deleted and (
             legacy.enabled or people["to"] or people["cc"] or legacy.last_run_at):
         row.to_list, row.cc_list = json.dumps(people["to"]), json.dumps(people["cc"])

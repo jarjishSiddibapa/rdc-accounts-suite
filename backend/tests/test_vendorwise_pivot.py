@@ -26,6 +26,7 @@ in actual Excel, confirms no repair prompt, and confirms a live refresh
 reaches the exact same numbers already shown, proving the cache and the
 pre-written grid genuinely agree.
 """
+import gc
 import os
 import re
 import tempfile
@@ -197,7 +198,9 @@ class VendorwisePivotRealExcelRoundTripTests(unittest.TestCase):
             xl.CalculateFull()
             after = ws.Range(full_ref).Value
 
-            wb.Save()  # raises if Excel considers the result invalid
+            save = wb.Save  # raises if Excel considers the result invalid; late binding runs it on this read
+            if callable(save):
+                save()
             return before, after
         finally:
             try:
@@ -208,6 +211,9 @@ class VendorwisePivotRealExcelRoundTripTests(unittest.TestCase):
                 xl.Quit()
             except Exception:
                 pass
+            # Excel only exits once every object taken from it is let go, and COM must not be shut down before that.
+            wb = ws = pivots = pt = used = save = xl = None
+            gc.collect()
             pythoncom.CoUninitialize()
 
     def test_opens_without_repair_and_refresh_matches_the_pre_written_grid(self):

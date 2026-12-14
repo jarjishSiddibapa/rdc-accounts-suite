@@ -292,20 +292,33 @@ def _styles(styles_xml: bytes) -> tuple[bytes, int]:
 # ---------------------------------------------------------------------------
 
 _TOKEN = re.compile(
-    r"\s*(?:(?P<num>\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)"
-    r"|(?P<func>[A-Za-z][A-Za-z0-9_.]*)\s*\("
-    r"|(?P<ref>\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?)"
-    r"|(?P<op>[-+*/(),]))"
+    r"""\s*(?:(?P<num>\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)"""
+    r"""|(?P<str>"(?:[^"]|"")*")"""
+    r"""|(?P<func>[A-Za-z][A-Za-z0-9_.]*)\s*\("""
+    r"""|(?P<ref>(?:(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?)"""
+    r"""|(?P<op><>|<=|>=|[-+*/(),<>=&]))"""
 )
 _CELL = re.compile(r"(\$?)([A-Za-z]{1,3})(\$?)(\d+)")
 
+_BINARY = {"+": b"\x03", "-": b"\x04", "*": b"\x05", "/": b"\x06", "&": b"\x08",
+           "<": b"\x09", "<=": b"\x0a", "=": b"\x0b", ">=": b"\x0c", ">": b"\x0d", "<>": b"\x0e"}
+_COMPARISONS = ("<", "<=", "=", ">=", ">", "<>")
+
 # name -> (function number, fewest args, most args, argument classes, fixed args)
-# a class is "V" (value) or "R" (reference); the last one repeats
+# a class is "V" (value), "R" (reference) or "A" (array); the last one repeats. "|" starts a group that repeats as
+# a whole: SUMIFS takes one range and then (range, criterion) pairs.
 _FUNCTIONS = {
     "ROUND": (27, 2, 2, "VV", True),
     "ABS": (24, 1, 1, "V", True),
     "SUM": (4, 1, 255, "R", False),
     "SUBTOTAL": (344, 2, 255, "VR", False),
+    "DATE": (65, 3, 3, "VVV", True),
+    "IF": (1, 2, 3, "VRR", False),
+    "ISNUMBER": (128, 1, 1, "V", True),
+    "EXACT": (117, 2, 2, "VV", True),
+    "SUMPRODUCT": (228, 1, 255, "A", False),
+    "COUNTIFS": (481, 2, 254, "|RV", False),
+    "SUMIFS": (482, 3, 255, "R|RV", False),
 }
 
 
@@ -316,7 +329,15 @@ def _column_index(letters: str) -> int:
     return number - 1
 
 
-def _parse_formula(text: str):
+def _argument_class(classes: str, index: int) -> str:
+    head, bar, group = classes.partition("|")
+    if not bar:
+        return head[min(index, len(head) - 1)]
+    return head[index] if index < len(head) else group[(index - len(head)) % len(group)]
+
+
+def _parse_formula(text: str, sheets: dict | None = None):
+    """The formula as a tree. ``sheets`` is {sheet name in lower case: position} for references to other sheets."""
     tokens = []
     position = 0
     text = text.strip()
@@ -325,7 +346,7 @@ def _parse_formula(text: str):
         if not match:
             raise Unsupported(f"formula {text!r}")
         position = match.end()
-        for kind in ("num", "func", "ref", "op"):
+        for kind in ("num", "str", "func", "ref", "op"):
             if match.group(kind) is not None:
                 tokens.append((kind, match.group(kind)))
                 break
@@ -339,17 +360,23 @@ def _parse_formula(text: str):
         index += 1
         return tokens[index - 1]
 
-    def expression():
-        node = term()
-        while peek() in (("op", "+"), ("op", "-")):
-            node = ("bin", take()[1], node, term())
+    def chain(operators, part):
+        node = part()
+        while peek()[0] == "op" and peek()[1] in operators:
+            node = ("bin", take()[1], node, part())
         return node
 
+    def expression():
+        return chain(_COMPARISONS, joined)
+
+    def joined():
+        return chain(("&",), added)
+
+    def added():
+        return chain(("+", "-"), term)
+
     def term():
-        node = unary()
-        while peek() in (("op", "*"), ("op", "/")):
-            node = ("bin", take()[1], node, unary())
-        return node
+        return chain(("*", "/"), unary)
 
     def unary():
         if peek() == ("op", "-"):
@@ -367,8 +394,10 @@ def _parse_formula(text: str):
         take()
         if kind == "num":
             return ("num", float(value))
+        if kind == "str":
+            return ("str", value[1:-1].replace('""', '"'))
         if kind == "ref":
-            return _reference(value)
+            return _reference(value, sheets)
         if kind == "func":
             name = value.upper()
             if name not in _FUNCTIONS:
@@ -398,7 +427,15 @@ def _parse_formula(text: str):
     return tree
 
 
-def _reference(text: str):
+def _reference(text: str, sheets: dict | None = None):
+    sheet = None
+    if "!" in text:
+        name, _, text = text.rpartition("!")
+        if name.startswith("'"):
+            name = name[1:-1].replace("''", "'")
+        sheet = (sheets or {}).get(name.casefold())
+        if sheet is None:
+            raise Unsupported("reference to an unknown sheet")
     cells = _CELL.findall(text)
     parts = []
     for col_abs, letters, row_abs, digits in cells:
@@ -406,44 +443,80 @@ def _reference(text: str):
         if not (0 <= col < _MAX_COLS and 0 <= row < _MAX_ROWS):
             raise Unsupported("reference out of range")
         parts.append((row, col, not col_abs, not row_abs))
-    if len(parts) == 1:
-        return ("ref", *parts[0])
-    return ("area", parts[0], parts[1])
+    node = ("ref", *parts[0]) if len(parts) == 1 else ("area", parts[0], parts[1])
+    return node if sheet is None else ("other", sheet, node)
 
 
 def _colfield(col: int, col_relative: bool, row_relative: bool) -> int:
     return col | (0x4000 if col_relative else 0) | (0x8000 if row_relative else 0)
 
 
+_CLASS_BITS = {"R": 0x20, "V": 0x40, "A": 0x60}
+
+
 def _compile(node, klass: str) -> bytes:
+    """The tree as tokens. ``klass`` is what the surrounding function wants: a value, a reference or an array.
+    Everything inside an array argument (SUMPRODUCT) stays array, or Excel would take one cell of each range."""
     kind = node[0]
+    inner = "A" if klass == "A" else "V"
     if kind == "num":
         value = node[1]
         if value == int(value) and 0 <= value <= 65535 and not (value == 0 and math.copysign(1, value) < 0):
             return b"\x1e" + struct.pack("<H", int(value))
         return b"\x1f" + struct.pack("<d", value)
-    if kind == "ref":
-        _, row, col, col_rel, row_rel = node
-        return bytes((0x44 if klass == "V" else 0x24,)) + struct.pack("<IH", row, _colfield(col, col_rel, row_rel))
-    if kind == "area":
+    if kind == "str":
+        encoded = node[1].encode("utf-16-le")
+        if len(encoded) // 2 > 255:
+            raise Unsupported("long text in a formula")
+        return b"\x17" + struct.pack("<H", len(encoded) // 2) + encoded
+    if kind in ("ref", "area", "other"):
+        sheet = b""
+        if kind == "other":
+            sheet, node = struct.pack("<H", node[1]), node[2]
+        base = _CLASS_BITS[klass]
+        if node[0] == "ref":
+            _, row, col, col_rel, row_rel = node
+            return bytes((base + (0x1A if sheet else 0x04),)) + sheet + struct.pack("<IH", row, _colfield(col, col_rel, row_rel))
         (row1, col1, c1_rel, r1_rel), (row2, col2, c2_rel, r2_rel) = node[1], node[2]
-        return bytes((0x45 if klass == "V" else 0x25,)) + struct.pack(
+        return bytes((base + (0x1B if sheet else 0x05),)) + sheet + struct.pack(
             "<IIHH", min(row1, row2), max(row1, row2),
             _colfield(min(col1, col2), c1_rel, r1_rel), _colfield(max(col1, col2), c2_rel, r2_rel),
         )
     if kind == "neg":
-        return _compile(node[1], "V") + b"\x13"
+        return _compile(node[1], inner) + b"\x13"
     if kind == "paren":
         return _compile(node[1], klass) + b"\x15"
     if kind == "bin":
-        return _compile(node[2], "V") + _compile(node[3], "V") + {"+": b"\x03", "-": b"\x04", "*": b"\x05", "/": b"\x06"}[node[1]]
+        return _compile(node[2], inner) + _compile(node[3], inner) + _BINARY[node[1]]
     if kind == "call":
         number, _, _, classes, fixed = _FUNCTIONS[node[1]]
-        body = b"".join(_compile(arg, classes[min(i, len(classes) - 1)]) for i, arg in enumerate(node[2]))
+        parts = []
+        for i, arg in enumerate(node[2]):
+            wanted = _argument_class(classes, i)
+            parts.append(_compile(arg, "A" if klass == "A" and wanted == "V" else wanted))
+        body = b"".join(parts)
+        token = _CLASS_BITS["A" if klass == "A" else "V"]
         if fixed:
-            return body + b"\x41" + struct.pack("<H", number)
-        return body + b"\x42" + bytes((len(node[2]),)) + struct.pack("<H", number)
+            return body + bytes((token + 0x01,)) + struct.pack("<H", number)
+        return body + bytes((token + 0x02, len(node[2]))) + struct.pack("<H", number)
     raise Unsupported("formula")
+
+
+_WORKED_OUT = ("ROUND", "ABS", "SUM", "SUBTOTAL")
+
+
+def _can_work_out(node) -> bool:
+    """Whether ``_evaluate`` knows everything in the formula; otherwise the .xlsx's own stored value is used."""
+    kind = node[0]
+    if kind in ("num", "ref", "area"):
+        return True
+    if kind in ("paren", "neg"):
+        return _can_work_out(node[1])
+    if kind == "bin":
+        return node[1] in "+-*/" and _can_work_out(node[2]) and _can_work_out(node[3])
+    if kind == "call":
+        return node[1] in _WORKED_OUT and all(_can_work_out(arg) for arg in node[2])
+    return False
 
 
 class _Err:
@@ -614,6 +687,7 @@ class _SheetReader:
         self.known: dict[tuple[int, int], object] = {}
         self.remembering = True
         self.formulas: dict[str, tuple] = {}
+        self.sheet_positions: dict[str, int] = {}          # for formulas that refer to another sheet
         self.margins = _MARGINS
         self.row = -1
         self.row_attrs: dict = {}
@@ -803,13 +877,26 @@ class _SheetReader:
                 raise Unsupported("empty formula")
             entry = self.formulas.get(key)
             if entry is None:
-                tree = _parse_formula(key)
-                entry = self.formulas[key] = (tree, _compile(tree, "V"))
-            tree, tokens = entry
-            result = _evaluate(tree, self.known) if self.remembering else 0.0
+                tree = _parse_formula(key, self.sheet_positions)
+                entry = self.formulas[key] = (tree, _compile(tree, "V"), _can_work_out(tree))
+            tree, tokens, can_work_out = entry
+            if can_work_out and self.remembering:
+                result = _evaluate(tree, self.known)
+            elif kind == "n" and value_text:
+                result = float(value_text)                      # the figure the .xlsx already holds
+            elif kind == "e" and value_text in _ERRORS:
+                result = _Err(value_text)
+            elif kind == "str" and value_text is not None:
+                result = _unescape(value_text)                  # a formula whose result is text
+            elif can_work_out:
+                result = 0.0
+            else:
+                raise Unsupported("formula without a stored result")
             formula = struct.pack("<I", len(tokens)) + tokens + struct.pack("<I", 0)
             if isinstance(result, _Err):
                 self.cells.append(_record(11, head + bytes((_ERRORS[result.name],)) + b"\x00\x00" + formula))
+            elif isinstance(result, str):
+                self.cells.append(_record(8, head + _wide(result) + b"\x00\x00" + formula))
             else:
                 self.cells.append(_record(9, head + struct.pack("<d", result) + b"\x00\x00" + formula))
             stored = result
@@ -1210,6 +1297,7 @@ def _convert(source: Path, destination: Path) -> None:
             for (sheet, part, _), path in zip(sheets, sheet_files):
                 with tempfile.TemporaryFile(dir=str(destination.parent)) as body:
                     reader = _SheetReader(sheet, strings, shared, style_count, body)
+                    reader.sheet_positions = {other.name.casefold(): i for i, (other, _, _) in enumerate(sheets)}
                     parser = ET.XMLParser(target=reader)
                     with archive.open(part) as stream:
                         _feed_sheet(stream, reader, parser)

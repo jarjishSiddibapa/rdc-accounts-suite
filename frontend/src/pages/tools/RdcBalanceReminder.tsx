@@ -26,6 +26,13 @@ import { PostageStamp } from '@/components/PostageStamp'
 
 const BASE = '/tools/rdc-balance-reminder'
 const FIXED_CC_KEY = 'rdc-balance-reminder.fixed-cc'
+const TEST_TO_KEY = 'rdc-balance-reminder.test-to'
+const TEST_CC_KEY = 'rdc-balance-reminder.test-cc'
+const MAX_TEST_MAILS = 10   // the server's limit too
+
+const stored = (key: string) => {
+  try { return window.localStorage.getItem(key) ?? '' } catch { return '' }
+}
 
 interface CustomerHit {
   code: string
@@ -105,6 +112,7 @@ interface ReportRow {
   name: string
   code: string
   to: string[]
+  cc: string[]
   status: 'sent' | 'failed' | 'skipped'
   detail: string
 }
@@ -167,9 +175,7 @@ export default function RdcBalanceReminder() {
 
   // ── options ──
   const [asOn, setAsOn] = useState(today)
-  const [fixedCc, setFixedCc] = useState(() => {
-    try { return window.localStorage.getItem(FIXED_CC_KEY) ?? '' } catch { return '' }
-  })
+  const [fixedCc, setFixedCc] = useState(() => stored(FIXED_CC_KEY))
   const [split, setSplit] = useState<'group' | 'customer'>('group')
   const [attach, setAttach] = useState<'both' | 'group'>('both')
 
@@ -193,6 +199,11 @@ export default function RdcBalanceReminder() {
   const [sentPreview, setSentPreview] = useState<string | null>(null)
   const [historyKey, setHistoryKey] = useState(0)
 
+  // ── test mode: always off when the page opens, so it is only ever on because someone just switched it on ──
+  const [testMode, setTestMode] = useState(false)
+  const [testTo, setTestTo] = useState(() => stored(TEST_TO_KEY))
+  const [testCc, setTestCc] = useState(() => stored(TEST_CC_KEY))
+
   // ── saved lists and pasted codes ──
   const [lists, setLists] = useState<SavedList[]>([])
   const [listName, setListName] = useState('')
@@ -215,8 +226,12 @@ export default function RdcBalanceReminder() {
   }, [loadLists])
 
   useEffect(() => {
-    try { window.localStorage.setItem(FIXED_CC_KEY, fixedCc) } catch { /* private mode */ }
-  }, [fixedCc])
+    try {
+      window.localStorage.setItem(FIXED_CC_KEY, fixedCc)
+      window.localStorage.setItem(TEST_TO_KEY, testTo)
+      window.localStorage.setItem(TEST_CC_KEY, testCc)
+    } catch { /* private mode */ }
+  }, [fixedCc, testTo, testCc])
 
   useEffect(() => {
     if (debounced.length < 2) { setResults(null); setSearching(false); return }
@@ -321,17 +336,30 @@ export default function RdcBalanceReminder() {
   const blocked = toSend.filter((g) => editProblem(g))
   const alreadySent = preview !== null && sentPreview === preview.jobId
   const allShownTicked = shown.length > 0 && shown.every((g) => ticked.has(g.id))
+  // an empty test To means the signed-in sender's own address
+  const testRecipients = {
+    to: splitEmails(testTo).length ? splitEmails(testTo) : [fromEmail],
+    cc: splitEmails(testCc),
+  }
+  const testBad = [...badEmails(testTo), ...badEmails(testCc)]
 
-  async function send(test?: Group) {
+  // In test mode, and from "Test to me", only /send-test is called, which never reads a customer's address.
+  async function send(only?: Group) {
     if (!preview) return
+    const test = testMode || Boolean(only)
+    const groups = only ? [only] : toSend
     setConfirming(false)
     setError(null)
     setSendResult(null)
     setSending(true)
     try {
-      const data = await post<{ job_id: string }>(`${BASE}/${test ? 'send-test' : 'send'}`, {
-        job_id: preview.jobId, selections: (test ? [test] : toSend).map(selectionOf),
-      })
+      const data = test
+        ? await post<{ job_id: string }>(`${BASE}/send-test`, {
+          job_id: preview.jobId,
+          selections: groups.map((g) => ({ id: g.id })),
+          ...(testMode ? testRecipients : { to: [fromEmail], cc: [] }),
+        })
+        : await post<{ job_id: string }>(`${BASE}/send`, { job_id: preview.jobId, selections: groups.map(selectionOf) })
       if (!test) setSentPreview(preview.jobId)
       setMail(null)
       setSendJob(data.job_id)
@@ -622,6 +650,41 @@ export default function RdcBalanceReminder() {
               <p className="text-sm text-ink-faint">Nothing is open for the picked customers on this date.</p>
             ) : (
               <>
+                <div className={cn('flex flex-col gap-3 rounded-xl border p-3',
+                  testMode ? 'border-amber-500/60 bg-amber-500/10' : 'border-border/60')}>
+                  <label className="flex items-start gap-2 text-sm text-ink">
+                    <input type="checkbox" className="mt-1" checked={testMode} disabled={sending}
+                      onChange={(e) => setTestMode(e.target.checked)} />
+                    <span>
+                      <span className="flex items-center gap-1 font-semibold"><FlaskConical className="h-4 w-4" /> Test mode</span>
+                      <span className="block text-xs text-ink-faint">
+                        Mail only the test addresses below. Customers and salespeople are not mailed.
+                      </span>
+                    </span>
+                  </label>
+                  {testMode && (
+                    <>
+                      <div className="grid gap-3 lg:grid-cols-2">
+                        {([['Test To', testTo, setTestTo, fromEmail], ['Test Cc', testCc, setTestCc, 'optional']] as const).map(
+                          ([label, value, set, hint]) => (
+                            <label key={label} className="flex flex-col gap-1 text-xs font-semibold text-ink">
+                              {label}
+                              <input value={value} disabled={sending} placeholder={hint} onChange={(e) => set(e.target.value)}
+                                className={cn('field-control font-normal', badEmails(value).length > 0 && 'border-red-500')} />
+                            </label>
+                          ))}
+                      </div>
+                      {testBad.length > 0 && <p className="text-xs text-red-500">Not a valid e-mail address: {testBad.join(', ')}</p>}
+                      <p className="text-xs text-ink-faint">
+                        The mails are the ones the customers would get, with [TEST] before the subject. Up to {MAX_TEST_MAILS} at
+                        a time, and the preview can still be sent afterwards. An empty Test To means {fromEmail || 'your own address'}.
+                      </p>
+                      {toSend.length > MAX_TEST_MAILS && (
+                        <p className="text-sm text-red-500">{toSend.length} are ticked. Tick up to {MAX_TEST_MAILS} for a test.</p>
+                      )}
+                    </>
+                  )}
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} disabled={sending}
                     onClick={() => download(`/runs/${preview.jobId}/excel`)}>Excel</Button>
@@ -630,13 +693,14 @@ export default function RdcBalanceReminder() {
                     PDFs (zip){ticked.size && ticked.size < preview.groups.length ? `: ${ticked.size} ticked` : ''}
                   </Button>
                   <Button icon={<Send className="h-4 w-4" />} loading={sending}
-                    disabled={!emailReady || stale || alreadySent || !toSend.length || blocked.length > 0}
+                    disabled={!emailReady || stale || sending || !toSend.length
+                      || (testMode ? testBad.length > 0 || toSend.length > MAX_TEST_MAILS : alreadySent || blocked.length > 0)}
                     onClick={() => setConfirming(true)}>
-                    Send {toSend.length} mail{toSend.length === 1 ? '' : 's'}
+                    Send {toSend.length} {testMode ? 'test ' : ''}mail{toSend.length === 1 ? '' : 's'}
                   </Button>
                 </div>
-                {alreadySent && !sending && <p className="text-xs text-ink-faint">This preview has been sent. Build a new preview to send again.</p>}
-                {blocked.length > 0 && (
+                {!testMode && alreadySent && !sending && <p className="text-xs text-ink-faint">This preview has been sent. Build a new preview to send again.</p>}
+                {!testMode && blocked.length > 0 && (
                   <p className="text-sm text-red-500">
                     Fix or untick {blocked.length} before sending: {blocked.slice(0, 3).map((g) => g.name).join(', ')}{blocked.length > 3 ? ' ...' : ''}
                   </p>
@@ -665,7 +729,9 @@ export default function RdcBalanceReminder() {
                   <div className="subpanel flex flex-col gap-2 p-4 text-sm">
                     <p className="font-semibold text-ink">
                       {sendResult.test ? 'Test mail: ' : ''}{sendResult.sent} sent, {sendResult.failed} failed, {sendResult.skipped} not tried
-                      {sendResult.test && sendResult.sent > 0 ? ` (to ${fromEmail} only)` : ''}
+                      {sendResult.test && sendResult.sent > 0 && sendResult.report[0]
+                        ? ` (to ${sendResult.report[0].to.join(', ')}${sendResult.report[0].cc.length ? `, Cc ${sendResult.report[0].cc.join(', ')}` : ''} only)`
+                        : ''}
                     </p>
                     <ul className="max-h-60 overflow-y-auto">
                       {sendResult.report.map((row) => (
@@ -734,6 +800,7 @@ export default function RdcBalanceReminder() {
                           <div className="mt-3 grid grid-cols-1 items-start gap-4 sm:pl-7 lg:grid-cols-[minmax(0,1fr)_360px]">
                           <div className="flex min-w-0 flex-col gap-3">
                             {group.warnings.map((w) => <p key={w} className="text-xs text-amber-600">{w}</p>)}
+                            {testMode && <p className="text-xs text-amber-600">Test mode is on: the To and Cc below are not used.</p>}
                             {(['to', 'cc'] as const).map((field) => (
                               <label key={field} className="flex flex-col gap-1 text-xs font-semibold text-ink">
                                 {field === 'to' ? 'To' : 'Cc'}
@@ -749,9 +816,9 @@ export default function RdcBalanceReminder() {
                                 Statement PDF
                               </Button>
                               <Button variant="ghost" icon={<FlaskConical className="h-4 w-4" />}
-                                disabled={!emailReady || stale || sending || Boolean(problem)}
-                                title={`Sends this reminder to ${fromEmail} only, marked [TEST]`}
-                                onClick={() => void send(group)}>Test to me</Button>
+                                disabled={!emailReady || stale || sending || (testMode && testBad.length > 0)}
+                                title={`Sends this reminder to ${testMode ? testRecipients.to.join(', ') : fromEmail} only, marked [TEST]`}
+                                onClick={() => void send(group)}>{testMode ? 'Test this one' : 'Test to me'}</Button>
                             </div>
                           </div>
                           <StatementPage
@@ -777,8 +844,19 @@ export default function RdcBalanceReminder() {
         <SendHistoryCard baseUrl={BASE} refreshKey={historyKey} />
       </div>
 
-      <Modal open={confirming} onClose={() => setConfirming(false)} title="Send the reminders?">
+      <Modal open={confirming} onClose={() => setConfirming(false)} title={testMode ? 'Send the test mails?' : 'Send the reminders?'}>
         <div className="flex flex-col gap-3 text-sm text-ink">
+          {testMode ? (
+            <>
+              <p><b>{toSend.length}</b> test mail{toSend.length === 1 ? '' : 's'} will go from <b>{fromEmail}</b>. Customers and salespeople are not mailed.</p>
+              <p className="break-words"><b>To:</b> {testRecipients.to.join(', ')}</p>
+              <p className="break-words"><b>Cc:</b> {testRecipients.cc.join(', ') || 'none'}</p>
+              <ul className="max-h-48 overflow-y-auto text-xs text-ink-dim">
+                {toSend.map((g) => <li key={g.id}>{g.name}{g.customers === 1 && ` (${g.codes[0]})`}</li>)}
+              </ul>
+            </>
+          ) : (
+          <>
           <p>
             <b>{toSend.length}</b> mail{toSend.length === 1 ? '' : 's'} will go to customers from <b>{fromEmail}</b>, to{' '}
             {new Set(toSend.flatMap((g) => splitEmails(editOf(g).to))).size} To and{' '}
@@ -788,9 +866,11 @@ export default function RdcBalanceReminder() {
           <ul className="max-h-48 overflow-y-auto text-xs text-ink-dim">
             {toSend.map((g) => <li key={g.id}>{g.name}{g.customers === 1 && ` (${g.codes[0]})`}: {editOf(g).to}</li>)}
           </ul>
+          </>
+          )}
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="secondary" onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button icon={<Send className="h-4 w-4" />} onClick={() => void send()}>Send now</Button>
+            <Button icon={<Send className="h-4 w-4" />} onClick={() => void send()}>{testMode ? 'Send test' : 'Send now'}</Button>
           </div>
         </div>
       </Modal>
@@ -802,8 +882,8 @@ export default function RdcBalanceReminder() {
               <p className="min-w-0 break-words"><b>Subject:</b> {mail.subject}</p>
               <PostageStamp />
             </div>
-            <p className="break-words text-xs text-ink-dim"><b>To:</b> {editOf(mail.group).to || 'none'}</p>
-            <p className="break-words text-xs text-ink-dim"><b>Cc:</b> {editOf(mail.group).cc || 'none'}</p>
+            <p className="break-words text-xs text-ink-dim"><b>To:</b> {(testMode ? testRecipients.to.join(', ') : editOf(mail.group).to) || 'none'}</p>
+            <p className="break-words text-xs text-ink-dim"><b>Cc:</b> {(testMode ? testRecipients.cc.join(', ') : editOf(mail.group).cc) || 'none'}</p>
             <iframe title="Mail preview" sandbox="" srcDoc={mail.html} className="h-[60vh] w-full rounded-xl border border-border bg-white" />
           </div>
         )}

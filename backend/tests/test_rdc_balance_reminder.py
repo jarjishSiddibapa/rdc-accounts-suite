@@ -161,11 +161,27 @@ class SendTest(_Run):
         self.mail.assert_not_called()
         self.draw.assert_not_called()
 
-    def test_a_test_mail_reaches_only_the_sender(self):
-        runner.send(self.folder, self.data, [{"id": self.ids["Sample Group"]}], SENDER, test_to="me@example.com")
-        _, _, to, cc, subject, _, _ = self.mail.call_args.args
-        self.assertEqual((to, cc), (["me@example.com"], []))
-        self.assertTrue(subject.startswith("[TEST] "))
+    def test_a_test_run_writes_only_to_the_test_addresses(self):
+        # the selection still carries customer addresses, and Gamma Demo Co has no address of its own
+        report = runner.send(self.folder, self.data,
+                             [{"id": self.ids["Sample Group"], "to": ["alpha@example.com"], "cc": ["boss@example.com"]},
+                              {"id": self.ids["Gamma Demo Co"]}], SENDER,
+                             test={"to": ["me@example.com", "two@example.com"], "cc": ["ME@example.com", "c@example.com"]})
+        self.assertEqual([r["status"] for r in report], ["sent", "sent"])
+        for call in self.mail.call_args_list:
+            _, _, to, cc, subject, _, _ = call.args
+            self.assertEqual((to, cc), (["me@example.com", "two@example.com"], ["c@example.com"]))
+            self.assertTrue(subject.startswith("[TEST] "))
+
+    def test_a_test_run_is_refused_without_good_addresses_or_when_too_long(self):
+        one = [{"id": self.ids["Sample Group"]}]
+        for test in ({"to": []}, {"to": ["nobody"]}, {"to": ["me@example.com"], "cc": ["bad address"]}):
+            with self.assertRaises(ValueError):
+                runner.send(self.folder, self.data, one, SENDER, test=test)
+        with mock.patch.object(runner, "MAX_TEST_MAILS", 1), self.assertRaises(ValueError):
+            runner.send(self.folder, self.data, [*one, {"id": self.ids["Gamma Demo Co"]}], SENDER,
+                        test={"to": ["me@example.com"]})
+        self.mail.assert_not_called()
 
     def test_a_failed_drawing_sends_nothing(self):
         self.draw.side_effect = RuntimeError("no browser")
@@ -275,7 +291,7 @@ class RouterTest(_Run):
 
     def test_send_claims_the_preview_once(self):
         self.assertEqual(router.send(self.body, self.user), {"job_id": "job-2"})
-        self.assertFalse(self.submit.call_args.args[4])           # not a test send
+        self.assertIsNone(self.submit.call_args.args[4])          # not a test send
         self.claim.return_value = ("completed", None)
         with self.assertRaises(HTTPException) as refused:
             router.send(self.body, self.user)
@@ -283,9 +299,13 @@ class RouterTest(_Run):
         self.assertEqual(self.submit.call_count, 1)
 
     def test_a_test_send_does_not_use_up_the_preview(self):
-        router.send_test(self.body, self.user)
+        body = router.TestSendBody(job_id="job-1", selections=self.body.selections, to=["me@example.com"])
+        router.send_test(body, self.user)
         self.claim.assert_not_called()
-        self.assertTrue(self.submit.call_args.args[4])
+        self.assertEqual(self.submit.call_args.args[4], {"to": ["me@example.com"], "cc": []})
+        with self.assertRaises(HTTPException) as refused:
+            router.send_test(router.TestSendBody(job_id="job-1", selections=self.body.selections), self.user)
+        self.assertEqual(refused.exception.status_code, 400)
 
     def test_a_wrong_address_is_refused_before_the_claim(self):
         body = router.SendBody(job_id="job-1", selections=[{"id": self.body.selections[0].id, "to": ["nobody"]}])

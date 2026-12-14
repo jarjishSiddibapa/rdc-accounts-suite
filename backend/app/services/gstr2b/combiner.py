@@ -176,8 +176,8 @@ def _coerce_date_columns(df: pd.DataFrame) -> pd.DataFrame:
     Bill of entry date, Filing Date) into text. They are written as real Excel dates instead, so they
     sort, filter and calculate as dates.
 
-    Column-wide, as for the amounts: if even one non-blank value of a date column cannot be read as a
-    date the whole column is left as it came, rather than risk blanking a malformed cell."""
+    Cell by cell: every value that is a date becomes one, and a value that is not (a note such as 'TBD')
+    stays exactly as it came, so nothing is blanked."""
     for col in df.columns:
         if "date" not in str(col).lower():
             continue
@@ -186,8 +186,7 @@ def _coerce_date_columns(df: pd.DataFrame) -> pd.DataFrame:
         if not non_blank.any():
             continue
         parsed = {value: _read_date(str(value)) for value in series[non_blank].unique()}
-        if any(day is None for day in parsed.values()):
-            continue
+        parsed = {value: value if day is None else day for value, day in parsed.items()}
         df[col] = series.astype(object)
         df.loc[non_blank, col] = series[non_blank].map(parsed)
     return df

@@ -263,6 +263,7 @@ def _run_process_job(input_path: str, output_path: str,
         add_log("INFO", "Generating Excel output...")
         xlsx_bytes = processor.to_excel_bytes(
             df, missing_codes if missing_codes else None, progress_cb=progress_cb,
+            reporting_ref_date=reporting_ref_date,
         )
         Path(output_path).write_bytes(xlsx_bytes)
     finally:

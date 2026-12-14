@@ -9,6 +9,7 @@ moving without any new plumbing.
 """
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -256,8 +257,8 @@ class DateColumnsAreRealDatesTests(unittest.TestCase):
             self.assertIsNone(ws.cell(3, filing).value)
             self.assertEqual(ws.cell(2, headers.index("Invoice number") + 1).value, "INV/0")   # other text untouched
 
-    def test_a_date_column_with_a_value_that_is_no_date_is_left_as_it_came(self):
+    def test_a_value_that_is_no_date_stays_as_it_came_and_the_others_are_dates(self):
         with tempfile.TemporaryDirectory() as directory:
             ws, headers = self._combine(directory, ["17-10-2025", "TBD"], ["14-11-2025", "14-11-2025"])
             invoice = headers.index("Invoice date") + 1
-            self.assertEqual([ws.cell(r, invoice).value for r in (2, 3)], ["17-10-2025", "TBD"])
+            self.assertEqual([ws.cell(r, invoice).value for r in (2, 3)], [datetime(2025, 10, 17), "TBD"])

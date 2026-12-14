@@ -66,15 +66,15 @@ def _job_zip(run_name: str, group_ids: list[int], progress_cb=None) -> dict:
     return {"status": "file", "run": run_name, "file": name}
 
 
-def _job_send(user_id: int, run_name: str, selections: list[dict], test_only: bool, progress_cb=None) -> dict:
+def _job_send(user_id: int, run_name: str, selections: list[dict], test: Optional[dict] = None,
+              progress_cb=None) -> dict:
     settings = mailer_shared.get_email_settings(user_id)
     if not settings.get("configured"):
         raise JobUserError("Your email sender is no longer configured. Update Settings and try again.")
     folder = runner.run_dir(run_name)
     started = send_history.utcnow()
     try:
-        report = runner.send(folder, runner.load(folder), selections, settings, progress_cb,
-                             test_to=settings["email"] if test_only else None)
+        report = runner.send(folder, runner.load(folder), selections, settings, progress_cb, test=test)
     except ValueError as exc:
         raise JobUserError(str(exc)) from exc
     except Exception as exc:
@@ -82,9 +82,9 @@ def _job_send(user_id: int, run_name: str, selections: list[dict], test_only: bo
                             detail={"sent_from": settings["email"]})
         raise
     send_history.record_bulk(APP_KEY, user_id, started, report,
-                             {"sent_from": settings["email"], **({"test": True} if test_only else {})})
+                             {"sent_from": settings["email"], **({"test": True, "test_to": test} if test else {})})
     return {
-        "status": "sent", "test": test_only, "report": report,
+        "status": "sent", "test": bool(test), "report": report,
         **{state: sum(1 for r in report if r["status"] == state) for state in ("sent", "failed", "skipped")},
     }
 
@@ -272,13 +272,22 @@ class SendBody(BaseModel):
     selections: list[Selection] = Field(min_length=1, max_length=runner.MAX_CUSTOMERS)
 
 
-def _ready_to_send(body: SendBody, user_id: int) -> tuple[dict, list[dict]]:
+class TestSendBody(SendBody):
+    """``to`` and ``cc`` are the only addresses a test writes to; those on the selections are ignored."""
+    to: list[str] = Field(default_factory=list, max_length=20)
+    cc: list[str] = Field(default_factory=list, max_length=20)
+
+
+def _ready_to_send(body: SendBody, user_id: int, test: Optional[dict] = None) -> tuple[dict, list[dict]]:
     if not mailer_shared.get_email_settings(user_id).get("configured"):
         raise HTTPException(status_code=400, detail="You haven't set up your email sender yet. Go to Settings.")
     result, folder = _preview_of(body.job_id, user_id)
     selections = [s.model_dump() for s in body.selections]
     try:
-        runner.check_recipients(runner.load(folder), selections)
+        if test is None:
+            runner.check_recipients(runner.load(folder), selections)
+        else:
+            runner.check_test_recipients(runner.load(folder), selections, test)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result, selections
@@ -299,7 +308,7 @@ def send(body: SendBody, user=Depends(get_current_user)):
         raise HTTPException(status_code=404 if claim_state == "missing" else 409, detail=detail)
     succeeded = False
     try:
-        job_id = submit_job(_job_send, user.id, result["run"], selections, False, owner_id=user.id)
+        job_id = submit_job(_job_send, user.id, result["run"], selections, None, owner_id=user.id)
         succeeded = True
     finally:
         finish_job_action(body.job_id, owner_id=user.id, action="confirm-send", succeeded=succeeded)
@@ -307,12 +316,12 @@ def send(body: SendBody, user=Depends(get_current_user)):
 
 
 @router.post("/send-test")
-def send_test(body: SendBody, user=Depends(get_current_user)):
-    """One reminder to the user's own address only, to see it arrive before writing to anyone."""
-    if len(body.selections) != 1:
-        raise HTTPException(status_code=400, detail="A test is one reminder at a time.")
-    result, selections = _ready_to_send(body, user.id)
-    return {"job_id": submit_job(_job_send, user.id, result["run"], selections, True, owner_id=user.id)}
+def send_test(body: TestSendBody, user=Depends(get_current_user)):
+    """The ticked reminders to the typed test addresses only, to see them arrive before writing to anyone. It does
+    not use up the preview, so it can be repeated."""
+    test = {"to": body.to, "cc": body.cc}
+    result, selections = _ready_to_send(body, user.id, test)
+    return {"job_id": submit_job(_job_send, user.id, result["run"], selections, test, owner_id=user.id)}
 
 
 @router.get("/mail/log")

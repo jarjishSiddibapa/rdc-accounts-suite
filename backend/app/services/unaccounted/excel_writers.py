@@ -12,6 +12,8 @@ from .constants import MRN_SITE_COL, MRN_ANCHOR_COL
 from app.regional import format_indian_number, today_ist
 from app.services.report_progress import row_progress_reporter as _row_progress_reporter
 from app.services.xlsx_formula_cache import cache_formula_values, inject_cached_values
+from app.services.xlsx_formulas import (Compare, column_ref, columns_of, count_ifs, mixed_case,
+                                        reads_as_pattern, set_formula, sum_ifs)
 
 logger = logging.getLogger(__name__)
 
@@ -183,10 +185,24 @@ def _add_pivot_sheet(wb, df: "pd.DataFrame") -> None:
         if multi_month else None
     )
 
-    def _write_row_cell(ws, row, ci_off, col, value):
+    # Each count is a COUNTIFS over the Summary sheet: this location, incharge and accounting period.
+    data_sheet = wb["Summary"]
+    heads = columns_of(data_sheet)
+    last_row = data_sheet.max_row
+
+    def _column(name):
+        return column_ref("Summary", heads[name], 2, last_row) if name in heads else None
+
+    where, who, period = _column("Location"), _column("Accounts Incharge"), _column(PERIOD_COL)
+    exact = any(mixed_case(df[name].astype(str)) for name in ("Location", "Accounts Incharge") if name in df.columns)
+
+    def _write_row_cell(ws, row, ci_off, col, value, location, incharge):
         c = ws.cell(row=row, column=ci_off)
         if col == "__total__":
             c.value = f"=SUM({month_range.format(row=row)})"
+        elif where and who and period:
+            set_formula(c, count_ifs([(where, location), (who, incharge), (period, _period_value(col))], exact),
+                        int(value))
         else:
             c.value = int(value)
         c.font = plain
@@ -219,7 +235,7 @@ def _add_pivot_sheet(wb, df: "pd.DataFrame") -> None:
             ws.cell(row=current_row, column=2, value=incharge).font = plain
             ws.cell(row=current_row, column=2).alignment = Alignment(horizontal="center", vertical="center")
             for ci_off, col in enumerate(data_cols, 3):
-                _write_row_cell(ws, current_row, ci_off, col, loc_grp.iloc[0][col])
+                _write_row_cell(ws, current_row, ci_off, col, loc_grp.iloc[0][col], location, incharge)
             current_row += 1
         else:
             # Location header row
@@ -234,7 +250,8 @@ def _add_pivot_sheet(wb, df: "pd.DataFrame") -> None:
                 ws.cell(row=current_row, column=2, value=row_data["Accounts Incharge"]).font = plain
                 ws.cell(row=current_row, column=2).alignment = Alignment(horizontal="center", vertical="center")
                 for ci_off, col in enumerate(data_cols, 3):
-                    _write_row_cell(ws, current_row, ci_off, col, row_data[col])
+                    _write_row_cell(ws, current_row, ci_off, col, row_data[col], location,
+                                    row_data["Accounts Incharge"])
                 current_row += 1
             detail_end = current_row - 1
 
@@ -332,6 +349,34 @@ def _excel_date_lookup(series: "pd.Series") -> dict:
     return {value: _to_excel_date(value) for value in series.unique()}
 
 
+# The accounting period a row is counted under (the report's Period Name). It is usually the month of the GL Date,
+# but not always, so it is shown on the Summary sheet for the Main sheet's formulas to count by.
+PERIOD_COL = "Accounting Period"
+
+
+def _period_value(label):
+    """'Dec-26' as the 1st of that month (a real date); anything else as it is; blank as None."""
+    if label is None or str(label).strip().lower() in ("", "nan", "nat"):
+        return None
+    try:
+        return pd.to_datetime(str(label).strip(), format="%b-%y").date()
+    except (ValueError, TypeError):
+        return str(label)
+
+
+def _with_period_column(df: "pd.DataFrame") -> "pd.DataFrame":
+    """Return df with the Accounting Period as its last column, from the same source the Main sheet counts by."""
+    if "__month__" in df.columns:
+        labels = df["__month__"]
+    elif "GL Date" in df.columns:
+        labels = pd.to_datetime(df["GL Date"], dayfirst=True, errors="coerce").dt.strftime("%b-%y")
+    else:
+        return df
+    out = df.copy()
+    out[PERIOD_COL] = pd.Series([_period_value(v) for v in labels], index=out.index, dtype=object)
+    return out
+
+
 MONTH_YEAR_COL = "Month and Year"
 MONTH_YEAR_FMT = "mmm-yy"   # 1st of the month as a real date, shown as Jun-26
 _CREATION_DATE_NAMES = ("creation date", "created date", "creation_date")
@@ -370,6 +415,7 @@ def write_formatted_excel(df: "pd.DataFrame", path: str, progress_cb=None) -> No
     # Exclude the internal __month__ column from the data sheet
     cols   = [c for c in list(df.columns) if c != "__month__"]
     df     = _with_month_year_column(df, cols)
+    df     = _with_period_column(df)
     cols   = [c for c in list(df.columns) if c != "__month__"]
     n_cols = len(cols)
     n_rows = len(df)
@@ -423,6 +469,12 @@ def write_formatted_excel(df: "pd.DataFrame", path: str, progress_cb=None) -> No
                     )
                 except (ValueError, TypeError):
                     c.value = val
+            elif col_name == PERIOD_COL:
+                c.font      = txt_font
+                c.alignment = align_center
+                c.value     = val
+                if isinstance(val, _dt.date):
+                    c.number_format = MONTH_YEAR_FMT
             elif col_name == MONTH_YEAR_COL:
                 # A real Excel date (1st of the month) shown as Jun-26, so it
                 # sorts, filters and groups by month in Excel.
@@ -530,7 +582,14 @@ def write_formatted_excel(df: "pd.DataFrame", path: str, progress_cb=None) -> No
             c1.fill      = row_fill
             c1.alignment = warn_align_left
             c1.border    = sum_bdr
+            heads = columns_of(wb["Summary"])
+            area = {name: column_ref("Summary", heads[name], 2, wb["Summary"].max_row)
+                    for name in ("Location", "Supplier Site", "Invoice Number") if name in heads}
             c2 = ws2.cell(row=ri, column=2, value=int(row[1]))
+            if len(area) == 3:
+                set_formula(c2, count_ifs([(area["Location"], None), (area["Supplier Site"], row[0]),
+                                           (area["Invoice Number"], Compare("<>", None))],
+                                          mixed_case(df["Supplier Site"].astype(str))), int(row[1]))
             c2.font      = num_f
             c2.fill      = row_fill
             c2.alignment = warn_align_center
@@ -583,6 +642,11 @@ def write_formatted_excel(df: "pd.DataFrame", path: str, progress_cb=None) -> No
                         c.value     = val
                         c.font      = txt_f
                         c.alignment = warn_align_left
+                elif detail_cols[ci - 1] == "Invoice Date" and date_lookups.get("Invoice Date", {}).get(val) is not None:
+                    c.value         = date_lookups["Invoice Date"][val]   # a real Excel date, as on the Summary sheet
+                    c.number_format = DATE_FMT
+                    c.font          = txt_f
+                    c.alignment     = warn_align_left
                 else:
                     c.value     = val if val is not None else ""
                     c.font      = txt_f
@@ -692,6 +756,45 @@ def _add_po_pivot_sheet(wb, main_df) -> None:
         c.fill      = PatternFill("solid", fgColor=HDR_BG)
         c.alignment = CENTER
 
+    # Each PO is counted once per location, incharge and month. A column on the Summary sheet marks the first line
+    # of each such PO with 1 (the rest 0), and every figure below adds up that column.
+    data_sheet = wb["Summary"]
+    heads = columns_of(data_sheet)
+    last_row = data_sheet.max_row
+    mark = data_sheet.max_column + 1
+    keys = ['PO Number', 'Location', 'Accounts Incharge', 'Month']
+    first_line = (~main_df.duplicated(subset=keys)).astype(int).tolist()
+    exact = any(mixed_case(main_df[k].astype(str)) for k in keys)
+    # The marking formula takes its criteria straight from the cells, so * ? ~ there would not be matched as written.
+    exact_mark = exact or any(reads_as_pattern(main_df[k].astype(str)) for k in keys)
+    letters = [get_column_letter(heads[k]) for k in keys]
+    # ``&""`` keeps a blank cell matching blank cells: a bare reference to an empty cell means zero to COUNTIFS.
+    if exact_mark:
+        same_so_far = "SUMPRODUCT(" + "*".join(f"EXACT({c}$2:{c}{{row}},{c}{{row}})" for c in letters) + ")"
+    else:
+        same_so_far = "COUNTIFS(" + ",".join(f'{c}$2:{c}{{row}},{c}{{row}}&""' for c in letters) + ")"
+    heading = data_sheet.cell(1, mark, "PO Count")
+    heading._style = data_sheet.cell(1, mark - 1)._style
+    for offset, is_first in enumerate(first_line):
+        cell = data_sheet.cell(2 + offset, mark)
+        set_formula(cell, "=IF(" + same_so_far.format(row=2 + offset) + "=1,1,0)", is_first)
+        cell._style = data_sheet.cell(2 + offset, mark - 1)._style
+        cell.number_format = "0"
+    data_sheet.column_dimensions[get_column_letter(mark)].width = 11
+    data_sheet.auto_filter.ref = f"A1:{get_column_letter(mark)}1"
+    areas = {k: column_ref("Summary", heads[k], 2, last_row) for k in keys}
+    areas["PO Count"] = column_ref("Summary", mark, 2, last_row)
+
+    def _po_count(cell, location, incharge, month, value):
+        try:
+            first_day = pd.to_datetime(month, format="%b-%y").date()
+        except (ValueError, TypeError):
+            cell.value = value                          # not a month (a blank PO date): nothing to match it by
+            return
+        set_formula(cell, sum_ifs(areas["PO Count"], [(areas["Location"], location),
+                                                      (areas["Accounts Incharge"], incharge),
+                                                      (areas["Month"], first_day)], exact), value)
+
     # ── Data rows ─────────────────────────────────────────────────────────────
     cur_row = 2
     # Column range covering just the month columns, for each row's live
@@ -711,7 +814,8 @@ def _add_po_pivot_sheet(wb, main_df) -> None:
             ws.cell(row=cur_row, column=2).alignment = CENTER
             for ci, month in enumerate(month_cols, 3):
                 val = int(rd[month]) if month in rd.index else 0
-                c = ws.cell(row=cur_row, column=ci, value=val)
+                c = ws.cell(row=cur_row, column=ci)
+                _po_count(c, location, str(rd['Accounts Incharge']), month, val)
                 c.font = plain; c.alignment = CENTER; c.number_format = INDIAN_FMT
             c_gt = ws.cell(row=cur_row, column=N,
                            value=f"=SUM({month_range.format(row=cur_row)})")
@@ -736,7 +840,8 @@ def _add_po_pivot_sheet(wb, main_df) -> None:
                 ws.cell(row=cur_row, column=2).alignment = CENTER
                 for ci, month in enumerate(month_cols, 3):
                     val = int(rd[month]) if month in rd.index else 0
-                    c = ws.cell(row=cur_row, column=ci, value=val)
+                    c = ws.cell(row=cur_row, column=ci)
+                    _po_count(c, location, str(rd['Accounts Incharge']), month, val)
                     c.font = plain; c.alignment = CENTER; c.number_format = INDIAN_FMT
                 c_gt = ws.cell(row=cur_row, column=N,
                                value=f"=SUM({month_range.format(row=cur_row)})")
@@ -1434,6 +1539,10 @@ def _add_locationwise_pivot_sheet(wb, df: "pd.DataFrame") -> None:
     ctr_aln = Alignment(horizontal="center", vertical="center")
 
     data_start = 2
+    heads = columns_of(wb["Summary"])
+    summary_column = {name: column_ref("Summary", heads[name], 2, wb["Summary"].max_row)
+                      for name in ("Location", "Accounts Incharge", MRN_ANCHOR_COL)}
+    exact = any(mixed_case(df[name].astype(str)) for name in ("Location", "Accounts Incharge", MRN_ANCHOR_COL))
     for ri, row in enumerate(pivot.itertuples(index=False), data_start):
         # Location (col 1)
         c1 = ws.cell(row=ri, column=1, value=row[0])
@@ -1444,7 +1553,11 @@ def _add_locationwise_pivot_sheet(wb, df: "pd.DataFrame") -> None:
         # Period counts (cols 3 … n_cols-1)
         for ci_offset, val in enumerate(row[2 : 2 + len(present)]):
             ci  = 3 + ci_offset
-            c   = ws.cell(row=ri, column=ci, value=int(val) if val else 0)
+            c   = ws.cell(row=ri, column=ci)
+            set_formula(c, count_ifs([(summary_column["Location"], row[0]),
+                                      (summary_column["Accounts Incharge"], row[1]),
+                                      (summary_column[MRN_ANCHOR_COL], present[ci_offset])], exact),
+                        int(val) if val else 0)
             c.font = plain; c.alignment = ctr_aln; c.border = bdr
             c.number_format = INDIAN_FMT
         # Grand Total (last col) - live SUM over this row's own period columns
@@ -1659,6 +1772,12 @@ def write_formatted_mrn_excel(df: "pd.DataFrame", path: str, progress_cb=None) -
             c1.alignment = warn_align_left
             c1.border    = sum_bdr
             c2 = ws2.cell(row=ri, column=2, value=int(row[1]))
+            heads = columns_of(wb["Summary"])
+            if "Location" in heads and MRN_SITE_COL in heads:
+                last = wb["Summary"].max_row
+                set_formula(c2, count_ifs([(column_ref("Summary", heads["Location"], 2, last), None),
+                                           (column_ref("Summary", heads[MRN_SITE_COL], 2, last), row[0])],
+                                          mixed_case(df[MRN_SITE_COL].astype(str))), int(row[1]))
             c2.font      = txt_f
             c2.fill      = row_fill
             c2.alignment = warn_align_center

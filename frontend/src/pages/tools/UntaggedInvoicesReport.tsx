@@ -18,7 +18,7 @@ import { MappingTable, type MappingColumn, type MappingRow } from '@/components/
 import { CreatableCombobox } from '@/components/CreatableCombobox'
 import { Pagination } from '@/components/Pagination'
 import { LoadingNotice } from '@/components/LoadingNotice'
-import { MailSchedules } from '@/components/MailSchedules'
+import { ReportMail } from '@/components/ReportMail'
 import { type MappingFix } from '@/components/ReportMailPanel'
 import { usePagination } from '@/hooks/usePagination'
 import { ApiError, apiUrl, del, get, post, postForm, put } from '@/lib/api'
@@ -608,7 +608,7 @@ export default function UntaggedInvoicesReport() {
           <LogPanel log={activityLog} onClear={() => setActivityLog([])} />
         </GlassCard>
 
-        <MailSchedules
+        <ReportMail
           base={BASE}
           reportName="the Untagged Invoices Report"
           mappingFixes={MAIL_MAPPING_FIXES}

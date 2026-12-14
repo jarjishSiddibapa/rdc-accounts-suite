@@ -26,6 +26,7 @@ from app.auth import get_current_user
 from app.config import SCRATCH_DIR
 from app.jobs import cancel_job, submit_job, get_job
 from app.permissions import require_app_access
+from app.routers.report_mail_routes import make_report_mail_router
 from app.routers.schedule_routes import make_schedules_router
 from app.services.gst_invoice_adder import auto_mail, report_job
 
@@ -35,6 +36,8 @@ router = APIRouter(
 )
 
 # several mail schedules; only administrators change them, anyone with the application previews and sends
+# by hand, without a schedule
+router.include_router(make_report_mail_router("gst-invoice-adder", auto_mail.run_preview_job))
 router.include_router(make_schedules_router("gst-invoice-adder", auto_mail.run_preview_job, admin_only=True))
 
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

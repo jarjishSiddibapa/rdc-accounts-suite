@@ -1,5 +1,6 @@
 import { CalendarClock } from 'lucide-react'
 import { ErrorBanner } from '@/components/ErrorBanner'
+import { OrganizationPicker, REPORTING_LEVEL } from '@/components/OrganizationPicker'
 import { DatePicker, MonthYearPicker } from '@/components/TemporalPicker'
 import { formatIndianDate } from '@/lib/regional'
 import { segmentClass } from '@/utils/segment'
@@ -341,7 +342,7 @@ export function PeriodChoice({
   )
 }
 
-// ── the month a report is of (the Ultrafine Cashflow) ───────────────────────────────────────────
+// ── the month a report is of (the Ultrafine Cashflow), or its cut-off month ─────────────────────
 
 export type MonthMode = 'current' | 'last' | 'month'
 
@@ -355,6 +356,8 @@ export interface MonthSetting {
   problem: string | null
   current: string
   last: string
+  /** The month is a cut-off: the report holds everything up to and including it. */
+  cutoff?: boolean
 }
 
 const MONTH_CHOICES: { mode: MonthMode; label: string }[] = [
@@ -378,25 +381,39 @@ export function monthShown(mode: MonthMode, value: string, setting: Pick<MonthSe
 }
 
 /** Why the month cannot be mailed (the same rules the server enforces), or null when it can. */
-export function monthProblem(mode: MonthMode, value: string, setting: Pick<MonthSetting, 'current'>): string | null {
+export function monthProblem(
+  mode: MonthMode, value: string, setting: Pick<MonthSetting, 'current' | 'cutoff'>,
+): string | null {
   if (mode !== 'month') return null
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return 'Pick the month the cashflow is of.'
-  if (value > setting.current) return 'The cashflow of a month that has not started yet cannot be mailed.'
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) {
+    return setting.cutoff ? 'Pick the cut-off month.' : 'Pick the month the cashflow is of.'
+  }
+  if (value > setting.current) {
+    return setting.cutoff
+      ? 'The cut-off month cannot be in the future.'
+      : 'The cashflow of a month that has not started yet cannot be mailed.'
+  }
   return null
 }
 
 /** The month choice in words, for a schedule's one-line summary. */
-export function describeMonth(setting: Pick<MonthSetting, 'mode' | 'value'>): string {
+export function describeMonth(setting: Pick<MonthSetting, 'mode' | 'value' | 'cutoff'>): string {
+  if (setting.cutoff) {
+    if (setting.mode === 'current') return 'up to the month it is sent in'
+    if (setting.mode === 'last') return 'up to the month before the one it is sent in'
+    return setting.value ? `up to ${monthName(setting.value)}` : 'up to a month (not picked yet)'
+  }
   if (setting.mode === 'current') return 'of the month it is sent in'
   if (setting.mode === 'last') return 'of the month before the one it is sent in'
   return setting.value ? `of ${monthName(setting.value)}` : 'of a month (not picked yet)'
 }
 
 /** The same, shorter, for a schedule's chip. */
-export function shortMonth(setting: Pick<MonthSetting, 'mode' | 'value'>): string {
-  if (setting.mode === 'current') return 'this month'
-  if (setting.mode === 'last') return 'last month'
-  return setting.value ? monthName(setting.value) : 'month not picked'
+export function shortMonth(setting: Pick<MonthSetting, 'mode' | 'value' | 'cutoff'>): string {
+  const upTo = setting.cutoff ? 'up to ' : ''
+  if (setting.mode === 'current') return `${upTo}this month`
+  if (setting.mode === 'last') return `${upTo}last month`
+  return setting.value ? `${upTo}${monthName(setting.value)}` : 'month not picked'
 }
 
 /**
@@ -413,7 +430,7 @@ export function MonthChoice({
 }: {
   mode: MonthMode
   value: string
-  setting: Pick<MonthSetting, 'current' | 'last' | 'problem'>
+  setting: Pick<MonthSetting, 'current' | 'last' | 'problem' | 'cutoff'>
   onChange: (mode: MonthMode, value: string) => void
   forThisMail?: boolean
 }) {
@@ -437,19 +454,27 @@ export function MonthChoice({
 
       {mode === 'current' && (
         <p className="text-sm leading-6 text-ink-dim">
-          The month the mail is sent in, up to the last bank line stored.
-          {forThisMail ? '' : ' It is worked out again for every mail, so a mail sent on 3 December is of December.'}
+          {setting.cutoff
+            ? 'Everything up to and including the month the mail is sent in.'
+            : 'The month the mail is sent in, up to the last bank line stored.'}
+          {forThisMail ? '' : setting.cutoff
+            ? ' It is worked out again for every mail, so a mail sent on 3 December goes up to December.'
+            : ' It is worked out again for every mail, so a mail sent on 3 December is of December.'}
         </p>
       )}
       {mode === 'last' && (
         <p className="text-sm leading-6 text-ink-dim">
-          The month before the one the mail goes out in.
-          {forThisMail ? '' : ' It is worked out again for every mail, so a mail sent on 3 December is of November.'}
+          {setting.cutoff
+            ? 'Everything up to and including the month before the one the mail goes out in; later months are left out.'
+            : 'The month before the one the mail goes out in.'}
+          {forThisMail ? '' : setting.cutoff
+            ? ' It is worked out again for every mail, so a mail sent on 3 December goes up to November.'
+            : ' It is worked out again for every mail, so a mail sent on 3 December is of November.'}
         </p>
       )}
       {mode === 'month' && (
         <label className="flex max-w-xs flex-col gap-1.5 text-sm">
-          <span className="text-xs font-medium text-ink-faint">Month</span>
+          <span className="text-xs font-medium text-ink-faint">{setting.cutoff ? 'Cut-off month' : 'Month'}</span>
           <MonthYearPicker
             value={value}
             max={setting.current}
@@ -458,8 +483,11 @@ export function MonthChoice({
           />
           {!forThisMail && (
             <span className="text-xs text-ink-faint">
-              Every mail of this schedule will be of this same month until you change it. Use it for a one-off pack;
-              for a mail that repeats, choose This month or Last month.
+              {setting.cutoff
+                ? 'Every mail of this schedule will stop at this same month until you change it.'
+                : 'Every mail of this schedule will be of this same month until you change it. Use it for a one-off pack;'}
+              {setting.cutoff ? ' For a mail that repeats, choose This month or Last month.'
+                : ' for a mail that repeats, choose This month or Last month.'}
             </span>
           )}
         </label>
@@ -468,12 +496,82 @@ export function MonthChoice({
       <p className="text-sm font-semibold text-ink">
         {mode === 'month' && !shown
           ? 'Pick the month.'
-          : mode === 'month'
-            ? `The cashflow will be of ${monthName(shown)}.`
-            : `If sent today, the cashflow will be of ${monthName(shown)}.`}
+          : setting.cutoff
+            ? `${mode === 'month' ? 'The report will go' : 'If sent today, the report will go'} up to ${monthName(shown)}.`
+            : mode === 'month'
+              ? `The cashflow will be of ${monthName(shown)}.`
+              : `If sent today, the cashflow will be of ${monthName(shown)}.`}
       </p>
       {problem && <ErrorBanner>{problem}</ErrorBanner>}
       {setting.problem && !problem && <ErrorBanner>{setting.problem}</ErrorBanner>}
+    </div>
+  )
+}
+
+// ── what is read from the ERP (Unaccounted / Pending MRN / Expense PO) ──────────────────────────
+
+/** How far back a schedule reads the ERP and the Expense PO's organization, as the server describes them. */
+export interface ErpSourceSetting {
+  from: string | null
+  /** '' is every organization. */
+  po_organization: string
+  today: string
+}
+
+export function ErpSourceChoice({
+  base,
+  from,
+  fromMode,
+  organization,
+  setting,
+  showOrganization,
+  onChange,
+}: {
+  base: string
+  from: string
+  fromMode: 'auto' | 'date'
+  organization: string
+  setting: ErpSourceSetting
+  showOrganization: boolean
+  onChange: (fromMode: 'auto' | 'date', from: string, organization: string) => void
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-2">
+        <span className="text-xs font-medium text-ink-faint">Data starts from</span>
+        <div className="segmented-control max-w-full self-start">
+          {([['auto', 'Automatic'], ['date', 'A date I pick']] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => onChange(mode, from, organization)}
+              className={segmentClass(fromMode === mode)}
+              aria-pressed={fromMode === mode}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {fromMode === 'auto' ? (
+          <p className="text-sm leading-6 text-ink-dim">
+            The first day of the quarter before the cut-off month&rsquo;s quarter.
+          </p>
+        ) : (
+          <label className="flex max-w-xs flex-col gap-1.5 text-sm">
+            <DatePicker
+              value={from}
+              max={setting.today}
+              onValueChange={(value) => onChange(fromMode, value, organization)}
+              aria-label="Data starts from"
+            />
+            {!from && <span className="text-xs text-amber-700">Pick the date.</span>}
+          </label>
+        )}
+      </div>
+      <p className="text-xs text-ink-faint">{REPORTING_LEVEL}</p>
+      {showOrganization && (
+        <OrganizationPicker base={base} value={organization} onChange={(value) => onChange(fromMode, from, value)} />
+      )}
     </div>
   )
 }

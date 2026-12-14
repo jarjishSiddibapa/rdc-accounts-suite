@@ -475,7 +475,7 @@ class BuilderWiringTests(_Case):
         with self.assertRaisesRegex(JobUserError, "future"):
             self.build_with(row)
 
-    def test_the_jobs_need_a_schedule(self):
+    def test_an_automatic_mail_needs_a_schedule_and_a_mail_by_hand_does_not(self):
         from app.services.gst_invoice_adder import auto_mail as gst
         from app.services.sales_register import auto_mail as sales
         from app.services.unidentified_entries import auto_mail as unidentified
@@ -484,8 +484,21 @@ class BuilderWiringTests(_Case):
             with self.subTest(module=module.__name__):
                 with self.assertRaises(JobUserError):
                     module.run_auto_mail_job("manual", "a@b.in")
-                with self.assertRaises(JobUserError):
-                    module.run_preview_job(1, ["a@rdc.in"], [], "s", "i")
+                with patch.object(module.report_mail_preview, "build_preview", return_value={"ok": True}) as preview:
+                    self.assertEqual(module.run_preview_job(1, ["a@rdc.in"], [], "s", "i"), {"ok": True})
+                preview.assert_called_once()
+        self.sent.assert_not_called()
+
+    def test_a_mail_by_hand_starts_from_the_plain_choices_and_takes_its_own(self):
+        for app_key in SCHEDULED_APPS:
+            with self.subTest(app=app_key):
+                options = ms.run_options(None, self.TODAY, None, app_key)
+                self.assertEqual((options["schedule_name"], options["as_on"], options["one_off"]),
+                                 (ms.BY_HAND, None, False))
+        overrides = ms.validate_overrides(GST, None, "date", date(2026, 9, 15), self.TODAY)
+        self.assertEqual(ms.run_options(None, self.TODAY, overrides, GST)["as_on"], date(2026, 9, 15))
+        self.assertEqual(ms.run_options(None, self.TODAY, None, APP)["reports"], ("ageing", "unapplied", "untagged"))
+        self.assertEqual(self.db.query(MailSchedule).count(), 0)       # nothing is saved by sending by hand
 
 
 class ChangesForOneSendTests(_Case):

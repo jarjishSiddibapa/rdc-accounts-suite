@@ -32,6 +32,8 @@ RUN_PREFIX = "balance-reminder-"      # app/scheduler.py keeps these for a day, 
 MAIL_LIMIT_BYTES = 17 * 1024 * 1024
 SEND_AT_ONCE = 4
 MAX_CUSTOMERS = 3000
+# a test run goes to the testers' own inboxes: enough to check the layouts, never a flood
+MAX_TEST_MAILS = 10
 
 
 def new_run_dir() -> Path:
@@ -236,11 +238,32 @@ def check_recipients(data: dict, selections: list[dict]) -> list[dict]:
     return wanted
 
 
+def check_test_recipients(data: dict, selections: list[dict], test: dict) -> list[dict]:
+    """The (group, to, cc) of a test run: every reminder goes to the typed test addresses. The customer's and the
+    salesperson's addresses are not read at all, so a group with no address can be tested too."""
+    to, to_bad = build.tidy_emails(test.get("to", []))
+    cc, cc_bad = build.tidy_emails(test.get("cc", []), drop=set(to))
+    if to_bad or cc_bad:
+        raise ValueError(f"{', '.join(to_bad + cc_bad)} is not a valid e-mail address.")
+    if not to:
+        raise ValueError("Type a To address for the test.")
+    by_id = {g["id"]: g for g in data["groups"]}
+    ids = list(dict.fromkeys(selection.get("id") for selection in selections))
+    if any(number not in by_id for number in ids):
+        raise ValueError("The list has changed. Build the preview again.")
+    if not ids:
+        raise ValueError("Tick at least one reminder.")
+    if len(ids) > MAX_TEST_MAILS:
+        raise ValueError(f"A test takes up to {MAX_TEST_MAILS} reminders. Tick fewer.")
+    return [{"group": by_id[number], "to": to, "cc": cc} for number in ids]
+
+
 def send(folder: Path, data: dict, selections: list[dict], sender: dict, progress=None,
-         test_to: str | None = None) -> list[dict]:
-    """Draw the statements, then send each reminder. With ``test_to`` every mail goes to that one address only,
-    marked [TEST], and nobody else is written to."""
-    wanted = check_recipients(data, selections)
+         test: dict | None = None) -> list[dict]:
+    """Draw the statements, then send each reminder. With ``test`` ({"to": [...], "cc": [...]}) every mail goes to
+    those addresses only, marked [TEST], and no customer or salesperson is written to."""
+    testing = test is not None
+    wanted = check_test_recipients(data, selections, test) if testing else check_recipients(data, selections)
     as_on = as_on_of(data)
 
     def drawn(done: int, total: int) -> None:
@@ -253,8 +276,7 @@ def send(folder: Path, data: dict, selections: list[dict], sender: dict, progres
 
     def one(entry: dict) -> dict:
         group = entry["group"]
-        to = [test_to] if test_to else entry["to"]
-        cc = [] if test_to else entry["cc"]
+        to, cc = entry["to"], entry["cc"]
         code = group["customers"][0]["code"] if len(group["customers"]) == 1 else ""
         row = {"id": group["id"], "name": group["name"], "code": code, "to": to, "cc": cc, "net_os": group["totals"]["net_os"],
                "status": "skipped", "detail": "", "attachments": 0}
@@ -263,7 +285,7 @@ def send(folder: Path, data: dict, selections: list[dict], sender: dict, progres
             return row
         try:
             attach, note = attachments_for(files[group["id"]])
-            subject = ("[TEST] " if test_to else "") + group["subject"]
+            subject = ("[TEST] " if testing else "") + group["subject"]
             mailer_shared.send_mail(sender["email"], sender["app_password"], to, cc, subject,
                                     render.mail_html(group, as_on, data.get("signature", "")),
                                     [str(p) for p in attach])

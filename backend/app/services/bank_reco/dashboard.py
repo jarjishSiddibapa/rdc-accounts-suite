@@ -17,6 +17,7 @@ import datetime as dt
 import xlsxwriter
 
 from app.services.bank_reco import matcher as m
+from app.services.bank_reco import workbook
 
 ACC = '_ * #,##0.00_ ;[Red]_ * \\-#,##0.00_ ;_ * "-"??_ ;_ @_ '
 DATE = "dd-mmm-yyyy"
@@ -205,7 +206,48 @@ def write_control_sheet(wb, st: Styles, rows: list[dict]) -> None:
                 ws.write_number(row, base + 4, d["difference"], st.num)
 
 
-def write_bank_summary(wb, st: Styles, bank: dict) -> None:
+def _summary_formulas(sources: dict | None) -> dict:
+    """The Bank summary's figures as formulas over the other sheets of the same workbook (without the "=").
+    ``sources``: {"lines": statement lines, "rows": {ERP sheet name: its rows}}. A figure with nothing to add up is
+    left out and written as it is."""
+    if not sources:
+        return {}
+    out = {}
+
+    def erp(sheet, n):                     # "Accounted Amount" of an ERP sheet: column I, rows from 6
+        return f"'{sheet}'!$I$6:$I${5 + n}"
+
+    rows = sources["rows"]
+    journals = [erp(name, rows[name]) for name in (workbook.S_JE, workbook.S_BT) if rows.get(name)]
+    for key, sheet, journal_part in (("negotiable", workbook.S_NEG, '-SUMIF({},"<0")'),
+                                     ("remitted", workbook.S_REC, '+SUMIF({},">0")')):
+        text = (f"SUM({erp(sheet, rows[sheet])})" if rows.get(sheet) else "") + "".join(
+            journal_part.format(area) for area in journals)
+        if text:
+            out[key] = f"ROUND({text.lstrip('+')},2)"
+
+    if not sources["lines"]:
+        return out
+
+    def column(letter):
+        return f"'Statement lines'!${letter}$4:${letter}${3 + sources['lines']}"
+
+    for side, amount, missing in (("credits", column("F"), "Receipt in bank not in ERP"),
+                                  ("debits", column("E"), "Payment in bank not in ERP")):
+        def tagged(tag, amount=amount):
+            return f'SUMIFS({amount},{column("H")},"{tag}")'
+        matched = tagged("Matched to ERP*")
+        still_open = f'SUMIFS({amount},{column("H")},"Matched to ERP*",{column("J")},"{_OPEN_IN_ERP}")'
+        out[side] = f"ROUND(SUM({amount}),2)"
+        out[side, "erp_reconciled"] = f"ROUND({matched}-{still_open},2)"
+        out[side, "erp_outstanding"] = f"ROUND({still_open},2)"
+        out[side, "not_in_erp"] = f"ROUND({tagged(missing)},2)"
+        out[side, "previous_month"] = f"ROUND({tagged(_TAG_TEXT[m.T_PREV])},2)"
+    out["bank_receipts"], out["bank_payments"] = out["credits", "not_in_erp"], out["debits", "not_in_erp"]
+    return out
+
+
+def write_bank_summary(wb, st: Styles, bank: dict, sources: dict | None = None) -> None:
     """The bank-specific summary sheet of the bank's own workbook."""
     ws = wb.add_worksheet("Bank summary")
     ws.set_column(0, 0, 52)
@@ -215,6 +257,11 @@ def write_bank_summary(wb, st: Styles, bank: dict) -> None:
     ws.write_string(1, 0, f"ERP GL code {bank.get('gl_code') or '-'}   ERP bank account {bank.get('erp_account') or '-'}"
                           f"   As of {bank['as_of']:%d-%b-%Y}")
     row = 3
+    work = _summary_formulas(sources)
+
+    def over(key, value):
+        """The formula of a figure, when there is one and the figure is a number."""
+        return "=" + work[key] if key in work and isinstance(value, (int, float)) else None
 
     def section(title):
         nonlocal row
@@ -244,10 +291,13 @@ def write_bank_summary(wb, st: Styles, bank: dict) -> None:
     section("Dashboard row")
     if f:
         e = line("Balance as per ERP", f["erp"])
-        f_ = line("Chq Issued but not clear / Negotiable (open in the ERP)", f["negotiable"])
-        g = line("Receipts Remitted (open in the ERP)", f["remitted"])
-        h = line("Receipts In Bank not in ERP", f["bank_receipts"] if f["bank_receipts"] is not None else "no statement")
-        i = line("Payments in Bank not in ERP", f["bank_payments"] if f["bank_payments"] is not None else "no statement")
+        f_ = line("Chq Issued but not clear / Negotiable (open in the ERP)", f["negotiable"],
+                  formula=over("negotiable", f["negotiable"]))
+        g = line("Receipts Remitted (open in the ERP)", f["remitted"], formula=over("remitted", f["remitted"]))
+        h = line("Receipts In Bank not in ERP", f["bank_receipts"] if f["bank_receipts"] is not None else "no statement",
+                 formula=over("bank_receipts", f["bank_receipts"]))
+        i = line("Payments in Bank not in ERP", f["bank_payments"] if f["bank_payments"] is not None else "no statement",
+                 formula=over("bank_payments", f["bank_payments"]))
         j = line("Closing Balance (= ERP + Chq Issued + Receipts in Bank - Receipts Remitted - Payments in Bank)",
                  f["closing"], formula=f"=B{e}+B{f_}+N(B{h})-B{g}-N(B{i})")
         k = line("Balance as per Bank Statement", f["statement"] if f["statement"] is not None else "no statement")
@@ -265,8 +315,8 @@ def write_bank_summary(wb, st: Styles, bank: dict) -> None:
         line("First line", s["first"] or "-")
         line("Last line", s["last"] or "-")
         o = line("Opening balance", s["opening"])
-        cr = line("Total credits", s["credits"])
-        dr = line("Total debits", s["debits"])
+        cr = line("Total credits", s["credits"], formula=over("credits", s["credits"]))
+        dr = line("Total debits", s["debits"], formula=over("debits", s["debits"]))
         cl = line("Closing balance", s["closing"])
         ws.write_string(row, 0, "Opening + credits - debits = closing", st.label)
         proof = f"B{o}+B{cr}-B{dr}-B{cl}"
@@ -287,7 +337,12 @@ def write_bank_summary(wb, st: Styles, bank: dict) -> None:
             ws.write_string(row, 0, label, st.label)
             for k, key in enumerate(("bank_total", "erp_reconciled", "erp_outstanding", "not_in_erp", "previous_month"),
                                     start=1):
-                ws.write_number(row, k, d[key], st.num)
+                if (side, key) in work:
+                    ws.write_formula(row, k, "=" + work[side, key], st.num, d[key])
+                elif key == "bank_total" and side in work and abs(d[key] - s[side]) < 0.005:
+                    ws.write_formula(row, k, f"=B{cr if side == 'credits' else dr}", st.num, d[key])
+                else:
+                    ws.write_number(row, k, d[key], st.num)
             ws.write_formula(row, 6, f"=B{row + 1}-SUM(C{row + 1}:F{row + 1})", st.num, d["difference"])
             row += 1
         line("Statement lines / lines tagged", f"{c['lines']} / {c['tagged']}")
@@ -315,6 +370,7 @@ def write_bank_summary(wb, st: Styles, bank: dict) -> None:
             row += 1
 
 
+_OPEN_IN_ERP = "Open in ERP: cleared by the bank"
 _TAG_TEXT = {m.T_ERP: "Matched to ERP", m.T_PREV: "Previous month", m.T_BANK_IN: "Receipt in bank not in ERP",
              m.T_BANK_OUT: "Payment in bank not in ERP"}
 
@@ -357,7 +413,7 @@ def write_statement_sheets(wb, st: Styles, statement, analysis: dict, items_by_k
                         else _TAG_TEXT[t.tag], st.text)
         names = ", ".join(sorted({items_by_key[k].number for k in t.items if k in items_by_key}))
         ws.write_string(r1, 8, names[:200], st.text)
-        ws.write_string(r1, 9, ("Reconciled in ERP" if t.erp_state == m.RECONCILED else "Open in ERP: cleared by the bank")
+        ws.write_string(r1, 9, ("Reconciled in ERP" if t.erp_state == m.RECONCILED else _OPEN_IN_ERP)
                         if t.tag == m.T_ERP and t.items else "", st.text)
         ws.write_string(r1, 10, t.how if not t.note else f"{t.how}. {t.note}", st.text)
         if t.group:

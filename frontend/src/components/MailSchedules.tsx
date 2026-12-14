@@ -12,7 +12,7 @@ import {
 import {
   AsOnChoice, MonthChoice, PeriodChoice, ReportsChoice, asOnShownDate, describeAsOn, describeMonth, describePeriod,
   monthProblem, periodProblem, shortAsOn, shortMonth, shortPeriod, type AsOnMode, type AsOnSetting, type MonthMode,
-  type MonthSetting, type PeriodMode, type PeriodSetting,
+  type MonthSetting, type PeriodMode, type PeriodSetting, type ErpSourceSetting,
 } from '@/components/ScheduleChoices'
 import { ReportMailPanel, type MappingFix } from '@/components/ReportMailPanel'
 import { ApiError, del, get, patch, post } from '@/lib/api'
@@ -34,10 +34,21 @@ interface ScheduleSummary extends ScheduleFields {
   as_on: AsOnSetting | null
   /** Only for a report whose days can be chosen (the Sales Register). */
   period: PeriodSetting | null
-  /** Only for a report of a month (the Ultrafine Cashflow). */
+  /** Only for a report of a month (the Ultrafine Cashflow), or with a cut-off month. */
   month: MonthSetting | null
+  /** Only for the reports read from the ERP with choices of their own. */
+  erp_source?: ErpSourceSetting | null
   to_count: number
   cc_count: number
+}
+
+/** What a send starts from: a schedule's saved choices, or the plain ones of a mail sent by hand. */
+export interface SendChoices {
+  name?: string
+  reports: string[] | null
+  as_on: AsOnSetting | null
+  period: PeriodSetting | null
+  month: MonthSetting | null
 }
 
 interface ScheduleList {
@@ -62,7 +73,10 @@ function describeSchedulePlan(schedule: ScheduleSummary, list: ScheduleList, rep
     : reportName
   const asOn = (schedule.as_on ? `, ${describeAsOn(schedule.as_on)}` : '') +
     (schedule.period ? `, ${describePeriod(schedule.period)}` : '') +
-    (schedule.month ? `, ${describeMonth(schedule.month)}` : '')
+    (schedule.month ? `, ${describeMonth(schedule.month)}` : '') +
+    (schedule.erp_source?.from ? `, with data from ${formatIndianDate(schedule.erp_source.from)}` : '') +
+    (schedule.erp_source?.po_organization && (schedule.reports?.includes('po') ?? true)
+      ? `, Expense PO of ${schedule.erp_source.po_organization} only` : '')
   const people = schedule.to_count + schedule.cc_count
   const who = schedule.to_count === 0
     ? 'No one is set to receive it yet.'
@@ -345,23 +359,26 @@ function DeleteDialog({
 }
 
 /**
- * Send this schedule's mail right now: build it, look at exactly what will go out, and send it only when you confirm.
- * It is the one way to send a schedule's mail by hand, so it starts from everything the schedule has saved. The date
- * the report is as on (and, for the Debtors Reports, which reports) can be changed for this one mail, and so can the
- * people, the subject and the text; the schedule keeps its own settings.
+ * Send a mail by hand: build it, look at exactly what will go out, and send it only when you confirm. For a schedule
+ * it starts from everything the schedule has saved; without one (``byHand``) from the plain choices. The date the
+ * report is as on (and, for the Debtors Reports, which reports) can be changed for this one mail, and so can the
+ * people, the subject and the text; a schedule keeps its own settings.
  */
-function SendNowPanel({
+export function SendPanel({
   schedule,
-  list,
-  base,
+  labels,
+  baseUrl,
+  byHand = false,
   reportName,
   mappingFixes,
   unmappedHint,
   onSent,
 }: {
-  schedule: ScheduleSummary
-  list: ScheduleList
-  base: string
+  schedule: SendChoices
+  labels: Record<string, string> | null
+  /** The API address the mail is built under: a schedule's, or the application's own. */
+  baseUrl: string
+  byHand?: boolean
   reportName: string
   mappingFixes?: Record<string, MappingFix>
   unmappedHint?: string
@@ -434,7 +451,6 @@ function SendNowPanel({
       periodTo, monthMode, monthValue],
   )
 
-  const labels = list.report_labels
   const reportOptions = labels ? Object.entries(labels).map(([key, label]) => ({ key, label })) : []
   const hasChoices =
     schedule.as_on !== null || schedule.period !== null || schedule.month !== null || savedReports !== null
@@ -450,13 +466,14 @@ function SendNowPanel({
         <div>
           <h3 className="text-sm font-semibold text-ink">What this mail contains</h3>
           <p className="text-xs leading-5 text-ink-dim">
-            Starts from what this schedule has saved. Change anything here and only this mail is affected; the
-            schedule keeps its own settings.
+            {byHand
+              ? 'What you choose here is for this mail only.'
+              : 'Starts from what this schedule has saved. Change anything here and only this mail is affected; the schedule keeps its own settings.'}
           </p>
         </div>
         {changed && (
           <Button variant="ghost" onClick={startAgain}>
-            Back to the schedule&rsquo;s settings
+            {byHand ? 'Start again' : 'Back to the schedule’s settings'}
           </Button>
         )}
       </div>
@@ -502,7 +519,9 @@ function SendNowPanel({
       )}
       {schedule.month && (
         <div className="flex flex-col gap-2">
-          <span className="text-xs font-medium text-ink-faint">The month the cashflow is of</span>
+          <span className="text-xs font-medium text-ink-faint">
+            {schedule.month.cutoff ? 'Cut-off month' : 'The month the cashflow is of'}
+          </span>
           <MonthChoice
             mode={monthMode}
             value={monthValue}
@@ -527,18 +546,20 @@ function SendNowPanel({
 
   return (
     <ReportMailPanel
-      baseUrl={`${base}/schedules/${schedule.id}`}
+      baseUrl={baseUrl}
       reportName={reportName}
-      eyebrow="Send now"
-      title="Send this schedule's mail now"
-      description="Builds the mail exactly as this schedule would, shows you what will go out, and sends it only when you click Confirm & send. Change what it contains (its date, days, month or reports), the people, the subject or the text for this one mail if you need to; the schedule itself is not affected. The mail is recorded in this schedule's send history."
+      eyebrow={byHand ? 'Send by hand' : 'Send now'}
+      title={byHand ? 'Send a report mail now' : "Send this schedule's mail now"}
+      description={byHand
+        ? 'Choose what the mail contains and who gets it. The mail is built from the ERP and shown to you exactly as it will go out; it is sent only when you click Confirm & send. No schedule is needed.'
+        : "Builds the mail exactly as this schedule would, shows you what will go out, and sends it only when you click Confirm & send. Change what it contains (its date, days, month or reports), the people, the subject or the text for this one mail if you need to; the schedule itself is not affected. The mail is recorded in this schedule's send history."}
       unmappedHint={unmappedHint}
       mappingFixes={mappingFixes}
       extraControls={controls}
       extraBody={extraBody}
       blocked={incomplete}
       onChanged={onSent}
-      scheduleName={schedule.name}
+      scheduleName={byHand ? undefined : schedule.name}
     />
   )
 }
@@ -579,6 +600,8 @@ function SchedulePanel({
   const scheduleBase = `${base}/schedules/${schedule.id}`
   // bumped when a mail was sent, so the settings card reloads its last run and send history
   const [refreshKey, setRefreshKey] = useState(0)
+  // bumped when the settings are saved, so "send now" starts again from the saved recipients and wording
+  const [saves, setSaves] = useState(0)
 
   return (
     <div className="flex flex-col gap-6 border-l-4 border-accent/50 pl-3 sm:pl-5">
@@ -623,15 +646,18 @@ function SchedulePanel({
           showUnmapped={showUnmapped}
           unmappedText={unmappedText}
           description="Everything this schedule does is set here and saved with one Save: what the report contains (its date, days, month or reports), when the mail goes out, who receives it and what it says. The report is built when the time arrives, so allow a few minutes before it lands. This schedule's send history is at the bottom of this card."
-          onSaved={onChanged}
+          onSaved={() => {
+            setSaves((count) => count + 1)
+            onChanged()
+          }}
         />
       )}
 
-      <SendNowPanel
-        key={schedule.id}
+      <SendPanel
+        key={`${schedule.id}-${saves}`}
         schedule={schedule}
-        list={list}
-        base={base}
+        labels={list.report_labels}
+        baseUrl={scheduleBase}
         reportName={reportName}
         mappingFixes={mappingFixes}
         unmappedHint={unmappedHint}
@@ -725,7 +751,9 @@ export function MailSchedules({
               <p className="text-sm text-ink-dim">
                 {schedules.length === 0
                   ? 'No schedules yet.'
-                  : 'Pick a schedule to see and change it. Each schedule is independent of the others.'}
+                  : list.can_manage
+                    ? 'Pick a schedule to see and change it. Each schedule is independent of the others.'
+                    : 'Pick a schedule to see it or to send its mail by hand.'}
               </p>
             </div>
             {list.can_manage && (
@@ -760,7 +788,7 @@ export function MailSchedules({
             <p className="text-sm leading-6 text-ink-dim">
               {list.can_manage
                 ? 'A schedule is one mail with its own date, timing, recipients and wording. Create your first one.'
-                : 'An administrator has to create a schedule before a mail can be sent from here.'}
+                : 'An administrator has to create the schedules. Until then, use Send by hand.'}
             </p>
           )}
           {actionError && <ErrorBanner className="whitespace-pre-wrap">{actionError}</ErrorBanner>}

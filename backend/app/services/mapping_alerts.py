@@ -37,13 +37,17 @@ MAX_ITEM_CHARS = 200
 # the applications whose scheduled mail can find a value with no mapping
 APPS: dict[str, str] = {
     key: APP_LABELS[key]
-    for key in ("debtors-reports-auto-mailer", "untagged-invoices-report", "ultrafine-cashflow")
+    for key in ("debtors-reports-auto-mailer", "untagged-invoices-report", "ultrafine-cashflow", "unaccounted")
 }
+
+# where an application's page is, when its address is not its key
+_PAGES: dict[str, str] = {"unaccounted": "unaccounted-transactions"}
 
 _WHERE: dict[str, str] = {
     "debtors-reports-auto-mailer": "the Mapping tables at the bottom of the Debtors Reports Auto Mailer",
     "untagged-invoices-report": "the Mappings of the Untagged Invoices Report",
     "ultrafine-cashflow": "Mappings, or Review lines, in the Ultrafine Cashflow Generator",
+    "unaccounted": "the Mappings tab of Unaccounted Transactions",
 }
 
 
@@ -211,6 +215,8 @@ def _outcome_line(app_key: str, status: str, error: str | None) -> str:
         if app_key == "ultrafine-cashflow":
             return ("The report mail was sent. The unmapped bank lines are left out of its table and highlighted "
                     "in the workbook.")
+        if app_key == "unaccounted":
+            return "The report mail was sent. Rows with these values show a blank Location or Accounts Incharge."
         return "The report mail was sent, with these values shown as \"-\"."
     if status == "held":
         return ("The report mail has NOT been sent. After adding the mappings, open the schedule and use Send now "
@@ -240,7 +246,7 @@ def compose(app_key: str, schedule_name: str, status: str, error: str | None,
         )
     link = ""
     if config.APP_BASE_URL:
-        url = f"{config.APP_BASE_URL}/tools/{app_key}"
+        url = f"{config.APP_BASE_URL}/tools/{_PAGES.get(app_key, app_key)}"
         link = f"<p><a href='{esc(url)}'>Open {esc(label)}</a></p>"
     body = (
         "<div style='font-family:Arial,Helvetica,sans-serif;font-size:11pt;color:#1f2933'>"

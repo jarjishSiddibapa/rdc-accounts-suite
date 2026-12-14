@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { Database, Download } from 'lucide-react'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
+import { OrganizationPicker, REPORTING_LEVEL } from '@/components/OrganizationPicker'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { DatePicker } from '@/components/TemporalPicker'
 import { ApiError, apiUrl, get, post } from '@/lib/api'
+import { afterCutoff } from '@/lib/cutoff'
 import { formatIndianNumber } from '@/lib/regional'
+import { segmentClass } from '@/utils/segment'
 
 export type ErpKind = 'unaccounted' | 'mrn' | 'po'
 
@@ -64,21 +67,29 @@ interface ErpSourceProps {
   /** Reports whose data is still on the page: what was fetched for them stays written under the button. */
   loaded: ErpKind[]
   disabled?: boolean
+  /** "YYYY-MM": accounting periods after this month are not fetched. '' or absent: no cut-off. */
+  cutoff?: string
 }
 
-export function ErpSource({ base, options, kinds, actionLabel, onFiles, onBusyChange, loaded, disabled }: ErpSourceProps) {
+export function ErpSource({
+  base, options, kinds, actionLabel, onFiles, onBusyChange, loaded, disabled, cutoff = '',
+}: ErpSourceProps) {
   const [from, setFrom] = useState(options.from_date)
   const [to, setTo] = useState(options.to_date)
   const [periods, setPeriods] = useState<string[]>(options.default_periods)
+  // the Unaccounted program takes accounting periods, or a From and To Accounting Date
+  const [byDate, setByDate] = useState(false)
+  const [organization, setOrganization] = useState('')
   const [busy, setBusy] = useState(false)
   const [current, setCurrent] = useState<{ kind: ErpKind; jobId: string } | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [fetched, setFetched] = useState<Partial<Record<ErpKind, Fetched>>>({})
   const queue = useRef<ErpKind[]>([])
 
-  const needsPeriods = kinds.includes('unaccounted')
-  const needsDates = kinds.includes('mrn') || kinds.includes('po')
-  const ready = kinds.length > 0 && (!needsPeriods || periods.length > 0) && (!needsDates || Boolean(from && to))
+  const usable = periods.filter((period) => !afterCutoff(period, cutoff))
+  const needsPeriods = kinds.includes('unaccounted') && !byDate
+  const needsDates = kinds.includes('mrn') || kinds.includes('po') || (kinds.includes('unaccounted') && byDate)
+  const ready = kinds.length > 0 && (!needsPeriods || usable.length > 0) && (!needsDates || Boolean(from && to))
 
   function setRunning(running: boolean) {
     setBusy(running)
@@ -98,9 +109,14 @@ export function ErpSource({ base, options, kinds, actionLabel, onFiles, onBusyCh
     }
     try {
       const body =
-        kind === 'unaccounted'
-          ? { kind, periods: options.periods.filter((p) => periods.includes(p)) }
-          : { kind, from_date: from, to_date: to }
+        kind === 'unaccounted' && !byDate
+          ? { kind, periods: options.periods.filter((p) => usable.includes(p)) }
+          : {
+              kind,
+              from_date: from,
+              to_date: to,
+              ...(kind === 'po' && organization.trim() ? { organization: organization.trim() } : {}),
+            }
       const res = await post<{ job_id: string }>(`${base}/erp/fetch`, body)
       setCurrent({ kind, jobId: res.job_id })
     } catch (err) {
@@ -155,6 +171,29 @@ export function ErpSource({ base, options, kinds, actionLabel, onFiles, onBusyCh
         <Database className="h-4 w-4 text-accent" /> Fetch from the ERP
       </span>
 
+      {kinds.includes('unaccounted') && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-sm font-medium text-ink-dim">
+            {kinds.length > 1 ? 'Unaccounted Transactions: chosen by' : 'Chosen by'}
+          </span>
+          <div className="segmented-control max-w-full self-start">
+            {([[false, 'Accounting period'], [true, 'Accounting date']] as const).map(([value, label]) => (
+              <button
+                key={label}
+                type="button"
+                disabled={busy}
+                onClick={() => setByDate(value)}
+                className={segmentClass(byDate === value, 'sm')}
+                aria-pressed={byDate === value}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-ink-faint">{REPORTING_LEVEL}</p>
+        </div>
+      )}
+
       {needsPeriods && (
         <fieldset className="flex flex-col gap-2" disabled={busy}>
           <legend className="mb-1.5 text-sm font-medium text-ink-dim">
@@ -162,10 +201,15 @@ export function ErpSource({ base, options, kinds, actionLabel, onFiles, onBusyCh
           </legend>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             {options.periods.map((period) => (
-              <label key={period} className="inline-flex items-center gap-2 text-sm text-ink">
+              <label
+                key={period}
+                className={`inline-flex items-center gap-2 text-sm ${afterCutoff(period, cutoff) ? 'text-ink-faint' : 'text-ink'}`}
+                title={afterCutoff(period, cutoff) ? 'After the cut-off month' : undefined}
+              >
                 <input
                   type="checkbox"
-                  checked={periods.includes(period)}
+                  disabled={afterCutoff(period, cutoff)}
+                  checked={usable.includes(period)}
                   onChange={(e) =>
                     setPeriods((prev) => (e.target.checked ? [...prev, period] : prev.filter((p) => p !== period)))
                   }
@@ -190,6 +234,11 @@ export function ErpSource({ base, options, kinds, actionLabel, onFiles, onBusyCh
               <DatePicker value={to} onValueChange={setTo} min={from || undefined} disabled={busy} />
             </label>
           </div>
+          {kinds.includes('unaccounted') && byDate && (
+            <p className="text-xs text-ink-faint">
+              Unaccounted Transactions: accounting dates from the From date to the To date, both included.
+            </p>
+          )}
           {kinds.includes('mrn') && (
             <p className="text-xs text-ink-faint">
               Pending MRN: receipts from the From date to the To date, both included, with no invoice accounted by the To
@@ -203,6 +252,10 @@ export function ErpSource({ base, options, kinds, actionLabel, onFiles, onBusyCh
             </p>
           )}
         </div>
+      )}
+
+      {kinds.includes('po') && (
+        <OrganizationPicker base={base} value={organization} onChange={setOrganization} disabled={busy} />
       )}
 
       <div className="flex justify-stretch sm:justify-end">

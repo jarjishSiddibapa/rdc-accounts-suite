@@ -26,6 +26,7 @@ from app.database import get_db
 from app.jobs import cancel_job, get_job, submit_job
 from app.models import User
 from app.permissions import require_app_access
+from app.routers.report_mail_routes import make_report_mail_router
 from app.routers.schedule_routes import make_schedules_router
 from app.services.untagged_invoices import auto_mail, mapping_store, report_job
 
@@ -207,5 +208,7 @@ def _add_mapping_routes(one: APIRouter) -> None:
 
 
 # several mail schedules; only administrators change them, anyone with the application previews and sends
+# by hand, without a schedule
+router.include_router(make_report_mail_router("untagged-invoices-report", auto_mail.run_preview_job))
 router.include_router(make_schedules_router(
     "untagged-invoices-report", auto_mail.run_preview_job, admin_only=True, add_schedule_routes=_add_mapping_routes))

@@ -9,6 +9,7 @@ with access to that application - exactly like the Unaccounted / MRN / PO mail:
   POST /mail/preview            - build the report and the exact mail as a
                                   background job; nothing is sent.
   GET  /mail/download/{job}/{n} - save the full report from that preview.
+  GET  /mail/log                - the mails sent by hand, newest first.
   POST /mail/confirm-send       - the only call that sends. It sends the
                                   already-built mail of a finished preview,
                                   from the person's own email identity
@@ -92,6 +93,8 @@ def make_report_mail_router(app_key: str, preview_job, per_month: bool = False,
     router = APIRouter(prefix="/mail")
     spec = mail.SPECS[app_key]
     fixed_sender = sender_choice and spec.fixed_sender      # always the system email, whatever the request says
+    # an application with mail schedules also mails by hand without one: the same choices, made on the spot
+    choosable = spec.per_schedule and not per_month
 
     @router.get("/defaults")
     def get_defaults(db: Session = Depends(get_db), user=Depends(get_current_user),
@@ -114,6 +117,8 @@ def make_report_mail_router(app_key: str, preview_job, per_month: bool = False,
             "sender_configured": sender["configured"],
             "sender_email": sender["email"],
         }
+        if schedule_id is None and choosable:
+            defaults["choices"] = mail_schedules.choices_view(app_key)
         if fixed_sender:
             # no choice: always the system email
             system = mail.resolve_manual_sender(db, "system", user.id)
@@ -154,7 +159,7 @@ def make_report_mail_router(app_key: str, preview_job, per_month: bool = False,
             mail.validate_template(subject, spec.placeholders)
             mail.validate_template(intro, spec.placeholders)
             overrides = None
-            if schedule_id is not None:
+            if schedule_id is not None or choosable:
                 overrides = mail_schedules.validate_overrides(
                     app_key, body.reports, body.as_on_mode, body.as_on_date,
                     period_mode=body.period_mode, period_from=body.period_from, period_to=body.period_to,
@@ -164,8 +169,8 @@ def make_report_mail_router(app_key: str, preview_job, per_month: bool = False,
         extra = {}
         if schedule_id is not None:
             extra["schedule_id"] = schedule_id
-            if overrides:
-                extra["overrides"] = overrides
+        if overrides:
+            extra["overrides"] = overrides
         if sender_choice:
             extra["sender"] = (body.sender or "me").strip()
         if per_month:
@@ -177,6 +182,11 @@ def make_report_mail_router(app_key: str, preview_job, per_month: bool = False,
             owner_id=user.id, **extra,
         )
         return {"job_id": job_id}
+
+    @router.get("/log")
+    def history(limit: int = 20, offset: int = 0, db: Session = Depends(get_db), user=Depends(get_current_user),
+                schedule_id: int | None = Depends(current_schedule_id)):
+        return mail.log_view(db, app_key, limit, offset, schedule_id, manual_only=True)
 
     @router.get("/download/{job_id}/{index}")
     def download(job_id: str, index: int, user=Depends(get_current_user)):

@@ -364,11 +364,9 @@ def run_auto_mail_job(trigger: str = "scheduled", requested_by: str | None = Non
 def run_preview_job(user_id: int, to: list, cc: list, subject: str, intro: str,
                     allow_unmapped: bool = False, sender: str | None = None, schedule_id: int | None = None,
                     overrides: dict | None = None, progress_cb=None, cancel_event=None) -> dict:
-    """Build the reports and the exact mail of a mail schedule for review. Sends nothing. ``overrides``: the reports
+    """Build the reports and the exact mail for review, of a mail schedule or (with none) of a mail sent by hand. Sends nothing. ``overrides``: the reports
     and as-on rule changed for this one send."""
-    if schedule_id is None:
-        raise JobUserError("Choose the mail schedule to preview.")
     return report_mail_preview.build_preview(
-        APP_KEY, mail_schedules.scheduled_build(build, schedule_id, overrides), user_id, to, cc, subject, intro,
+        APP_KEY, mail_schedules.scheduled_build(build, schedule_id, overrides, APP_KEY), user_id, to, cc, subject, intro,
         allow_unmapped, sender=sender, progress_cb=progress_cb, cancel_event=cancel_event,
     )

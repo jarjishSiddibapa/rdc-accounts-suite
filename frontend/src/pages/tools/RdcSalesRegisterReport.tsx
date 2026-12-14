@@ -1,7 +1,7 @@
 import { ReceiptText } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
-import { MailSchedules } from '@/components/MailSchedules'
+import { ReportMail } from '@/components/ReportMail'
 
 const BASE = '/tools/rdc-sales-register-report'
 const REPORT_NAME = 'the RDC Sales Register Report'
@@ -40,7 +40,7 @@ export default function RdcSalesRegisterReport() {
           </div>
         </GlassCard>
 
-        <MailSchedules base={BASE} reportName={REPORT_NAME} />
+        <ReportMail base={BASE} reportName={REPORT_NAME} />
       </div>
     </AppShell>
   )

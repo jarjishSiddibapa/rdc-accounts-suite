@@ -291,6 +291,9 @@ def _apply_additive_schema_updates() -> None:
             # the month the Ultrafine Cashflow's mail is of
             ("month_mode", "VARCHAR(20) NOT NULL DEFAULT 'current'"),
             ("month_value", "VARCHAR(7) NULL"),
+            # what the Unaccounted / MRN / PO mail reads from the ERP
+            ("erp_from", "DATE NULL"),
+            ("po_organization", "VARCHAR(240) NULL"),
         ):
             if column not in schedule_columns:
                 with engine.begin() as connection:

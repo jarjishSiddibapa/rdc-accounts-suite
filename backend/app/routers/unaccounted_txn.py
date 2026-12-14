@@ -40,7 +40,9 @@ from app.jobs import (
 from app.permissions import require_app_access
 from app.regional import now_ist
 from app.services import attachment_fit, mailer_shared, send_history, supplier_region
-from app.services.unaccounted import erp_fetch, excel_writers, mappings, processing
+from app.routers.schedule_routes import make_schedules_router
+from app.services.unaccounted import auto_mail, erp_fetch, excel_writers, mappings, processing, report_build
+from app.services.unaccounted import cutoff as cutoff_month
 from app.uploads import save_upload
 
 router = APIRouter(
@@ -150,18 +152,7 @@ class _CollectingLogQueue:
         self.messages.append(item)
 
 
-def _locations_without_incharge(*frames) -> list:
-    """Locations that rows carry (from the supplier's ERP region or the site mapping) but that have no Accounts
-    Incharge on file. The report would otherwise go out with a blank Accounts Incharge for them, so the user is
-    asked to assign one - the same way an unmapped supplier site is asked for."""
-    found = set()
-    for frame in frames:
-        if frame is None or frame.empty or "Location" not in frame.columns or "Accounts Incharge" not in frame.columns:
-            continue
-        loc = frame["Location"].fillna("").astype(str).str.strip()
-        inc = frame["Accounts Incharge"].fillna("").astype(str).str.strip()
-        found.update(loc[(loc != "") & (inc == "")].unique().tolist())
-    return sorted(found, key=str.lower)
+_locations_without_incharge = report_build.locations_without_incharge
 
 
 def _cpu_phase_process_unaccounted(paths: list, supplier_regions: dict | None = None):
@@ -207,6 +198,7 @@ def _job_unaccounted(
     download_name: str,
     allow_unmapped: bool = False,
     progress_cb=None,
+    cutoff: str | None = None,
 ) -> dict:
     if progress_cb:
         progress_cb(0.05, "Processing report...")
@@ -217,6 +209,16 @@ def _job_unaccounted(
             _cpu_phase_process_unaccounted, paths, supplier_regions,
         )
         log_messages[:0] = erp_log
+        kept = report_build.drop_after_cutoff(df, cutoff)
+        if len(kept) != len(df):
+            left_out = len(df) - len(kept)
+            df, total_rows = kept, total_rows - left_out
+            matched = total_rows - int((df["Location"].astype(str).str.strip() == "").sum())
+            log_messages.append(("info", f"Left out {left_out} row(s) of periods after "
+                                         f"{cutoff_month.label(cutoff)}, the cut-off month."))
+            if df.empty:
+                raise JobUserError(
+                    f"There is nothing up to {cutoff_month.label(cutoff)}, the cut-off month, in the chosen files.")
         unmapped = sorted(
             df[df["Location"].astype(str).str.strip() == ""]["Supplier Site"]
             .map(str).unique().tolist()
@@ -381,14 +383,39 @@ def _job_po(
     }
 
 
+def _checked_cutoff(value: str) -> str | None:
+    if not isinstance(value, str):
+        return None          # the endpoint was called as a plain function, without the form field
+    try:
+        return cutoff_month.parse(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _with_cutoff(excluded: set[str], detected: list[str], cutoff: str | None, report_label: str) -> set[str]:
+    """The person's exclusions plus every month after the cut-off; refused when nothing would be left."""
+    if not cutoff:
+        return excluded
+    excluded = excluded | cutoff_month.after(detected, cutoff)
+    if excluded >= set(detected):
+        raise HTTPException(
+            status_code=422,
+            detail=(f"The {report_label} file has nothing up to {cutoff_month.label(cutoff)}, the cut-off month. "
+                    "Choose a later cut-off month."),
+        )
+    return excluded
+
+
 # ── Report generation endpoints ────────────────────────────────────────────────
 
 @router.post("/unaccounted/process")
 async def process_unaccounted(
     files: list[UploadFile] = File(...),
     allow_unmapped: bool = Form(False),
+    cutoff_month_value: str = Form("", alias="cutoff_month"),
     user=Depends(get_current_user),
 ):
+    cutoff = _checked_cutoff(cutoff_month_value)
     paths = [str(await _save_upload(f)) for f in files]
     stem = Path(files[0].filename or "unaccounted").stem
     output_path = str(SCRATCH_DIR / f"{uuid.uuid4()}_{stem}_unaccounted.xlsx")
@@ -399,6 +426,7 @@ async def process_unaccounted(
         output_path,
         f"{stem}_Unaccounted_Transactions.xlsx",
         allow_unmapped=allow_unmapped,
+        cutoff=cutoff,
         owner_id=user.id,
     )
     return {"job_id": job_id}
@@ -409,8 +437,10 @@ async def process_mrn(
     file: UploadFile = File(...),
     exclude_periods: str = Form(""),
     allow_unmapped: bool = Form(False),
+    cutoff_month_value: str = Form("", alias="cutoff_month"),
     user=Depends(get_current_user),
 ):
+    cutoff = _checked_cutoff(cutoff_month_value)
     path = str(await _save_upload(file))
     stem = Path(file.filename or "mrn").stem
     output_path = str(SCRATCH_DIR / f"{uuid.uuid4()}_{stem}_mrn.xlsx")
@@ -424,6 +454,7 @@ async def process_mrn(
             processing.detect_mrn_periods,
         )
         _validate_excluded_periods(excluded, detected, "Pending MRN")
+        excluded = _with_cutoff(excluded, detected, cutoff, "Pending MRN")
     except Exception:
         _unlink_uploaded_paths([path])
         raise
@@ -447,9 +478,11 @@ async def process_po(
     keywords: str = Form(""),
     fuzzy_threshold: Optional[float] = Form(None),
     allow_unmapped: bool = Form(False),
+    cutoff_month_value: str = Form("", alias="cutoff_month"),
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    cutoff = _checked_cutoff(cutoff_month_value)
     path = str(await _save_upload(file))
     stem = Path(file.filename or "po").stem
     output_path = str(SCRATCH_DIR / f"{uuid.uuid4()}_{stem}_po.xlsx")
@@ -463,6 +496,7 @@ async def process_po(
             processing.detect_po_periods,
         )
         _validate_excluded_periods(excluded, detected, "Uninvoiced Expense PO")
+        excluded = _with_cutoff(excluded, detected, cutoff, "Uninvoiced Expense PO")
     except Exception:
         _unlink_uploaded_paths([path])
         raise
@@ -505,8 +539,7 @@ def _month_start(day: date, months_back: int) -> date:
     return date(index // 12, index % 12 + 1, 1)
 
 
-def _previous_quarter_start(today: date) -> date:
-    return _month_start(today, (today.month - 1) % 3 + 3)
+_previous_quarter_start = cutoff_month.previous_quarter_start
 
 
 @router.get("/erp/options")
@@ -524,8 +557,13 @@ def erp_options():
     }
 
 
+def _months_between(from_date: str, to_date: str) -> int:
+    start, end = date.fromisoformat(from_date), date.fromisoformat(to_date)
+    return (end.year - start.year) * 12 + end.month - start.month + 1
+
+
 def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
-                   progress_cb=None, cancel_event=None) -> dict:
+                   progress_cb=None, cancel_event=None, organization: str | None = None) -> dict:
     label = _ERP_REPORT_NAMES[kind]
 
     def step(fraction: float, phase: str) -> None:
@@ -544,28 +582,37 @@ def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
     try:
         if kind == "unaccounted":
             done = []
+            # by accounting period, or (no periods chosen) by accounting date
+            expected = len(periods) or _months_between(from_date, to_date)
 
             def on_period(period: str) -> None:
-                step(0.05 + 0.85 * len(done) / len(periods), f"Reading {period} from the ERP...")
+                step(0.05 + 0.85 * min(len(done), expected - 1) / expected, f"Reading {period} from the ERP...")
                 done.append(period)
 
-            for period, rows in erp_fetch.fetch_unaccounted(periods, cancel_event, on_period=on_period):
+            if periods:
+                fetched = erp_fetch.fetch_unaccounted(periods, cancel_event, on_period=on_period)
+            else:
+                fetched = erp_fetch.fetch_unaccounted_dates(
+                    date.fromisoformat(from_date), date.fromisoformat(to_date), cancel_event, on_period=on_period)
+            for period, rows in fetched:
                 if rows:
                     save(f"ERP Unaccounted {period}.xls", erp_fetch.UNACCOUNTED_HEADERS, rows, period)
                 else:
                     empty.append(period)
-            nothing = f"The ERP has no unaccounted transactions in {', '.join(periods)}."
+            nothing = f"The ERP has no unaccounted transactions in {', '.join(done or periods)}."
         else:
             start, end = date.fromisoformat(from_date), date.fromisoformat(to_date)
             fetch, headers, short = (
                 (erp_fetch.fetch_mrn, erp_fetch.MRN_HEADERS, "Pending MRN") if kind == "mrn"
                 else (erp_fetch.fetch_po, erp_fetch.PO_HEADERS, "Expense PO")
             )
-            rows = fetch(start, end, cancel_event)
+            rows = fetch(start, end, cancel_event, organization=organization) if kind == "po" and organization \
+                else fetch(start, end, cancel_event)
             if rows:
                 step(0.9, f"Saving {len(rows):,} rows...")
                 save(f"ERP {short} {start:%d-%b-%y} to {end:%d-%b-%y}.xls", headers, rows)
-            nothing = f"The ERP has no {label} rows from {start:%d-%b-%Y} to {end:%d-%b-%Y}."
+            nothing = (f"The ERP has no {label} rows from {start:%d-%b-%Y} to {end:%d-%b-%Y}"
+                       + (f" for {organization}." if kind == "po" and organization else "."))
     except oracledb.Error as exc:
         raise JobUserError(
             f"Could not reach the ERP ({str(exc).splitlines()[0]}). Try again, or upload the export file instead."
@@ -582,6 +629,7 @@ class ErpFetchBody(BaseModel):
     from_date: Optional[date] = None
     to_date: Optional[date] = None
     periods: list[str] = []
+    organization: Optional[str] = None      # Expense PO: the program's Organization Name; None is every one
 
 
 @router.post("/erp/fetch")
@@ -595,7 +643,7 @@ def erp_fetch_start(body: ErpFetchBody, user=Depends(get_current_user)):
         )
     periods: list[str] = []
     start = end = ""
-    if body.kind == "unaccounted":
+    if body.kind == "unaccounted" and (body.periods or body.from_date is None):
         periods = list(dict.fromkeys(body.periods))
         if not periods:
             raise HTTPException(status_code=422, detail="Choose at least one period.")
@@ -609,8 +657,25 @@ def erp_fetch_start(body: ErpFetchBody, user=Depends(get_current_user)):
         if body.to_date - body.from_date > timedelta(days=_ERP_MAX_DAYS):
             raise HTTPException(status_code=422, detail="Choose a range of three years or less.")
         start, end = body.from_date.isoformat(), body.to_date.isoformat()
-    job_id = submit_job(_job_erp_fetch, body.kind, start, end, periods, owner_id=user.id)
+    organization = (body.organization or "").strip() or None
+    if organization and body.kind != "po":
+        organization = None
+    job_id = submit_job(_job_erp_fetch, body.kind, start, end, periods,
+                        organization=organization, owner_id=user.id)
     return {"job_id": job_id}
+
+
+@router.get("/erp/organizations")
+def erp_organizations():
+    """The choices of the Expense PO program's Organization Name parameter."""
+    if not _erp_configured():
+        return {"organizations": []}
+    try:
+        return {"organizations": erp_fetch.fetch_organizations()}
+    except (oracledb.Error, JobUserError) as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Could not read the organizations from the ERP ({str(exc).splitlines()[0]}).",
+        ) from exc
 
 
 @router.get("/erp/download/{job_id}")
@@ -1059,11 +1124,9 @@ def _job_mail_send(
     cc_list: list,
     force_send: bool,
     progress_cb=None,
+    cutoff: str | None = None,
 ) -> dict:
     log_q = _LogQueue(progress_cb)
-    unmapped_all: dict[str, list] = {}
-    no_incharge_all: dict[str, list] = {}
-    ua_out = mrn_out = po_out = None
     output_dir = SCRATCH_DIR / f"mail-{uuid.uuid4()}"
     output_dir.mkdir(parents=True, exist_ok=True)
     safe_date = (as_on_date or now_ist().strftime("%d.%m.%Y"))
@@ -1077,48 +1140,19 @@ def _job_mail_send(
     for entry in erp_log:
         log_q.put(entry)
     try:
-        if include_ua and ua_paths:
-            df_ua, *_ = processing.process_report_multi(ua_paths, log_q, supplier_regions)
-            unmapped = sorted(
-                df_ua[df_ua["Location"].astype(str).str.strip() == ""]["Supplier Site"]
-                .map(str).unique().tolist()
-            )
-            if unmapped:
-                unmapped_all["unaccounted"] = unmapped
-            if _locations_without_incharge(df_ua):
-                no_incharge_all["unaccounted"] = _locations_without_incharge(df_ua)
-            ua_out = str(output_dir / f"Unaccounted {safe_month_ua} as on {safe_date}.xlsx")
-            excel_writers.write_formatted_excel(df_ua, ua_out)
-
-        if include_mrn and mrn_path:
-            df_mrn, *_ = processing.process_mrn_report(mrn_path, exclude_periods, log_q, supplier_regions)
-            from app.services.unaccounted.constants import MRN_SITE_COL
-            unmapped = sorted(
-                df_mrn[df_mrn["Location"].astype(str).str.strip() == ""][MRN_SITE_COL]
-                .map(str).unique().tolist()
-            )
-            if unmapped:
-                unmapped_all["mrn"] = unmapped
-            if _locations_without_incharge(df_mrn):
-                no_incharge_all["mrn"] = _locations_without_incharge(df_mrn)
-            mrn_out = str(output_dir / f"Pending MRN till {safe_month_mrn} as on {safe_date}.xlsx")
-            excel_writers.write_formatted_mrn_excel(df_mrn, mrn_out)
-
-        if include_po and po_path:
-            main_df, moved_df, unmapped_df, *_ = processing.process_po_report(
-                po_path, exclude_months, keywords, log_q, fuzzy_threshold, supplier_regions
-            )
-            from app.services.unaccounted.constants import PO_SITE_COL
-            unmapped = (
-                sorted(unmapped_df[PO_SITE_COL].map(str).unique().tolist())
-                if PO_SITE_COL in unmapped_df.columns else []
-            )
-            if unmapped:
-                unmapped_all["po"] = unmapped
-            if _locations_without_incharge(main_df, moved_df):
-                no_incharge_all["po"] = _locations_without_incharge(main_df, moved_df)
-            po_out = str(output_dir / f"Uninvoiced Expense Report till {safe_month_po} as on {safe_date}.xlsx")
-            excel_writers.write_formatted_po_excel(main_df, moved_df, unmapped_df, po_out)
+        built = report_build.build_reports(
+            output_dir=output_dir, safe_date=safe_date, log_q=log_q, supplier_regions=supplier_regions,
+            ua_paths=ua_paths if include_ua else None,
+            mrn_path=mrn_path if include_mrn else None,
+            po_path=po_path if include_po else None,
+            exclude_periods=exclude_periods, exclude_months=exclude_months,
+            keywords=keywords, fuzzy_threshold=fuzzy_threshold,
+            month_ua=safe_month_ua, month_mrn=safe_month_mrn, month_po=safe_month_po, cutoff=cutoff,
+        )
+        ua_out, mrn_out, po_out = built.ua_out, built.mrn_out, built.po_out
+        unmapped_all, no_incharge_all = built.unmapped, built.no_incharge
+    except ValueError as exc:
+        raise JobUserError(str(exc)) from exc
     finally:
         # Inputs are fully consumed by this point and never read again.
         # output_dir is NOT cleaned up here - its 3 generated reports are
@@ -1358,6 +1392,7 @@ async def mail_send(
     to: str = Form(""),
     cc: str = Form(""),
     force_send: bool = Form(False),
+    cutoff_month_value: str = Form("", alias="cutoff_month"),
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1393,6 +1428,7 @@ async def mail_send(
     if include_po and po_file is None:
         raise HTTPException(status_code=422, detail="Upload the Uninvoiced Expense PO export file.")
 
+    cutoff = _checked_cutoff(cutoff_month_value)
     ua_paths = [str(await _save_upload(f)) for f in ua_files] if include_ua else []
     mrn_path = str(await _save_upload(mrn_file)) if (include_mrn and mrn_file) else None
     po_path = str(await _save_upload(po_file)) if (include_po and po_file) else None
@@ -1408,6 +1444,7 @@ async def mail_send(
                 processing.detect_mrn_periods,
             )
             _validate_excluded_periods(excluded_periods_set, detected_mrn, "Pending MRN")
+            excluded_periods_set = _with_cutoff(excluded_periods_set, detected_mrn, cutoff, "Pending MRN")
         if po_path:
             detected_po = await run_in_threadpool(
                 _require_detected_periods,
@@ -1416,6 +1453,7 @@ async def mail_send(
                 processing.detect_po_periods,
             )
             _validate_excluded_periods(excluded_months_set, detected_po, "Uninvoiced Expense PO")
+            excluded_months_set = _with_cutoff(excluded_months_set, detected_po, cutoff, "Uninvoiced Expense PO")
     except Exception:
         _unlink_uploaded_paths([*ua_paths, mrn_path, po_path])
         raise
@@ -1434,6 +1472,34 @@ async def mail_send(
         custom_subject, custom_intro,
         _split_csv(to), _split_csv(cc),
         force_send,
+        cutoff=cutoff,
         owner_id=user.id,
     )
     return {"job_id": job_id}
+
+
+# ── Automatic mail: several schedules, each with its own reports, cut-off month, timing and recipients ──────────
+def _add_schedule_mapping_routes(one: APIRouter) -> None:
+    """The mapping tables under a schedule's address, so a value found missing while previewing its mail can be
+    mapped right under the warning."""
+    @one.get("/mappings/site-location")
+    def schedule_locations(db: Session = Depends(get_db)):
+        return [{"location": name} for name in mappings._known_locations(db)]
+
+    @one.post("/mappings/site-location")
+    def schedule_fix_site(body: SiteFixBody, user=Depends(get_current_user), db: Session = Depends(get_db)):
+        return fix_site_mapping(body, user=user, db=db)
+
+    @one.get("/mappings/location-incharge")
+    def schedule_incharges(db: Session = Depends(get_db)):
+        return [{"accounts_incharge": name} for name in mappings._known_incharges(db)]
+
+    @one.post("/mappings/location-incharge")
+    def schedule_fix_incharge(body: LocationInchargeBody, db: Session = Depends(get_db)):
+        mappings._upsert_location_incharge(body.location, body.accounts_incharge, db)
+        return {"ok": True}
+
+
+router.include_router(make_schedules_router(
+    "unaccounted", auto_mail.run_preview_job, admin_only=True, sender_choice=True,
+    add_schedule_routes=_add_schedule_mapping_routes))

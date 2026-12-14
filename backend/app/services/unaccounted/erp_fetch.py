@@ -257,6 +257,7 @@ SELECT DISTINCT pl.line_num LINE_NUMBER,
    AND ph.vendor_site_id = pvs.vendor_site_id
    AND gcc.CODE_COMBINATION_ID (+) = pd.CODE_COMBINATION_ID
    AND msi.segment1 like 'EXP%'
+   AND ood.ORGANIZATION_NAME = NVL (:P_ORG_NAME, ood.ORGANIZATION_NAME)
    AND ph.CREATION_DATE BETWEEN NVL (:P_FROM, ph.CREATION_DATE) AND NVL (:P_TO, ph.CREATION_DATE)
  ORDER BY 1
 """
@@ -540,12 +541,17 @@ def fetch_mrn(start: _dt.date, end: _dt.date, cancel_event=None) -> list[list[st
     return [[_text(value) for value in row] + [""] for row in rows]
 
 
-def fetch_po(start: _dt.date, end: _dt.date, cancel_event=None) -> list[list[str]]:
-    """Expense POs without an invoice, created between the two dates. Like the ERP report, both dates are
-    taken at 00:00, so POs raised during the To date itself are not included."""
+def fetch_po(start: _dt.date, end: _dt.date, cancel_event=None,
+             organization: str | None = None) -> list[list[str]]:
+    """Expense POs without an invoice, created between the two dates, of one organization or (None) of all. Like
+    the ERP report, both dates are taken at 00:00, so POs raised during the To date itself are not included."""
     with _Erp(cancel_event) as erp:
-        names, rows = erp.query(PO_SQL, P_FROM=_midnight(start), P_TO=_midnight(end))
+        # one organization is picked out here: asked for by name the ERP takes about 40 times as long (86s for one,
+        # 2s for all of them, 14 Dec 2026) for exactly the same rows
+        names, rows = erp.query(PO_SQL, P_FROM=_midnight(start), P_TO=_midnight(end), P_ORG_NAME=None)
     index = {name: position for position, name in enumerate(names)}
+    if organization:
+        rows = [row for row in rows if row[index["ORGANIZATION_NAME"]] == organization]
     out = []
     for row in rows:
         cells = [_text(row[index[column]]) for _, column in PO_COLUMNS]
@@ -589,9 +595,42 @@ def fetch_unaccounted(periods: list[str], cancel_event=None, on_period=None) -> 
                 "AND application_id = 200 AND set_of_books_id = :ledger", period=period, ledger=ledger)
             if not dates:
                 raise JobUserError(f"The ERP has no accounting period called '{period}'.")
-            names, rows = erp.query(UNACCOUNTED_SQL, ledger=ledger, period_start=dates[0][0], period_end=dates[0][1])
-            results.append((period, [_unaccounted_cells(names, row) for row in rows]))
+            results.append((period, _unaccounted_rows(erp, ledger, dates[0][0], dates[0][1])))
     return results
+
+
+def fetch_unaccounted_dates(start: _dt.date, end: _dt.date, cancel_event=None,
+                            on_period=None) -> list[tuple[str, list[list[str]]]]:
+    """The same report by accounting dates (the program's From / To Accounting Date): read one accounting period
+    at a time, each cut to the chosen days, so that every row keeps the period it is counted in."""
+    results = []
+    with _Erp(cancel_event) as erp:
+        ledger = _ledger_id(erp)
+        _, periods = erp.query(
+            "SELECT period_name, start_date, end_date FROM gl_period_statuses "
+            "WHERE application_id = 200 AND set_of_books_id = :ledger AND adjustment_period_flag = 'N' "
+            "AND start_date <= :last AND end_date >= :first ORDER BY start_date",
+            ledger=ledger, first=_midnight(start), last=_midnight(end))
+        if not periods:
+            raise JobUserError("The ERP has no accounting period for those dates.")
+        for name, period_start, period_end in periods:
+            if on_period:
+                on_period(name)
+            results.append((name, _unaccounted_rows(
+                erp, ledger, max(period_start, _midnight(start)), min(period_end, _midnight(end)))))
+    return results
+
+
+def _unaccounted_rows(erp: _Erp, ledger: int, first: _dt.datetime, last: _dt.datetime) -> list[list[str]]:
+    names, rows = erp.query(UNACCOUNTED_SQL, ledger=ledger, period_start=first, period_end=last)
+    return [_unaccounted_cells(names, row) for row in rows]
+
+
+def fetch_organizations(cancel_event=None) -> list[str]:
+    """The choices of the Expense PO program's "Organization Name" parameter (value set "RDC Org Name")."""
+    with _Erp(cancel_event) as erp:
+        _, rows = erp.query("SELECT DISTINCT organization_name FROM org_organization_definitions ORDER BY 1")
+    return [str(name) for (name,) in rows if name]
 
 
 # ── Saving in the ERP export's shape ─────────────────────────────────────────

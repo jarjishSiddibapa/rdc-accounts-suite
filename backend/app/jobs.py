@@ -80,6 +80,8 @@ _ALLOWED_TASKS = frozenset(
         "app.services.debtors_mailer.auto_mail:run_preview_job",
         "app.services.sales_register.auto_mail:run_preview_job",
         "app.services.unidentified_entries.auto_mail:run_preview_job",
+        "app.services.unaccounted.auto_mail:run_auto_mail_job",
+        "app.services.unaccounted.auto_mail:run_preview_job",
         "app.routers.ultrafine_balance_confirmation:_job_preview",
         "app.routers.ultrafine_balance_confirmation:_job_send",
         "app.routers.ultrafine_payment_reminder:_job_preview",
@@ -108,6 +110,8 @@ _RESOURCE_BY_TASK = {
     "app.routers.gst_invoice_adder:_job_enrich": "oracle-gst",
     # the Unaccounted / MRN / PO data reads scan large ERP tables: one at a time with the other big reads
     "app.routers.unaccounted_txn:_job_erp_fetch": "oracle-gst",
+    "app.services.unaccounted.auto_mail:run_auto_mail_job": "oracle-gst",
+    "app.services.unaccounted.auto_mail:run_preview_job": "oracle-gst",
     "app.services.gst_invoice_adder.auto_mail:run_auto_mail_job": "oracle-gst",
     "app.services.gst_invoice_adder.auto_mail:run_preview_job": "oracle-gst",
     # builds the GST report too, on the same connection allowance

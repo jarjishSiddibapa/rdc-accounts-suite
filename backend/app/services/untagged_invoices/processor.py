@@ -54,6 +54,7 @@ from app.services import customer_region, fast_xlsx, tabular_input
 from app.services.erp_ageing import fetch_ageing_from_erp  # noqa: F401 - tests and callers reach it through this module
 from app.services.report_dash import DASH as _DASH, FMT_DEC as _FMT_DEC, FMT_INT as _FMT_INT, is_blank as _is_blank
 from app.services.report_progress import row_progress_reporter
+from app.services.xlsx_formulas import column_ref, count_ifs, mixed_case, sum_ifs
 
 # ── column name resolution (tolerant of minor header drift - trailing
 #    spaces / a stray nbsp are already known to show up in this export,
@@ -759,9 +760,25 @@ def _write_detail_sheet(wb, fmts: _Formats, title: str, df: pd.DataFrame, tab_co
     return sheet
 
 
+def _summary_sources(sheet_name: str, detail: pd.DataFrame, amount_col: str, locations) -> tuple | None:
+    """The detail sheet's columns a summary adds up: (ranges by summary column, the location range, exact).
+    None when the sheet lacks them, so the summary is written as figures."""
+    def column(index):
+        return column_ref(sheet_name, index + 1, 2, len(detail) + 1)
+
+    names = list(detail.columns)
+    outstanding = _find_col(detail.columns, _ACCOUNTED_OUTSTANDING_TOKENS)
+    if outstanding is None or LOCATION_COL not in names:
+        return None
+    ranges = {amount_col: column(names.index(outstanding))}
+    ranges.update({bucket: column(names.index(bucket)) for bucket in BUCKET_COLS if bucket in names})
+    # COUNTIFS and SUMIFS ignore capitals: two locations that differ only in those need the exact comparison
+    return ranges, column(names.index(LOCATION_COL)), mixed_case(locations)
+
+
 def _write_pivot_sheet(wb, fmts: _Formats, title: str, df: pd.DataFrame, tab_color: str,
                        location_col_header: str, amount_col: str, above_30_formula,
-                       footnote: str | None = None) -> None:
+                       footnote: str | None = None, source: tuple | None = None, divisor: int = 1) -> None:
     """Write a Location-wise pivot sheet (Below 1k Summary / Untagged
     Summary) with a live-SUBTOTAL Grand Total row.
 
@@ -776,6 +793,11 @@ def _write_pivot_sheet(wb, fmts: _Formats, title: str, df: pd.DataFrame, tab_col
     Each formula is also written with its current value (Total minus the
     first two buckets, which is what both sheets' formula computes), so a
     reader that does not recalculate still shows the numbers.
+
+    ``source`` is (sheet name, rows) of the detail sheet in the same workbook:
+    the counts and amounts are then COUNTIFS / SUMIFS over it (amounts divided
+    by ``divisor``). Without it (the small workbook the mail tables are read
+    from) they are written as figures.
     """
     ws = wb.add_worksheet(title)
     ws.set_tab_color("#" + tab_color)
@@ -794,6 +816,10 @@ def _write_pivot_sheet(wb, fmts: _Formats, title: str, df: pd.DataFrame, tab_col
     for ci, col_name in enumerate(cols):
         ws.write_string(0, ci, header_labels.get(col_name, col_name.strip()), fmts.pivot_header)
 
+    sources = None
+    if source and len(source[1]) and n_rows:
+        sources = _summary_sources(source[0], source[1], amount_col, df[LOCATION_COL].dropna())
+
     amount_col_idx = cols.index(amount_col) + 1          # 1-based column numbers
     bucket_first_idx = amount_col_idx + 1
     bucket_last_idx = bucket_first_idx + len(BUCKET_COLS) - 1
@@ -807,6 +833,7 @@ def _write_pivot_sheet(wb, fmts: _Formats, title: str, df: pd.DataFrame, tab_col
     for ri, row_vals in enumerate(df[data_cols].itertuples(index=False, name=None), 2):
         parity = 1 if ri % 2 == 0 else 0
         row_numbers = [0.0] * len(data_cols)
+        location = _DASH if _is_blank(row_vals[0]) else str(row_vals[0])      # as the detail sheet writes it
         for pos, (col_name, val) in enumerate(zip(data_cols, row_vals)):
             if col_name in (LOCATION_COL, "Account Incharges"):
                 ws.write_string(ri - 1, pos, _DASH if _is_blank(val) else str(val), fmts.pivot_text[parity])
@@ -817,7 +844,20 @@ def _write_pivot_sheet(wb, fmts: _Formats, title: str, df: pd.DataFrame, tab_col
                 ws.write_string(ri - 1, pos, _DASH, cell_fmt)
             else:
                 number = int(val) if is_count else _snap_to_zero(float(val))
-                ws.write_number(ri - 1, pos, number, cell_fmt)
+                if sources and (is_count or col_name in sources[0]):
+                    ranges, places, exact = sources
+                    if is_count:
+                        formula = count_ifs([(places, location)], exact)
+                    else:
+                        formula = sum_ifs(ranges[col_name], [(places, location)], exact)[1:]
+                        if divisor != 1:
+                            formula += f"/{divisor}"
+                        # to the paisa; an amount too small to show is a true zero, as before
+                        places_kept = 2 if divisor == 1 or (number == 0 and float(val) != 0) else 7
+                        formula = f"=ROUND({formula},{places_kept})"
+                    ws.write_formula(ri - 1, pos, formula, cell_fmt, number)
+                else:
+                    ws.write_number(ri - 1, pos, number, cell_fmt)
                 row_numbers[pos] = float(number)
                 column_sums[pos] += number
 
@@ -862,20 +902,23 @@ def _above_30_formula(amount_ref, bucket_refs) -> str:
     return f"=ROUND({amount_ref}-{bucket_refs[0]}-{bucket_refs[1]},2)"
 
 
-def _untagged_summary_sheet(wb, fmts: _Formats, df: pd.DataFrame, footnote: bool = True) -> None:
+def _untagged_summary_sheet(wb, fmts: _Formats, df: pd.DataFrame, footnote: bool = True,
+                            detail: pd.DataFrame | None = None) -> None:
     _write_pivot_sheet(
         wb, fmts, "Untagged Summary", df, "6A1B9A",
         location_col_header="Location Name", amount_col="Accounted Outstanding",
         above_30_formula=_above_30_formula,
         footnote=LAKHS_NOTE if footnote else None,
+        source=None if detail is None else ("Untagged Ageing", detail), divisor=_LAKH,
     )
 
 
-def _below_1k_summary_sheet(wb, fmts: _Formats, df: pd.DataFrame) -> None:
+def _below_1k_summary_sheet(wb, fmts: _Formats, df: pd.DataFrame, detail: pd.DataFrame | None = None) -> None:
     _write_pivot_sheet(
         wb, fmts, "Below 1k Summary", df, "00897B",
         location_col_header="Location Name", amount_col="Total O/S",
         above_30_formula=_above_30_formula,
+        source=None if detail is None else ("Below 1k Ageing", detail),
     )
 
 
@@ -924,7 +967,7 @@ def write_report(
     if not only_full_ageing:
         if progress_cb:
             progress_cb(0.55, "Writing Untagged Summary...")
-        _untagged_summary_sheet(wb, fmts, df_untagged_summary)
+        _untagged_summary_sheet(wb, fmts, df_untagged_summary, detail=df_untagged_ageing)
 
         if progress_cb:
             progress_cb(0.60, "Writing Untagged Ageing...")
@@ -935,7 +978,7 @@ def write_report(
 
         if progress_cb:
             progress_cb(0.65, "Writing Below 1k Summary...")
-        _below_1k_summary_sheet(wb, fmts, df_below_1k_summary)
+        _below_1k_summary_sheet(wb, fmts, df_below_1k_summary, detail=df_below_1k_ageing)
 
         if progress_cb:
             progress_cb(0.68, "Writing Below 1k Ageing...")

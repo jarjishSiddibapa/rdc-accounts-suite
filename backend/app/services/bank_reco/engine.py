@@ -517,7 +517,10 @@ def finish(g: dict, out_dir: Path, closing: float | None, *, dashboard_rows: lis
         def front(wb):
             st = dashboard_mod.Styles(wb)
             dashboard_mod.write_dashboard(wb, st, dashboard_rows, head["as_of"], highlight=(bank_info or {}).get("name"))
-            dashboard_mod.write_bank_summary(wb, st, bank_info)
+            sources = {"lines": len(statement.lines) if statement is not None else 0,
+                       "rows": {workbook.S_NEG: len(kept["negotiable"]), workbook.S_REC: len(kept["remitted"]),
+                                workbook.S_JE: len(kept["journals"]), workbook.S_BT: len(kept["transfers"])}}
+            dashboard_mod.write_bank_summary(wb, st, bank_info, sources)
 
         def back(wb):
             if statement is not None:

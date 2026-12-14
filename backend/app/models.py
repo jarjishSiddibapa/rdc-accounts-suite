@@ -473,7 +473,11 @@ class MailSchedule(Base):
     # the month the report is of (the Ultrafine Cashflow only): "current", "last" or a picked "month" ("YYYY-MM")
     month_mode  = Column(String(20), default="current", nullable=False)
     month_value = Column(String(7), nullable=True)
-    # the Debtors Reports only: which of its three reports it sends
+    # the Unaccounted / Pending MRN / Expense PO mail only: the day the ERP is read from (NULL: the start of the
+    # quarter before the cut-off month's) and the Expense PO's Organization Name (NULL: every organization)
+    erp_from        = Column(Date, nullable=True)
+    po_organization = Column(String(240), nullable=True)
+    # which of its (up to three) reports a schedule sends, in the order of the application's report choices
     ageing     = Column(Boolean, default=True, nullable=False)      # the ageing with the GST invoice numbers
     unapplied  = Column(Boolean, default=True, nullable=False)      # the Unapplied Receipts report
     untagged   = Column(Boolean, default=True, nullable=False)      # the Untagged Invoices report (with Below 1k)

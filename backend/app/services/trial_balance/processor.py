@@ -17,6 +17,7 @@ from app.services import tabular_input
 
 from . import mapping_store
 from app.services.report_progress import row_progress_reporter
+from app.services.xlsx_formulas import column_ref, mixed_case, sum_ifs
 
 # ---------------------------------------------------------------------------
 # Public constants
@@ -247,6 +248,9 @@ def _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt):
 
     Only rows with a resolved Region are included — unmapped rows have
     nowhere sensible to land in this summary.
+
+    Every figure is an Excel formula: each cell a SUMIFS over the "Trial Balance"
+    sheet, the totals SUM / SUBTOTAL over the cells.
     """
     ws = wb.add_worksheet("Pivot Summary")
 
@@ -263,8 +267,6 @@ def _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt):
                               "valign": "vcenter"})
     num_fmt = wb.add_format({"border": 1, "border_color": "#000000",
                               "num_format": _INDIAN_AMT_FMT})
-    dash_fmt = wb.add_format({"border": 1, "border_color": "#000000",
-                               "align": "center", "font_color": "#999999"})
     # a zero total keeps its formula and shows "-" through this number format
     zero_fmt = _INDIAN_AMT_FMT
     dash_total_fmt = wb.add_format({"border": 1, "border_color": "#000000", "align": "center",
@@ -314,6 +316,13 @@ def _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt):
     # panes) still see the right number without needing Excel to run first.
     col_totals = [0.0] * (len(pivot_accounts) + 1)   # + 1 for Grand Total col
 
+    def _data_column(name):
+        return column_ref("Trial Balance", df.columns.get_loc(name) + 1, 2, len(df) + 1)
+
+    if regions:
+        endings, regions_ref, codes_ref = (_data_column(n) for n in ("Ending Balance", "Region", "Account Code"))
+        exact = mixed_case(regions)                     # SUMIFS ignores capitals
+
     data_row_start = 2
     r = data_row_start
     for region in regions:
@@ -326,8 +335,11 @@ def _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt):
             val = float(region_rows.loc[region_rows["Account Code"] == code, "_ending"].sum())
             row_total += val
             col_totals[i] += val
-            (ws.write(r, 2 + i, "-", dash_fmt) if val == 0.0
-             else ws.write_number(r, 2 + i, val, num_fmt))
+            formula = sum_ifs(endings, [(regions_ref, region), (codes_ref, str(code))], exact)
+            nil = round(val, 2) == 0
+            # to the paisa, so balances that cancel out are a true zero
+            ws.write_formula(r, 2 + i, f"=ROUND({formula[1:]},2)",
+                             dash_total_fmt if nil else num_fmt, 0 if nil else val)
         # Grand Total column is a per-row =SUM formula over that row's
         # account columns rather than a plain number, so it stays correct
         # even if a cell is edited by hand afterwards.

@@ -73,6 +73,7 @@ from openpyxl.utils import get_column_letter
 from app.services.report_dash import FMT_DEC, FMT_INT
 from app.services.report_progress import row_progress_reporter
 from app.services.xlsx_formula_cache import cache_formula_values, inject_cached_values
+from app.services.xlsx_formulas import column_ref, mixed_case, set_formula, sum_ifs, text as formula_text
 
 from app.jobs import JobCancelled, JobUserError
 from app.services import customer_region, tabular_input
@@ -80,6 +81,10 @@ from app.oracle_runtime import initialize_oracle_client
 
 # a total that comes to zero keeps its formula and shows blank (positive; negative; zero section left empty)
 _ZERO_BLANK_FMT = "#,##0.00;-#,##0.00;;@"
+# the ageing buckets: (up to this many days, label), and the label for anything older
+_AGE_STEPS = ((15, "0 - 15"), (30, "16 - 30"), (60, "31 - 60"), (90, "61 - 90"), (120, "91 - 120"),
+              (150, "121 - 150"), (180, "151 - 180"), (360, "181 - 360"))
+_OLDEST_AGE = "360+ days"
 
 logger = logging.getLogger(__name__)
 
@@ -588,15 +593,10 @@ def process_report(input_path: str, log_q, as_on_date: _dt.date = None, *,
             if pd.isna(days):
                 return ""
             d = int(days)
-            if d <= 15:   return "0 - 15"
-            if d <= 30:   return "16 - 30"
-            if d <= 60:   return "31 - 60"
-            if d <= 90:   return "61 - 90"
-            if d <= 120:  return "91 - 120"
-            if d <= 150:  return "121 - 150"
-            if d <= 180:  return "151 - 180"
-            if d <= 360:  return "181 - 360"
-            return "360+ days"
+            for upto, label in _AGE_STEPS:
+                if d <= upto:
+                    return label
+            return _OLDEST_AGE
 
         df["Ageing Bucket"] = df["Due Days"].apply(_bucket)
         log_q.put(("ok", f"Ageing buckets computed (as on {as_on_date.strftime('%d-%b-%Y')})"))
@@ -932,6 +932,39 @@ def _thin_border():
     return Border(left=s, right=s, top=s, bottom=s)
 
 
+def _age_formulas(ws, cols: list, first: int, n_rows: int, as_on_date: _dt.date) -> None:
+    """Due Days and Ageing Bucket are worked out from the row's own Payment Date, so they are written as formulas.
+    A cell keeps its plain figure where the formula would not give it (a date that could not be read, say)."""
+    if "Due Days" not in cols:
+        return
+    days_col = cols.index("Due Days") + 1
+    paid_col = cols.index("Payment Date") + 1 if "Payment Date" in cols else None
+    bucket_col = cols.index("Ageing Bucket") + 1 if "Ageing Bucket" in cols else None
+    day = as_on_date.date() if isinstance(as_on_date, _dt.datetime) else as_on_date
+    today = f"DATE({day.year},{day.month},{day.day})"
+    days_letter = get_column_letter(days_col)
+    for ri in range(first, first + n_rows):
+        cell = ws.cell(row=ri, column=days_col)
+        days = cell.value
+        if not isinstance(days, int):
+            continue
+        if paid_col:
+            paid = ws.cell(row=ri, column=paid_col).value
+            midnight = not isinstance(paid, _dt.datetime) or paid.time() == _dt.time()
+            paid_day = paid.date() if isinstance(paid, _dt.datetime) else paid
+            if isinstance(paid_day, _dt.date) and midnight and (day - paid_day).days == days:
+                set_formula(cell, f"={today}-{get_column_letter(paid_col)}{ri}", days)
+        if bucket_col:
+            bucket = ws.cell(row=ri, column=bucket_col)
+            label = next((name for upto, name in _AGE_STEPS if days <= upto), _OLDEST_AGE)
+            if bucket.value == label:
+                here = f"{days_letter}{ri}"
+                chain = formula_text(_OLDEST_AGE)
+                for upto, name in reversed(_AGE_STEPS):
+                    chain = f"IF({here}<={upto},{formula_text(name)},{chain})"
+                set_formula(bucket, "=" + chain, label)
+
+
 def _write_totals_row(ws, df: pd.DataFrame, cols: list, n_rows: int,
                       bdr, hdr_bg: str = "1F3864", first: int = 3):
     """
@@ -1123,6 +1156,8 @@ def write_formatted_excel(df_main: pd.DataFrame, df_advance: pd.DataFrame,
         width = min(max(max_len + 3, 10), 45)
         ws.column_dimensions[col_letter].width = width
 
+    _age_formulas(ws, cols, first, n_rows, as_on_date)       # after the widths, which are measured on the figures
+
     # ── Grand Total row (Sheet 1) ─────────────────────────────────────────────
     _write_totals_row(ws, df_main, cols, n_rows, bdr, HDR_BG, first)
 
@@ -1148,7 +1183,8 @@ def write_formatted_excel(df_main: pd.DataFrame, df_advance: pd.DataFrame,
     # Added to the workbook already in memory and saved once. It used to be
     # saved, re-read from disk, given the Summary and saved again - three
     # passes over every data cell for one small sheet.
-    _write_pivot_sheet(wb, df_main, as_on_date, incharge_map=incharge_map or {}, titles=titles)
+    _write_pivot_sheet(wb, df_main, as_on_date, incharge_map=incharge_map or {}, titles=titles,
+                       rows=(ws.title, cols, first, n_rows))
     summary_idx = wb.sheetnames.index("Summary")
     wb.move_sheet("Summary", offset=-summary_idx)
     if look == "accounts":
@@ -1162,9 +1198,12 @@ def write_formatted_excel(df_main: pd.DataFrame, df_advance: pd.DataFrame,
 
 
 def _write_pivot_sheet(wb, df: pd.DataFrame, as_on_date: _dt.date,
-                       incharge_map: dict = None, titles: bool = True):
+                       incharge_map: dict = None, titles: bool = True, rows: tuple = None):
     """Add a Summary sheet: Location × Ageing Bucket, ALL values in Lakhs.
-    Grand Total (in Lakhs) is the FIRST column after Location Name."""
+    Grand Total (in Lakhs) is the FIRST column after Location Name.
+
+    ``rows`` is (sheet name, headings, first data row, row count) of the sheet holding ``df``'s rows: each figure is
+    then a SUMIFS over that sheet."""
     incharge_map = incharge_map or {}
 
     # ── Compute Total Amount = On Account/Prepayment + Unapplied ─────────────
@@ -1269,6 +1308,18 @@ def _write_pivot_sheet(wb, df: pd.DataFrame, as_on_date: _dt.date,
         c.font = hdr_font
         c.fill = hdr_fill
 
+    # what each figure adds up: the amount columns of the receipts sheet, by Location and Ageing Bucket
+    sources = None
+    if rows:
+        sheet_name, headings, first_row, count = rows
+
+        def _column(name):
+            return column_ref(sheet_name, headings.index(name) + 1, first_row, first_row + count - 1)
+
+        amounts = [_column(name) for name in (unapplied_col, prepay_col) if name]
+        sources = (amounts, _column("Location"), _column("Ageing Bucket"))
+        exact = mixed_case(df["Location"].dropna().unique())    # SUMIFS ignores capitals
+
     # Data rows
     for ri, (loc, row_data) in enumerate(pivot.iterrows(), head + 1):
         ws.row_dimensions[ri].height = 17
@@ -1299,9 +1350,14 @@ def _write_pivot_sheet(wb, df: pd.DataFrame, as_on_date: _dt.date,
                     f"=SUM({get_column_letter(bucket_first_col)}{ri}:"
                     f"{get_column_letter(bucket_last_col)}{ri})"
                 )
+            elif sources and sources[0]:
+                amounts, places, buckets = sources
+                parts = [sum_ifs(amount, [(places, loc), (buckets, col_name)], exact)[1:] for amount in amounts]
+                # to the paisa (7 places of a lakh), so amounts that cancel out are a true zero
+                set_formula(c, f"=ROUND(({'+'.join(parts)})/{LAKH},7)", round(float(val), 7) or 0)
             else:
                 c.value = float(val) if val and val != 0 else None
-            c.number_format = _ZERO_BLANK_FMT if is_grand else "#,##0.00"
+            c.number_format = _ZERO_BLANK_FMT if is_grand or sources else "#,##0.00"
             c.border        = bdr
             c.alignment     = c_right
             if is_grand:
@@ -1446,6 +1502,8 @@ def _write_advance_sheet(wb, df_advance: pd.DataFrame, as_on_date: _dt.date, tit
                 max_len = max(max_len, len(str(v)))
         ws.column_dimensions[get_column_letter(ci)].width = min(max(max_len + 3, 10), 45)
 
+    _age_formulas(ws, cols, first, n_rows, as_on_date)
+
     # Grand Total row — Advance sheet uses burnt-orange header colour
     _write_totals_row(ws, df_advance, cols, n_rows, bdr, "7B2D00", first)
 
@@ -1551,6 +1609,8 @@ def _write_unidentified_sheet(wb, df_unid: pd.DataFrame, as_on_date: _dt.date, t
             if v is not None:
                 max_len = max(max_len, len(str(v)))
         ws.column_dimensions[get_column_letter(ci)].width = min(max(max_len + 3, 10), 45)
+
+    _age_formulas(ws, cols, first, n_rows, as_on_date)
 
     # Grand Total row — Unidentified sheet uses slate header colour
     _write_totals_row(ws, df_unid, cols, n_rows, bdr, "37474F", first)

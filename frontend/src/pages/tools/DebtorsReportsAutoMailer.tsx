@@ -5,7 +5,7 @@ import { GlassCard } from '@/components/GlassCard'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { MappingTable, type MappingColumn, type MappingRow } from '@/components/MappingTable'
 import { LoadingNotice } from '@/components/LoadingNotice'
-import { MailSchedules } from '@/components/MailSchedules'
+import { ReportMail } from '@/components/ReportMail'
 import { type MappingFix } from '@/components/ReportMailPanel'
 import { ApiError, del, get, post, put } from '@/lib/api'
 import { segmentClass } from '@/utils/segment'
@@ -150,7 +150,7 @@ export default function DebtorsReportsAutoMailer() {
           </div>
         </GlassCard>
 
-        <MailSchedules
+        <ReportMail
           base={BASE}
           reportName="the Debtors Reports"
           showUnmapped

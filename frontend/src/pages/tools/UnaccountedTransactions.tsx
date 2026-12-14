@@ -46,6 +46,10 @@ import { EXCEL_ACCEPT } from '@/lib/fileTypes'
 import { segmentClass } from '@/utils/segment'
 import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
 import { ErpSource, useErpOptions, type ErpKind } from '@/components/ErpSource'
+import { CutoffMonth } from '@/components/CutoffMonth'
+import { ReportMail } from '@/components/ReportMail'
+import type { MappingFix } from '@/components/ReportMailPanel'
+import { afterCutoff } from '@/lib/cutoff'
 
 const BASE = '/tools/unaccounted'
 
@@ -456,6 +460,7 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
   const autoDownload = useRef(false)   // "Download anyway": save the file as soon as it is written
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
+  const [cutoff, setCutoff] = useState('')
 
   /** `fetched`: files just read from the ERP, not yet in state. */
   async function handleRun(allowUnmapped = false, fetched?: File[]) {
@@ -470,6 +475,7 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
       const fd = new FormData()
       source.forEach((f) => fd.append('files', f))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
+      if (cutoff) fd.append('cutoff_month', cutoff)
       const res = await postForm<{ job_id: string }>(`${BASE}/unaccounted/process`, fd)
       setJobId(res.job_id)
       // submitting stays true until the background job itself settles
@@ -493,12 +499,14 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
+      <CutoffMonth value={cutoff} onChange={setCutoff} disabled={submitting || fetching} />
       {erp && (
         <>
           <ErpSource
             base={BASE}
             options={erp}
             kinds={['unaccounted']}
+            cutoff={cutoff}
             actionLabel="Fetch from ERP & generate report"
             loaded={files.length > 0 ? ['unaccounted'] : []}
             disabled={submitting}
@@ -583,6 +591,7 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
   const periodPagination = usePagination(periods, 10, file?.name)
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
+  const [cutoff, setCutoff] = useState('')
 
   /** True once the file's periods are known, so a report can be made from it. */
   async function handleFileSelected(f: File[]): Promise<boolean> {
@@ -637,6 +646,7 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
       fd.append('file', source)
       fd.append('exclude_periods', excludePeriods.join(','))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
+      if (cutoff) fd.append('cutoff_month', cutoff)
       const res = await postForm<{ job_id: string }>(`${BASE}/mrn/process`, fd)
       setJobId(res.job_id)
     } catch (err) {
@@ -657,6 +667,7 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
+      <CutoffMonth value={cutoff} onChange={setCutoff} disabled={submitting || fetching} />
       {erp && (
         <>
           <ErpSource
@@ -704,7 +715,8 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
               <label key={p} className="inline-flex items-center gap-2 text-sm text-ink">
                 <input
                   type="checkbox"
-                  checked={includedPeriods[p] ?? true}
+                  disabled={afterCutoff(p, cutoff)}
+                  checked={!afterCutoff(p, cutoff) && (includedPeriods[p] ?? true)}
                   onChange={(e) => setIncludedPeriods((prev) => ({ ...prev, [p]: e.target.checked }))}
                   className="h-4 w-4 accent-accent"
                 />
@@ -788,6 +800,7 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
   const monthPagination = usePagination(months, 10, file?.name)
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
+  const [cutoff, setCutoff] = useState('')
 
   /** True once the file's months are known, so a report can be made from it. */
   async function handleFileSelected(f: File[]): Promise<boolean> {
@@ -842,6 +855,7 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
       fd.append('file', source)
       fd.append('exclude_months', excludeMonths.join(','))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
+      if (cutoff) fd.append('cutoff_month', cutoff)
       // keywords/fuzzy_threshold deliberately omitted - backend falls back to
       // the saved PO Keywords mapping (see Mappings tab).
       const res = await postForm<{ job_id: string }>(`${BASE}/po/process`, fd)
@@ -864,6 +878,7 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
+      <CutoffMonth value={cutoff} onChange={setCutoff} disabled={submitting || fetching} />
       {erp && (
         <>
           <ErpSource
@@ -911,7 +926,8 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
               <label key={m} className="inline-flex items-center gap-2 text-sm text-ink">
                 <input
                   type="checkbox"
-                  checked={includedMonths[m] ?? true}
+                  disabled={afterCutoff(m, cutoff)}
+                  checked={!afterCutoff(m, cutoff) && (includedMonths[m] ?? true)}
                   onChange={(e) => setIncludedMonths((prev) => ({ ...prev, [m]: e.target.checked }))}
                   className="h-4 w-4 accent-accent"
                 />
@@ -1274,6 +1290,7 @@ function MailTab({
   const poDetectionRequest = useRef(0)
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
+  const [cutoff, setCutoff] = useState('')
   const mrnPeriodPagination = usePagination(mrnPeriods, 10, mrnFile?.name)
   const poMonthPagination = usePagination(poMonths, 10, poFile?.name)
   const suggestedSubject = buildSuggestedMailSubject(
@@ -1426,6 +1443,7 @@ function MailTab({
       fd.append('to', to)
       fd.append('cc', cc)
       fd.append('force_send', String(forceSend))
+      if (cutoff) fd.append('cutoff_month', cutoff)
       const res = await postForm<{ job_id: string }>(`${BASE}/mail/send`, fd)
       setJobId(res.job_id)
       // submitting stays true until the job itself settles (see
@@ -1579,6 +1597,26 @@ function MailTab({
         </div>
       </div>
 
+      <div className="rounded-xl border border-border p-4">
+        <CutoffMonth
+          value={cutoff}
+          onChange={(month) => {
+            setCutoff(month)
+            // a preview built with another cut-off must not stay on screen to be sent
+            setJobId(null)
+            setJobResult(null)
+            setSentResult(null)
+            if (month) {
+              setMonthSubject(month)
+              setMonthUa(month)
+              setMonthMrn(month)
+              setMonthPo(month)
+            }
+          }}
+          disabled={submitting || confirmSending || fetching}
+        />
+      </div>
+
       {erp && erpKinds.length > 0 && (
         <>
           <ErpSource
@@ -1587,6 +1625,7 @@ function MailTab({
             kinds={erpKinds}
             actionLabel={erpKinds.length > 1 ? `Fetch all ${erpKinds.length} reports from ERP` : 'Fetch from ERP'}
             loaded={erpLoaded}
+            cutoff={cutoff}
             disabled={submitting || confirmSending}
             onBusyChange={setFetching}
             onFiles={handleErpFiles}
@@ -1642,7 +1681,8 @@ function MailTab({
                   <label key={p} className="inline-flex items-center gap-2 text-sm text-ink">
                     <input
                       type="checkbox"
-                      checked={mrnIncluded[p] ?? true}
+                      disabled={afterCutoff(p, cutoff)}
+                      checked={!afterCutoff(p, cutoff) && (mrnIncluded[p] ?? true)}
                       onChange={(e) => setMrnIncluded((prev) => ({ ...prev, [p]: e.target.checked }))}
                       className="h-4 w-4 accent-accent"
                     />
@@ -1692,7 +1732,8 @@ function MailTab({
                   <label key={m} className="inline-flex items-center gap-2 text-sm text-ink">
                     <input
                       type="checkbox"
-                      checked={poIncluded[m] ?? true}
+                      disabled={afterCutoff(m, cutoff)}
+                      checked={!afterCutoff(m, cutoff) && (poIncluded[m] ?? true)}
                       onChange={(e) => setPoIncluded((prev) => ({ ...prev, [m]: e.target.checked }))}
                       className="h-4 w-4 accent-accent"
                     />
@@ -2836,6 +2877,43 @@ function PoExcludedPanel() {
   )
 }
 
+// ── the mail: sent by hand, or by itself on a schedule ────────────────────
+
+function MailSection(props: Parameters<typeof MailTab>[0]) {
+  return (
+    <ReportMail
+      byHand={<MailTab {...props} />}
+      base={BASE}
+      reportName="the reports"
+      showUnmapped
+      unmappedText={SCHEDULE_UNMAPPED_TEXT}
+      mappingFixes={SCHEDULE_MAPPING_FIXES}
+      unmappedHint="Map each value above and preview again, or preview anyway - those rows have a blank Location or Accounts Incharge."
+    />
+  )
+}
+
+const SCHEDULE_MAPPING_FIXES: Record<string, MappingFix> = {
+  'Supplier sites with no Location': {
+    fieldLabel: 'Location',
+    mappingKey: 'site-location',
+    suggestionKey: 'location',
+    buildBody: (item, value) => ({ supplier_site: item, location: value }),
+  },
+  'Locations with no Accounts Incharge': {
+    fieldLabel: 'Accounts Incharge',
+    mappingKey: 'location-incharge',
+    suggestionKey: 'accounts_incharge',
+    buildBody: (item, value) => ({ location: item, accounts_incharge: value }),
+  },
+}
+
+const SCHEDULE_UNMAPPED_TEXT = {
+  label: 'If a supplier site or location has no mapping',
+  send: 'Send anyway (those rows have a blank Location or Accounts Incharge)',
+  hold: 'Hold the mail until they are mapped',
+}
+
 const MAPPINGS_SECTIONS = [
   { key: 'location-incharge', label: 'Location → Incharge' },
   { key: 'site-overrides', label: 'Supplier Site Overrides' },
@@ -2886,7 +2964,9 @@ const TOP_TABS = [
 ] as const
 
 export default function UnaccountedTransactions() {
-  const [tab, setTab] = useState<(typeof TOP_TABS)[number]['key']>('unaccounted')
+  const [tab, setTab] = useState<(typeof TOP_TABS)[number]['key']>(() =>
+    new URLSearchParams(window.location.search).has('schedule') ? 'mail' : 'unaccounted',
+  )
   const [knownLocations, setKnownLocations] = useState<string[]>([])
   const [historyKey, setHistoryKey] = useState(0)
 
@@ -2934,7 +3014,7 @@ export default function UnaccountedTransactions() {
           {tab === 'mrn' && <MrnTab knownLocations={knownLocations} />}
           {tab === 'po' && <PoTab knownLocations={knownLocations} />}
           {tab === 'mail' && (
-            <MailTab
+            <MailSection
               knownLocations={knownLocations}
               onManageMappings={() => setTab('mappings')}
               onSent={() => setHistoryKey((k) => k + 1)}

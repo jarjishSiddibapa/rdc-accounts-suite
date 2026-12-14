@@ -38,6 +38,7 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from openpyxl.utils.cell import range_boundaries
 
@@ -71,6 +72,8 @@ def _resolve_sheet_formulas(ws) -> dict[str, float]:
     mailer_shared.sheet_to_html's _display_value exactly, so the number a
     user sees in the email preview and the number cached into the actual
     .xlsx are always the same value, computed the same way."""
+    # Figures the writer already worked out for its formulas (app.services.xlsx_formulas.set_formula).
+    known = getattr(ws, "_formula_values", {})
     resolved: dict[str, object] = {}
     resolving: set[str] = set()
 
@@ -83,6 +86,9 @@ def _resolve_sheet_formulas(ws) -> dict[str, float]:
         if not (isinstance(raw, str) and raw.startswith("=")):
             resolved[coordinate] = raw
             return raw
+        if coordinate in known:
+            resolved[coordinate] = known[coordinate]
+            return known[coordinate]
         if coordinate in resolving:
             return None
 
@@ -131,6 +137,8 @@ def _resolve_sheet_formulas(ws) -> dict[str, float]:
                 result = _value(cell)
                 if isinstance(result, (int, float)) and not isinstance(result, bool):
                     values[cell.coordinate] = result
+                elif isinstance(result, str) and cell.coordinate in known:
+                    values[cell.coordinate] = result             # a formula whose result is text
     return values
 
 
@@ -178,7 +186,8 @@ def _sheet_name_to_xml_path(workbook_xml: str, rels_xml: str) -> dict[str, str]:
     return mapping
 
 
-_CELL_RE = re.compile(r'<c r="([A-Z]{1,3}\d+)"([^>]*)>(.*?)</c>', re.DOTALL)
+# "(?<!/)": an empty cell written as <c .../> has no end tag, and must not swallow the formula cell after it
+_CELL_RE = re.compile(r'<c r="([A-Z]{1,3}\d+)"([^>]*?)(?<!/)>(.*?)</c>', re.DOTALL)
 _INNER_FORMULA_RE = re.compile(r'(<f[^>]*>.*?</f>)(?:<v>.*?</v>)?$', re.DOTALL)
 
 
@@ -220,7 +229,12 @@ def _inject_into_sheet_xml(xml_text: str, cell_values: dict[str, float]) -> str:
             # exact shape expected - leave byte-for-byte untouched rather
             # than risk corrupting it.
             return match.group(0)
-        return f'<c r="{coordinate}"{match.group(2)}>{inner_match.group(1)}<v>{cell_values[coordinate]}</v></c>'
+        value = cell_values[coordinate]
+        attributes = match.group(2)
+        if isinstance(value, str):                              # t="str": the stored result of a formula is text
+            attributes = re.sub(r'\s+t="[^"]*"', "", attributes) + ' t="str"'
+            value = escape(value)
+        return f'<c r="{coordinate}"{attributes}>{inner_match.group(1)}<v>{value}</v></c>'
 
     return _CELL_RE.sub(_replace, xml_text)
 

@@ -134,6 +134,17 @@ class FetchEndpointTests(unittest.TestCase):
         self.assertEqual(answer, {"job_id": "job-1"})
         self.assertEqual(submit.call_args.args[1:], ("po", "2026-07-01", "2026-12-12", []))
 
+    def test_unaccounted_can_be_chosen_by_date_instead_of_period(self):
+        _, submit = self.start(kind="unaccounted", from_date="2026-10-01", to_date="2026-11-30")
+        self.assertEqual(submit.call_args.args[1:], ("unaccounted", "2026-10-01", "2026-11-30", []))
+
+    def test_the_organization_only_goes_with_the_po_report(self):
+        _, submit = self.start(kind="po", from_date="2026-10-01", to_date="2026-11-30", organization=" Plant A ")
+        self.assertEqual(submit.call_args.kwargs["organization"], "Plant A")
+        for body in ({"kind": "mrn"}, {"kind": "po", "organization": "   "}):
+            _, submit = self.start(**{"from_date": "2026-10-01", "to_date": "2026-11-30", "organization": "Plant A", **body})
+            self.assertIsNone(submit.call_args.kwargs["organization"])
+
     def test_periods_are_checked_and_not_repeated(self):
         _, submit = self.start(kind="unaccounted", periods=["Dec-26", "Dec-26"])
         self.assertEqual(submit.call_args.args[4], ["Dec-26"])
@@ -171,3 +182,32 @@ class FetchEndpointTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_one_organization_is_picked_out_of_the_full_po_read(monkeypatch):
+    names = [column for _, column in erp_fetch.PO_COLUMNS]
+    asked = {}
+
+    def row(organization, number):
+        return tuple(organization if name == "ORGANIZATION_NAME" else number if name == names[0] else "1" for name in names)
+
+    class Stub:
+        def __init__(self, cancel_event=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def query(self, sql, **binds):
+            asked.update(binds)
+            return names, [row("Plant A", "101"), row("Plant B", "102"), row("Plant A", "103")]
+
+    monkeypatch.setattr(erp_fetch, "_Erp", Stub)
+    day = date(2026, 12, 1)
+    assert [cells[0] for cells in erp_fetch.fetch_po(day, day, organization="Plant A")] == ["101", "103"]
+    assert asked["P_ORG_NAME"] is None
+    assert [cells[0] for cells in erp_fetch.fetch_po(day, day)] == ["101", "102", "103"]
+    assert erp_fetch.fetch_po(day, day, organization="Plant C") == []

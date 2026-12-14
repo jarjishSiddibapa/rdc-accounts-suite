@@ -8,7 +8,7 @@ import { gstReceipt } from '@/lib/receipts'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { ApiError, apiUrl, get, post } from '@/lib/api'
 import { formatIndianNumber } from '@/lib/regional'
-import { MailSchedules } from '@/components/MailSchedules'
+import { ReportMail } from '@/components/ReportMail'
 
 const BASE = '/tools/gst-invoice-adder'
 
@@ -183,7 +183,7 @@ export default function GstInvoiceAdder() {
           </GlassCard>
         )}
 
-        <MailSchedules base={BASE} reportName="the GST Invoice Number report" />
+        <ReportMail base={BASE} reportName="the GST Invoice Number report" />
       </div>
     </AppShell>
   )

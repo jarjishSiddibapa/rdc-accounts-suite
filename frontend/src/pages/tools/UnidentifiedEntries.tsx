@@ -1,7 +1,7 @@
 import { UserRoundSearch } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
-import { MailSchedules } from '@/components/MailSchedules'
+import { ReportMail } from '@/components/ReportMail'
 
 const BASE = '/tools/unidentified-entries'
 const REPORT_NAME = 'the Unidentified Receipt Entries Report'
@@ -36,7 +36,7 @@ export default function UnidentifiedEntries() {
           </div>
         </GlassCard>
 
-        <MailSchedules base={BASE} reportName={REPORT_NAME} />
+        <ReportMail base={BASE} reportName={REPORT_NAME} />
       </div>
     </AppShell>
   )

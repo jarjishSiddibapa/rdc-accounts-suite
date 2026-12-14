@@ -23,6 +23,7 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.models import User
 from app.permissions import require_app_access
+from app.routers.report_mail_routes import make_report_mail_router
 from app.routers.schedule_routes import add_job_routes, make_schedules_router
 from app.services.debtors_mailer import auto_mail, mapping_store
 
@@ -129,5 +130,7 @@ router = APIRouter(
 )
 _add_mapping_routes(router)
 add_job_routes(router)
+# by hand, without a schedule
+router.include_router(make_report_mail_router(APP_KEY, auto_mail.run_preview_job, sender_choice=True))
 router.include_router(make_schedules_router(
     APP_KEY, auto_mail.run_preview_job, sender_choice=True, add_schedule_routes=_add_mapping_routes))

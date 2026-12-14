@@ -191,11 +191,14 @@ class RoutesTests(unittest.TestCase):
                       (one + "/auto-mail", "get"), (one + "/auto-mail", "put"), (one + "/auto-mail/log", "get"),
                       (one + "/mail/defaults", "get"), (one + "/mail/preview", "post"),
                       (one + "/mail/confirm-send", "post"), (one + "/mappings/locations", "get"),
-                      ("/mappings/locations", "get"), ("/mappings/accounts-incharge", "get")):
+                      ("/mappings/locations", "get"), ("/mappings/accounts-incharge", "get"),
+                      # "Send by hand": the same preview and confirm, with no schedule behind it
+                      ("/mail/defaults", "get"), ("/mail/preview", "post"), ("/mail/confirm-send", "post"),
+                      ("/mail/log", "get")):
             self.assertIn(route, paths)
-        # nothing is sent without saying which schedule, and the only way to send one now is the preview
+        # nothing is sent automatically without a schedule, and the only way to send one now is the preview
         for route in (("/auto-mail", "get"), ("/auto-mail", "put"), ("/auto-mail/send-now", "post"),
-                      ("/mail/preview", "post"), (one + "/auto-mail/send-now", "post"),
+                      (one + "/auto-mail/send-now", "post"),
                       (one + "/reports", "get"), (one + "/as-on", "get")):
             self.assertNotIn(route, paths)
 

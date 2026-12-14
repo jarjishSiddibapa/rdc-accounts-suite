@@ -81,6 +81,8 @@ class MailSpec:
     report_choices: tuple = ()  # ((key, label), ...) when a schedule picks which of several reports it sends
     period: bool = False        # a schedule picks the days its report covers (automatic, last month, or a range)
     month: bool = False         # a schedule picks the month its report is of (this month, last month, or a month)
+    month_cutoff: bool = False  # ... and that month is a cut-off: the report holds everything up to it
+    erp_source: bool = False    # a schedule picks how far back the ERP is read and the Expense PO's organization
     send_unmapped_default: bool = True   # a new schedule sends even when mappings are missing (False: holds the mail)
 
 
@@ -97,6 +99,25 @@ SPECS: dict[str, MailSpec] = {
         placeholders=("date",),
         per_schedule=True,
         as_on=True,
+    ),
+    "unaccounted": MailSpec(
+        app_key="unaccounted",
+        label="Unaccounted, Pending MRN and Expense PO",
+        default_subject="{reports} till {month}",
+        default_intro=(
+            "Dear Team,\n\n"
+            "Please find below:\n\n"
+            "{report_list}\n\n"
+            "Kindly clear the same on priority basis and confirm.\n\n"
+            "{po_note}"
+        ),
+        placeholders=("month", "date", "reports", "report_list", "po_note"),
+        per_schedule=True,
+        month=True,
+        month_cutoff=True,
+        erp_source=True,
+        report_choices=(("unaccounted", "Unaccounted Transactions"), ("mrn", "Pending MRN"),
+                        ("po", "Uninvoiced Expense PO")),
     ),
     "gst-invoice-adder": MailSpec(
         app_key="gst-invoice-adder",
@@ -622,6 +643,9 @@ def schedule_settings_view(db: Session, row: MailSchedule) -> dict:
         view["period"] = mail_schedules.period_view(row)
     if spec.month:
         view["month"] = mail_schedules.month_view(row)
+        view["month"]["cutoff"] = spec.month_cutoff
+    if spec.erp_source:
+        view["erp_source"] = mail_schedules.erp_source_view(row)
     if spec.report_choices:
         chosen = mail_schedules.reports_selected(row)
         view["reports"] = [{"key": key, "label": label, "selected": key in chosen} for key, label in spec.report_choices]
@@ -917,7 +941,8 @@ def _iso(value: datetime | None) -> str | None:
     return value.replace(tzinfo=UTC).isoformat() if value else None
 
 
-def log_view(db: Session, app_key: str, limit: int = 20, offset: int = 0, schedule_id: int | None = None) -> dict:
+def log_view(db: Session, app_key: str, limit: int = 20, offset: int = 0, schedule_id: int | None = None,
+             manual_only: bool = False) -> dict:
     """The newest runs first. A run still marked "running" long after it can
     possibly have finished is shown as "interrupted" (its worker died)."""
     query = db.query(ScheduledReportMailLog).filter(
@@ -925,6 +950,8 @@ def log_view(db: Session, app_key: str, limit: int = 20, offset: int = 0, schedu
     )
     if schedule_id is not None:
         query = query.filter(ScheduledReportMailLog.schedule_id == schedule_id)
+    if manual_only:
+        query = query.filter(ScheduledReportMailLog.trigger == "manual")
     total = query.count()
     rows = (
         query.order_by(ScheduledReportMailLog.started_at.desc(), ScheduledReportMailLog.id.desc())
@@ -1152,6 +1179,8 @@ def _job_for(app_key: str):
         from app.services.unidentified_entries.auto_mail import run_auto_mail_job
     elif app_key == "ultrafine-cashflow":
         from app.services.ultrafine_cashflow.auto_mail import run_auto_mail_job
+    elif app_key == "unaccounted":
+        from app.services.unaccounted.auto_mail import run_auto_mail_job
     else:
         from app.services.gst_invoice_adder.auto_mail import run_auto_mail_job
     return run_auto_mail_job

@@ -123,6 +123,28 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(ws["L3"].value, "=K3-J3")
         self.assertIsInstance(ws["D3"].value, dt.datetime)  # a real date, never text
 
+    def test_the_bank_summary_adds_up_the_other_sheets_with_formulas(self):
+        res = self.run_it(self.banks[:1], {1: {"path": self.stmt, "name": "one.csv"}})
+        ws = openpyxl.load_workbook(res["output_path"])["Bank summary"]
+        held = openpyxl.load_workbook(res["output_path"], data_only=True)["Bank summary"]
+        rows = {ws.cell(r, 1).value: r for r in range(1, ws.max_row + 1)}
+
+        def figure(label, column=2):
+            return ws.cell(rows[label], column).value, held.cell(rows[label], column).value
+
+        formula, value = figure("Total credits")
+        self.assertIn("SUM('Statement lines'!$F$4:$F$7)", formula)
+        self.assertEqual(value, 53000)
+        formula, value = figure("Receipts Remitted (open in the ERP)")
+        self.assertIn("SUM('Received, not credited by bank'!$I$6:$I$7)", formula)
+        self.assertEqual(value, 59000)
+        formula, value = figure("Receipts In Bank not in ERP")
+        self.assertIn('"Receipt in bank not in ERP"', formula)
+        self.assertEqual(value, 3000)
+        formula, value = figure("Credits (money in)", column=4)           # cleared in bank, still open in the ERP
+        self.assertIn('"Open in ERP: cleared by the bank"', formula)
+        self.assertEqual(value, 50000)
+
     def test_statement_lines_are_all_tagged(self):
         res = self.run_it(self.banks[:1], {1: {"path": self.stmt, "name": "one.csv"}})
         wb = openpyxl.load_workbook(res["output_path"])

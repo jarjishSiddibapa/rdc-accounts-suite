@@ -103,6 +103,46 @@ class XlsbWriterTests(unittest.TestCase):
         self.assertEqual(got[(4, 3)], 1.01)           # Excel rounds half away from zero
         self.assertEqual(got[(3, 3)], "0x7")             # pyxlsb shows an error code as hex: #DIV/0!
 
+    def test_formulas_over_another_sheet_keep_the_figure_the_workbook_holds(self):
+        import xlsxwriter
+
+        source = self.dir / "pivot.xlsx"
+        book = xlsxwriter.Workbook(str(source))
+        summary = book.add_worksheet("Summary")
+        data = book.add_worksheet("All 'the' data")
+        for row, (place, amount) in enumerate((("PUNE", 10.0), ("Pune", 5.0), ("NASHIK", 2.5))):
+            data.write(row, 0, place)
+            data.write(row, 1, amount)
+        area, amounts = "'All ''the'' data'!$A$1:$A$3", "'All ''the'' data'!$B$1:$B$3"
+        formulas = [
+            (f'=SUMIFS({amounts},{area},"NASHIK")', 2.5),
+            (f'=COUNTIFS({area},"pune",{amounts},">="&DATE(1900,1,1))', 2),
+            (f'=SUMPRODUCT(EXACT({area},"PUNE")*({amounts}>0),{amounts})/1', 10.0),
+            (f'=SUMPRODUCT(--EXACT({area},"Pune"))', 1),
+            (f'=ROUND(SUMIFS({amounts},{area},"PUNE")/100000,7)', 0.00015),
+        ]
+        for row, (formula, value) in enumerate(formulas):
+            summary.write_formula(row, 0, formula, None, value)
+        summary.write_formula(5, 0, "=SUM(A1:A5)", None, 15.50015)
+        book.close()
+        target = self.dir / "pivot.xlsb"
+        xlsb_writer.convert(source, target)
+        got = _read(target)["Summary"]
+        for row, (_, value) in enumerate(formulas):
+            self.assertEqual(got[(row, 0)], value, formulas[row][0])
+        self.assertAlmostEqual(got[(5, 0)], 15.50015)
+
+    def test_a_formula_it_cannot_work_out_needs_the_workbooks_own_figure(self):
+        workbook = openpyxl.Workbook()                              # openpyxl stores no figure for a formula
+        workbook.active["A1"] = "x"
+        workbook.active["B1"] = '=COUNTIFS(A1:A2,"x")'
+        with self.assertRaises(xlsb_writer.Unsupported):
+            self._convert(workbook)
+        other = openpyxl.Workbook()
+        other.active["A1"] = "=SUM(Nowhere!A1:A2)"
+        with self.assertRaises(xlsb_writer.Unsupported):
+            self._convert(other)
+
     def test_text_in_a_calculation_gives_the_error_excel_would(self):
         workbook = openpyxl.Workbook()
         sheet = workbook.active

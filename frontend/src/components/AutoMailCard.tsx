@@ -7,6 +7,7 @@ import { ErrorBanner } from '@/components/ErrorBanner'
 import {
   AsOnChoice, MonthChoice, PeriodChoice, ReportsChoice, ScheduleTag, monthProblem, periodProblem, type AsOnMode,
   type AsOnSetting, type MonthMode, type MonthSetting, type PeriodMode, type PeriodSetting, type ReportOption,
+  ErpSourceChoice, type ErpSourceSetting,
 } from '@/components/ScheduleChoices'
 import { ApiError, get, put } from '@/lib/api'
 import { useAuth } from '@/lib/auth-context'
@@ -33,6 +34,8 @@ interface AutoMailSettings {
   month?: MonthSetting
   /** Which reports the mail carries (the Debtors Reports). */
   reports?: ReportOption[]
+  /** How far back the ERP is read and the Expense PO's organization (only for the reports read that way). */
+  erp_source?: ErpSourceSetting
   enabled: boolean
   mode: 'weekly' | 'monthly'
   /** The days / times schedule is on (it can be off for a report sent only every few hours). */
@@ -341,6 +344,9 @@ export function AutoMailCard({
   const [periodTo, setPeriodTo] = useState('')
   const [monthMode, setMonthMode] = useState<MonthMode>('current')
   const [monthValue, setMonthValue] = useState('')
+  const [erpFromMode, setErpFromMode] = useState<'auto' | 'date'>('auto')
+  const [erpFrom, setErpFrom] = useState('')
+  const [organization, setOrganization] = useState('')
 
   const apply = useCallback((data: AutoMailSettings) => {
     setSaved(data)
@@ -352,6 +358,9 @@ export function AutoMailCard({
     setPeriodTo(data.period?.to ?? '')
     setMonthMode(data.month?.mode ?? 'current')
     setMonthValue(data.month?.value ?? '')
+    setErpFromMode(data.erp_source?.from ? 'date' : 'auto')
+    setErpFrom(data.erp_source?.from ?? '')
+    setOrganization(data.erp_source?.po_organization ?? '')
     setReportKeys((data.reports ?? []).filter((option) => option.selected).map((option) => option.key))
     setRepeatChoice(null)
     setToText(data.to.join(', '))
@@ -397,13 +406,19 @@ export function AutoMailCard({
           (periodMode === 'range' && (periodFrom !== (saved.period.from ?? '') || periodTo !== (saved.period.to ?? ''))))) ||
       (saved.month !== undefined &&
         (monthMode !== saved.month.mode || (monthMode === 'month' && monthValue !== (saved.month.value ?? '')))) ||
+      (saved.erp_source !== undefined &&
+        ((erpFromMode === 'date' ? erpFrom : '') !== (saved.erp_source.from ?? '') ||
+          (erpFromMode === 'date') !== Boolean(saved.erp_source.from) ||
+          organization !== saved.erp_source.po_organization)) ||
       (saved.reports !== undefined &&
         JSON.stringify(reportKeys) !== JSON.stringify(saved.reports.filter((o) => o.selected).map((o) => o.key)))
     return contentChanged || keys.some((key) => JSON.stringify(saved[key]) !== JSON.stringify(current[key]))
-  }, [saved, current, asOnMode, asOnDate, periodMode, periodFrom, periodTo, monthMode, monthValue, reportKeys])
+  }, [saved, current, asOnMode, asOnDate, periodMode, periodFrom, periodTo, monthMode, monthValue, erpFromMode,
+    erpFrom, organization, reportKeys])
   const contentIncomplete = (asOnMode === 'date' && !asOnDate && saved?.as_on !== undefined) ||
     (saved?.period !== undefined && periodProblem(periodMode, periodFrom, periodTo, saved.period) !== null) ||
     (saved?.month !== undefined && monthProblem(monthMode, monthValue, saved.month) !== null) ||
+    (saved?.erp_source !== undefined && erpFromMode === 'date' && !erpFrom) ||
     (saved?.reports !== undefined && reportKeys.length === 0)
 
   if (loadError) return <ErrorBanner>{loadError}</ErrorBanner>
@@ -466,6 +481,13 @@ export function AutoMailCard({
           : {}),
         ...(saved?.month
           ? { month_mode: monthMode, month_value: monthMode === 'month' ? monthValue || null : null }
+          : {}),
+        ...(saved?.erp_source
+          ? {
+              erp_from_mode: erpFromMode,
+              erp_from: erpFromMode === 'date' ? erpFrom || null : null,
+              po_organization: organization.trim(),
+            }
           : {}),
         ...(saved?.reports ? { reports: reportKeys } : {}),
       })
@@ -543,7 +565,9 @@ export function AutoMailCard({
           )}
           {saved.month && (
             <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium text-ink-faint">The month the cashflow is of</span>
+              <span className="text-xs font-medium text-ink-faint">
+                {saved.month.cutoff ? 'Cut-off month' : 'The month the cashflow is of'}
+              </span>
               <MonthChoice
                 mode={monthMode}
                 value={monthValue}
@@ -551,6 +575,22 @@ export function AutoMailCard({
                 onChange={(mode, value) => { setMonthMode(mode); setMonthValue(value); setMessage(null) }}
               />
             </div>
+          )}
+          {saved.erp_source && (
+            <ErpSourceChoice
+              base={baseUrl.replace(/\/schedules\/\d+$/, '')}
+              fromMode={erpFromMode}
+              from={erpFrom}
+              organization={organization}
+              setting={saved.erp_source}
+              showOrganization={!saved.reports || reportKeys.includes('po')}
+              onChange={(mode, from, name) => {
+                setErpFromMode(mode)
+                setErpFrom(from)
+                setOrganization(name)
+                setMessage(null)
+              }}
+            />
           )}
         </div>
       )}

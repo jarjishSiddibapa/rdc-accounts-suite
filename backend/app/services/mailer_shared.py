@@ -397,6 +397,13 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
 
     _resolved_values = {}
     _resolving = set()
+    cached_book = []                                  # loaded only if a formula below needs it
+
+    def _cached_value(coordinate):
+        """The figure the writer stored with a formula this function cannot work out (COUNTIFS, SUMIFS)."""
+        if not cached_book:
+            cached_book.append(openpyxl.load_workbook(path, data_only=True))
+        return cached_book[0][sheet_name][coordinate].value
 
     def _display_value(cell):
         """Return a server-computed display value for supported formulas."""
@@ -433,10 +440,9 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
         sum_match = _sum_re.match(raw)
         match = subtotal_match or sum_match
         if not match:
-            # Keep unsupported formulas out of the HTML instead of leaking the
-            # formula text.  Current email pivot sheets use SUBTOTAL only.
-            _resolved_values[coordinate] = None
-            return None
+            # Show the value stored with it; never leak the formula text.
+            _resolved_values[coordinate] = _cached_value(coordinate)
+            return _resolved_values[coordinate]
 
         function_num = int(subtotal_match.group(1)) if subtotal_match else None
 
@@ -601,6 +607,9 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
                 continue
             css = _cell_css(cell)
             val = _fmt_val(display_value)
+            # a number format with an empty zero part ("...;;@") shows zero as blank in Excel: the mail does too
+            if display_value == 0 and str(cell.number_format).endswith(";;@") and str(cell.value).startswith("=ROUND("):
+                val = ""
             lines.append(f'<td {_cell_attr(css)}>{val}</td>')
         lines.append("</tr>")
 
@@ -610,6 +619,22 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
 
 
 # ── Email composition ─────────────────────────────────────────────────────────
+def report_tables(unaccounted_path: str | None, mrn_path: str | None, po_path: str | None) -> list[str]:
+    """The tables of the Unaccounted / Pending MRN / Uninvoiced Expense mail, read from the built workbooks, in
+    that order; numbered headings when there is more than one."""
+    included = [
+        (title, path, sheet) for title, path, sheet in (
+            ("Unaccounted Transactions", unaccounted_path, "Main"),
+            ("Pending MRN", mrn_path, "Locationwise Pivot"),
+            ("Uninvoiced Expenses", po_path, "Main"),
+        ) if path
+    ]
+    return [
+        ("" if len(included) == 1 else f'<p><b>{number}. {title}:</b></p>\n') + sheet_to_html(path, sheet)
+        for number, (title, path, sheet) in enumerate(included, 1)
+    ]
+
+
 def build_email_content(
     unaccounted_path: str = "",
     mrn_path: str = "",
@@ -640,26 +665,8 @@ def build_email_content(
             month_unaccounted, month_mrn, month_po))
 
     # Tables for included reports only
-    _report_count = sum([
-        bool(include_ua and unaccounted_path),
-        bool(include_mrn and mrn_path),
-        bool(include_po and po_path),
-    ])
-    _single = (_report_count == 1)
-
-    table_sections = []
-    n = 1
-    if include_ua and unaccounted_path:
-        header = "" if _single else f'<p><b>{n}. Unaccounted Transactions:</b></p>\n'
-        table_sections.append(header + sheet_to_html(unaccounted_path, "Main"))
-        n += 1
-    if include_mrn and mrn_path:
-        header = "" if _single else f'<p><b>{n}. Pending MRN:</b></p>\n'
-        table_sections.append(header + sheet_to_html(mrn_path, "Locationwise Pivot"))
-        n += 1
-    if include_po and po_path:
-        header = "" if _single else f'<p><b>{n}. Uninvoiced Expenses:</b></p>\n'
-        table_sections.append(header + sheet_to_html(po_path, "Main"))
+    table_sections = report_tables(
+        unaccounted_path if include_ua else "", mrn_path if include_mrn else "", po_path if include_po else "")
 
     # Signature
     sig_html = ""

@@ -58,6 +58,11 @@ class AutoMailBody(BaseModel):
     month_mode: str | None = None
     month_value: str | None = None
     reports: list[str] | None = None
+    # the Unaccounted / MRN / PO mail: where the ERP is read from ("auto", or "date" with erp_from) and the Expense
+    # PO's organization ("" for all)
+    erp_from_mode: str | None = None
+    erp_from: date | None = None
+    po_organization: str | None = None
 
 
 def make_auto_mail_router(app_key: str, access=require_admin) -> APIRouter:

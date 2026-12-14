@@ -322,7 +322,7 @@ class TinyAmountTests(unittest.TestCase):
             out = Path(tmp) / "o.xlsx"
             write_report(df, untagged_summary, untagged_ageing, below_summary, below_ageing, out, as_on,
                          log_q=_LogQueue())
-            ws = openpyxl.load_workbook(out)["Untagged Summary"]
+            ws = openpyxl.load_workbook(out, data_only=True)["Untagged Summary"]     # what the formulas hold
             header = [c.value for c in ws[1]]
             first = {h: c.value for h, c in zip(header, ws[2])}
             self.assertEqual(first["0-15 Days"], 0.0)            # the tiny 0-15 amount stays out
@@ -442,7 +442,9 @@ class WriteReportTests(unittest.TestCase):
             self.assertTrue(str(count_cell).startswith("=SUBTOTAL(9,C"))
             total_cell = below_1k_summary_ws.cell(row=grand_total_row, column=4).value
             self.assertTrue(str(total_cell).startswith("=SUBTOTAL(9,D"))
-            self.assertEqual(below_1k_summary_ws.cell(row=2, column=3).value, 1)
+            self.assertIn("COUNTIFS('Below 1k Ageing'!", below_1k_summary_ws.cell(row=2, column=3).value)
+            held = openpyxl.load_workbook(out_path, data_only=True)["Below 1k Summary"]
+            self.assertEqual(held.cell(row=2, column=3).value, 1)
 
             summary_ws = wb["Untagged Summary"]
             # Untagged Summary carries a "values are in Lakhs" footnote two
@@ -456,7 +458,9 @@ class WriteReportTests(unittest.TestCase):
             )
             summary_total_cell = summary_ws.cell(row=summary_grand_row, column=4).value
             self.assertTrue(str(summary_total_cell).startswith("=SUBTOTAL(9,D"))
-            self.assertEqual(summary_ws.cell(row=2, column=3).value, 1)
+            self.assertIn("COUNTIFS('Untagged Ageing'!", summary_ws.cell(row=2, column=3).value)
+            self.assertEqual(
+                openpyxl.load_workbook(out_path, data_only=True)["Untagged Summary"].cell(row=2, column=3).value, 1)
             footnote_cell = summary_ws.cell(row=summary_ws.max_row, column=1).value
             self.assertIn("Lakhs", str(footnote_cell))
 
