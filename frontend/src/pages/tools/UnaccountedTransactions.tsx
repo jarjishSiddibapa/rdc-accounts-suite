@@ -506,7 +506,6 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
             base={BASE}
             options={erp}
             kinds={['unaccounted']}
-            cutoff={cutoff}
             actionLabel="Fetch from ERP & generate report"
             loaded={files.length > 0 ? ['unaccounted'] : []}
             disabled={submitting}
@@ -1625,7 +1624,6 @@ function MailTab({
             kinds={erpKinds}
             actionLabel={erpKinds.length > 1 ? `Fetch all ${erpKinds.length} reports from ERP` : 'Fetch from ERP'}
             loaded={erpLoaded}
-            cutoff={cutoff}
             disabled={submitting || confirmSending}
             onBusyChange={setFetching}
             onFiles={handleErpFiles}

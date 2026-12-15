@@ -2,23 +2,24 @@ import { useEffect, useRef, useState } from 'react'
 import { Database, Download } from 'lucide-react'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
-import { OrganizationPicker, REPORTING_LEVEL } from '@/components/OrganizationPicker'
+import { REPORTING_LEVEL } from '@/components/OrganizationPicker'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
-import { DatePicker } from '@/components/TemporalPicker'
 import { ApiError, apiUrl, get, post } from '@/lib/api'
-import { afterCutoff } from '@/lib/cutoff'
-import { formatIndianNumber } from '@/lib/regional'
-import { segmentClass } from '@/utils/segment'
+import { formatIndianDate, formatIndianNumber } from '@/lib/regional'
 
 export type ErpKind = 'unaccounted' | 'mrn' | 'po'
 
+/** What the server reads from the ERP for one report: nothing is chosen, the server works the dates out. */
+export interface ErpWindow {
+  /** How far back the ERP is read, "YYYY-MM-DD". */
+  from: string
+  /** The day the report is of. */
+  as_of: string
+}
+
 export interface ErpOptions {
   available: boolean
-  from_date: string
-  to_date: string
-  /** Accounting periods such as "Dec-26", newest first. */
-  periods: string[]
-  default_periods: string[]
+  windows: Record<ErpKind, ErpWindow>
 }
 
 interface ErpFetchResult {
@@ -67,29 +68,18 @@ interface ErpSourceProps {
   /** Reports whose data is still on the page: what was fetched for them stays written under the button. */
   loaded: ErpKind[]
   disabled?: boolean
-  /** "YYYY-MM": accounting periods after this month are not fetched. '' or absent: no cut-off. */
-  cutoff?: string
 }
 
 export function ErpSource({
-  base, options, kinds, actionLabel, onFiles, onBusyChange, loaded, disabled, cutoff = '',
+  base, options, kinds, actionLabel, onFiles, onBusyChange, loaded, disabled,
 }: ErpSourceProps) {
-  const [from, setFrom] = useState(options.from_date)
-  const [to, setTo] = useState(options.to_date)
-  const [periods, setPeriods] = useState<string[]>(options.default_periods)
-  // the Unaccounted program takes accounting periods, or a From and To Accounting Date
-  const [byDate, setByDate] = useState(false)
-  const [organization, setOrganization] = useState('')
   const [busy, setBusy] = useState(false)
   const [current, setCurrent] = useState<{ kind: ErpKind; jobId: string } | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [fetched, setFetched] = useState<Partial<Record<ErpKind, Fetched>>>({})
   const queue = useRef<ErpKind[]>([])
 
-  const usable = periods.filter((period) => !afterCutoff(period, cutoff))
-  const needsPeriods = kinds.includes('unaccounted') && !byDate
-  const needsDates = kinds.includes('mrn') || kinds.includes('po') || (kinds.includes('unaccounted') && byDate)
-  const ready = kinds.length > 0 && (!needsPeriods || usable.length > 0) && (!needsDates || Boolean(from && to))
+  const ready = kinds.length > 0
 
   function setRunning(running: boolean) {
     setBusy(running)
@@ -108,16 +98,7 @@ export function ErpSource({
       return
     }
     try {
-      const body =
-        kind === 'unaccounted' && !byDate
-          ? { kind, periods: options.periods.filter((p) => usable.includes(p)) }
-          : {
-              kind,
-              from_date: from,
-              to_date: to,
-              ...(kind === 'po' && organization.trim() ? { organization: organization.trim() } : {}),
-            }
-      const res = await post<{ job_id: string }>(`${base}/erp/fetch`, body)
+      const res = await post<{ job_id: string }>(`${base}/erp/fetch`, { kind })
       setCurrent({ kind, jobId: res.job_id })
     } catch (err) {
       fail(kind, err instanceof ApiError ? err.message : 'Could not start the ERP fetch.')
@@ -171,92 +152,22 @@ export function ErpSource({
         <Database className="h-4 w-4 text-accent" /> Fetch from the ERP
       </span>
 
-      {kinds.includes('unaccounted') && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium text-ink-dim">
-            {kinds.length > 1 ? 'Unaccounted Transactions: chosen by' : 'Chosen by'}
-          </span>
-          <div className="segmented-control max-w-full self-start">
-            {([[false, 'Accounting period'], [true, 'Accounting date']] as const).map(([value, label]) => (
-              <button
-                key={label}
-                type="button"
-                disabled={busy}
-                onClick={() => setByDate(value)}
-                className={segmentClass(byDate === value, 'sm')}
-                aria-pressed={byDate === value}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-ink-faint">{REPORTING_LEVEL}</p>
-        </div>
-      )}
-
-      {needsPeriods && (
-        <fieldset className="flex flex-col gap-2" disabled={busy}>
-          <legend className="mb-1.5 text-sm font-medium text-ink-dim">
-            {kinds.length > 1 ? 'Unaccounted Transactions: accounting periods' : 'Accounting periods'}
-          </legend>
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
-            {options.periods.map((period) => (
-              <label
-                key={period}
-                className={`inline-flex items-center gap-2 text-sm ${afterCutoff(period, cutoff) ? 'text-ink-faint' : 'text-ink'}`}
-                title={afterCutoff(period, cutoff) ? 'After the cut-off month' : undefined}
-              >
-                <input
-                  type="checkbox"
-                  disabled={afterCutoff(period, cutoff)}
-                  checked={usable.includes(period)}
-                  onChange={(e) =>
-                    setPeriods((prev) => (e.target.checked ? [...prev, period] : prev.filter((p) => p !== period)))
-                  }
-                  className="h-4 w-4 accent-accent"
-                />
-                {period}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
-
-      {needsDates && (
-        <div className="flex flex-col gap-1.5">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-medium text-ink-dim">From date</span>
-              <DatePicker value={from} onValueChange={setFrom} max={to || undefined} disabled={busy} />
-            </label>
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-medium text-ink-dim">To date</span>
-              <DatePicker value={to} onValueChange={setTo} min={from || undefined} disabled={busy} />
-            </label>
-          </div>
-          {kinds.includes('unaccounted') && byDate && (
-            <p className="text-xs text-ink-faint">
-              Unaccounted Transactions: accounting dates from the From date to the To date, both included.
-            </p>
-          )}
-          {kinds.includes('mrn') && (
-            <p className="text-xs text-ink-faint">
-              Pending MRN: receipts from the From date to the To date, both included, with no invoice accounted by the To
-              date.
-            </p>
-          )}
-          {kinds.includes('po') && (
-            <p className="text-xs text-ink-faint">
-              Expense PO: created from the From date up to the start of the To date, as in the ERP report, so POs raised on
-              the To date itself are not included.
-            </p>
-          )}
-        </div>
-      )}
-
-      {kinds.includes('po') && (
-        <OrganizationPicker base={base} value={organization} onChange={setOrganization} disabled={busy} />
-      )}
+      <ul className="flex flex-col gap-1 text-sm text-ink-dim">
+        {kinds.map((kind) => (
+          <li key={kind}>
+            <span className="font-medium text-ink">{LABELS[kind]}: </span>
+            {kind === 'mrn'
+              ? `as of the last day of last month, ${formatIndianDate(options.windows[kind].as_of)}`
+              : `as of yesterday, ${formatIndianDate(options.windows[kind].as_of)}`}
+            {kind === 'po' && ', every organization'}
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-ink-faint">
+        The dates are fixed; there is nothing to choose. The ERP is read back to the first day of the quarter before the
+        one the report is of.
+        {kinds.includes('unaccounted') && ` ${REPORTING_LEVEL}`}
+      </p>
 
       <div className="flex justify-stretch sm:justify-end">
         <Button

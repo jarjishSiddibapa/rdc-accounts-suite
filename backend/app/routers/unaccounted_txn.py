@@ -10,7 +10,6 @@ always derived from the Location<->Incharge table), and the combined
 MailPanel).
 """
 
-import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -514,35 +513,41 @@ async def process_po(
 # uploaded one.
 
 _ERP_REPORT_NAMES = {"unaccounted": "Unaccounted Transactions", "mrn": "Pending MRN", "po": "Uninvoiced Expense PO"}
-_ERP_MAX_DAYS = 1100
-_ERP_MAX_PERIODS = 24
-_PERIOD_NAME = re.compile(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}")
 
 
 def _erp_configured() -> bool:
     return bool(config.ORACLE_HOST and config.ORACLE_SERVICE_NAME and config.ORACLE_USER and config.ORACLE_PASSWORD)
 
 
-def _month_start(day: date, months_back: int) -> date:
-    index = day.year * 12 + day.month - 1 - months_back
-    return date(index // 12, index % 12 + 1, 1)
-
-
 _previous_quarter_start = cutoff_month.previous_quarter_start
+
+
+def erp_window(kind: str, today: date) -> dict[str, date]:
+    """What a report reads from the ERP. Nothing is chosen: Unaccounted Transactions and the Uninvoiced Expense PO
+    are as of yesterday, Pending MRN as of the last day of last month. ``from`` is how far back the ERP is read (the
+    start of the calendar quarter before the quarter of the as-of day), ``as_of`` is the day the report is of, and
+    ``to`` is the To date handed to the ERP program: the PO program takes its To date at 00:00, so it is given today
+    to include everything created up to the end of yesterday."""
+    if kind == "mrn":
+        as_of = today.replace(day=1) - timedelta(days=1)
+    else:
+        as_of = today - timedelta(days=1)
+    return {
+        "from": _previous_quarter_start(as_of),
+        "as_of": as_of,
+        "to": today if kind == "po" else as_of,
+    }
 
 
 @router.get("/erp/options")
 def erp_options():
     today = now_ist().date()
-    start = _previous_quarter_start(today)
-    periods = [_month_start(today, back).strftime("%b-%y") for back in range(_ERP_MAX_PERIODS // 2)]
-    covered = (today.year - start.year) * 12 + today.month - start.month + 1
     return {
         "available": _erp_configured(),
-        "from_date": start.isoformat(),
-        "to_date": today.isoformat(),
-        "periods": periods,               # newest first
-        "default_periods": periods[:covered],
+        "windows": {
+            kind: {name: day.isoformat() for name, day in erp_window(kind, today).items()}
+            for kind in _ERP_REPORT_NAMES
+        },
     }
 
 
@@ -552,7 +557,7 @@ def _months_between(from_date: str, to_date: str) -> int:
 
 
 def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
-                   progress_cb=None, cancel_event=None, organization: str | None = None) -> dict:
+                   progress_cb=None, cancel_event=None) -> dict:
     label = _ERP_REPORT_NAMES[kind]
 
     def step(fraction: float, phase: str) -> None:
@@ -595,13 +600,13 @@ def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
                 (erp_fetch.fetch_mrn, erp_fetch.MRN_HEADERS, "Pending MRN") if kind == "mrn"
                 else (erp_fetch.fetch_po, erp_fetch.PO_HEADERS, "Expense PO")
             )
-            rows = fetch(start, end, cancel_event, organization=organization) if kind == "po" and organization \
-                else fetch(start, end, cancel_event)
+            rows = fetch(start, end, cancel_event)
+            # the PO program's To date is taken at 00:00, so it is of the day before it
+            last = end - timedelta(days=1) if kind == "po" else end
             if rows:
                 step(0.9, f"Saving {len(rows):,} rows...")
-                save(f"ERP {short} {start:%d-%b-%y} to {end:%d-%b-%y}.xls", headers, rows)
-            nothing = (f"The ERP has no {label} rows from {start:%d-%b-%Y} to {end:%d-%b-%Y}"
-                       + (f" for {organization}." if kind == "po" and organization else "."))
+                save(f"ERP {short} {start:%d-%b-%y} to {last:%d-%b-%y}.xls", headers, rows)
+            nothing = f"The ERP has no {label} rows from {start:%d-%b-%Y} to {last:%d-%b-%Y}."
     except oracledb.Error as exc:
         raise JobUserError(
             f"Could not reach the ERP ({str(exc).splitlines()[0]}). Try again, or upload the export file instead."
@@ -615,14 +620,12 @@ def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
 
 class ErpFetchBody(BaseModel):
     kind: str
-    from_date: Optional[date] = None
-    to_date: Optional[date] = None
-    periods: list[str] = []
-    organization: Optional[str] = None      # Expense PO: the program's Organization Name; None is every one
 
 
 @router.post("/erp/fetch")
 def erp_fetch_start(body: ErpFetchBody, user=Depends(get_current_user)):
+    """Read one report from the ERP. The dates are never chosen: see ``erp_window``. The Expense PO is always
+    of every organization."""
     if body.kind not in _ERP_REPORT_NAMES:
         raise HTTPException(status_code=422, detail="Unknown report.")
     if not _erp_configured():
@@ -630,27 +633,9 @@ def erp_fetch_start(body: ErpFetchBody, user=Depends(get_current_user)):
             status_code=400,
             detail="The ERP connection is not set up on this server. Upload the export file instead.",
         )
-    periods: list[str] = []
-    start = end = ""
-    if body.kind == "unaccounted" and (body.periods or body.from_date is None):
-        periods = list(dict.fromkeys(body.periods))
-        if not periods:
-            raise HTTPException(status_code=422, detail="Choose at least one period.")
-        if len(periods) > _ERP_MAX_PERIODS or not all(_PERIOD_NAME.fullmatch(p) for p in periods):
-            raise HTTPException(status_code=422, detail="Those are not valid accounting periods.")
-    else:
-        if body.from_date is None or body.to_date is None:
-            raise HTTPException(status_code=422, detail="Choose the From and To dates.")
-        if body.from_date > body.to_date:
-            raise HTTPException(status_code=422, detail="The From date is after the To date.")
-        if body.to_date - body.from_date > timedelta(days=_ERP_MAX_DAYS):
-            raise HTTPException(status_code=422, detail="Choose a range of three years or less.")
-        start, end = body.from_date.isoformat(), body.to_date.isoformat()
-    organization = (body.organization or "").strip() or None
-    if organization and body.kind != "po":
-        organization = None
-    job_id = submit_job(_job_erp_fetch, body.kind, start, end, periods,
-                        organization=organization, owner_id=user.id)
+    window = erp_window(body.kind, now_ist().date())
+    job_id = submit_job(_job_erp_fetch, body.kind, window["from"].isoformat(), window["to"].isoformat(), [],
+                        owner_id=user.id)
     return {"job_id": job_id}
 
 

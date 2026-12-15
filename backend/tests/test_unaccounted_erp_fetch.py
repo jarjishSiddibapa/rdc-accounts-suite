@@ -96,6 +96,11 @@ class FetchJobTests(unittest.TestCase):
         self.assertEqual(file["rows"], 1)
         self.assertEqual(processing.detect_mrn_periods(file["output_path"]), ["NOV-2026"])
 
+    def test_po_file_is_named_for_the_last_day_it_holds(self):
+        with patch.object(erp_fetch, "fetch_po", return_value=[["x"]]):
+            result = routes._job_erp_fetch("po", "2026-07-01", "2026-12-15", [])
+        self.assertEqual(result["files"][0]["name"], "ERP Expense PO 01-Jul-26 to 14-Dec-26.xls")
+
     def test_empty_unaccounted_periods_are_left_out_and_named(self):
         rows = [("Dec-26", [_unaccounted_row("1")]), ("Sep-26", [])]
         with patch.object(erp_fetch, "fetch_unaccounted", return_value=rows):
@@ -118,9 +123,11 @@ class FetchJobTests(unittest.TestCase):
 
 class FetchEndpointTests(unittest.TestCase):
     user = SimpleNamespace(id=7)
+    today = datetime(2026, 12, 15, 10, 0)
 
     def start(self, **body):
         with patch.object(routes, "_erp_configured", return_value=True), \
+                patch.object(routes, "now_ist", return_value=self.today), \
                 patch.object(routes, "submit_job", return_value="job-1") as submit:
             return routes.erp_fetch_start(routes.ErpFetchBody(**body), user=self.user), submit
 
@@ -129,45 +136,60 @@ class FetchEndpointTests(unittest.TestCase):
             self.start(**body)
         return raised.exception
 
-    def test_dates_are_passed_on_as_text(self):
-        answer, submit = self.start(kind="po", from_date="2026-07-01", to_date="2026-12-12")
+    def test_nothing_is_chosen_the_dates_are_worked_out(self):
+        answer, submit = self.start(kind="unaccounted")
         self.assertEqual(answer, {"job_id": "job-1"})
-        self.assertEqual(submit.call_args.args[1:], ("po", "2026-07-01", "2026-12-12", []))
+        # by accounting date: from the start of the quarter before this one, to yesterday
+        self.assertEqual(submit.call_args.args[1:], ("unaccounted", "2026-07-01", "2026-12-14", []))
+        _, submit = self.start(kind="mrn")
+        self.assertEqual(submit.call_args.args[1:], ("mrn", "2026-07-01", "2026-11-30", []))
+        # the PO program takes its To date at 00:00, so today includes everything created up to yesterday
+        _, submit = self.start(kind="po")
+        self.assertEqual(submit.call_args.args[1:], ("po", "2026-07-01", "2026-12-15", []))
 
-    def test_unaccounted_can_be_chosen_by_date_instead_of_period(self):
-        _, submit = self.start(kind="unaccounted", from_date="2026-10-01", to_date="2026-11-30")
-        self.assertEqual(submit.call_args.args[1:], ("unaccounted", "2026-10-01", "2026-11-30", []))
-
-    def test_the_organization_only_goes_with_the_po_report(self):
-        _, submit = self.start(kind="po", from_date="2026-10-01", to_date="2026-11-30", organization=" Plant A ")
-        self.assertEqual(submit.call_args.kwargs["organization"], "Plant A")
-        for body in ({"kind": "mrn"}, {"kind": "po", "organization": "   "}):
-            _, submit = self.start(**{"from_date": "2026-10-01", "to_date": "2026-11-30", "organization": "Plant A", **body})
-            self.assertIsNone(submit.call_args.kwargs["organization"])
-
-    def test_periods_are_checked_and_not_repeated(self):
-        _, submit = self.start(kind="unaccounted", periods=["Dec-26", "Dec-26"])
-        self.assertEqual(submit.call_args.args[4], ["Dec-26"])
-        for periods in ([], ["December"], ["Dec-26'; --"], ["Dec-26"] + [f"Jan-{n:02}" for n in range(30)]):
-            self.assertEqual(self.rejected(kind="unaccounted", periods=periods).status_code, 422)
+    def test_dates_periods_and_organization_sent_by_an_old_page_are_ignored(self):
+        _, submit = self.start(kind="po", from_date="2020-01-01", to_date="2020-02-01", periods=["Jan-20"],
+                               organization="Plant A")
+        self.assertEqual(submit.call_args.args[1:], ("po", "2026-07-01", "2026-12-15", []))
+        self.assertNotIn("organization", submit.call_args.kwargs)
 
     def test_bad_requests(self):
         self.assertEqual(self.rejected(kind="ledger").status_code, 422)
-        self.assertIn("From and To", self.rejected(kind="mrn").detail)
-        self.assertIn("after", self.rejected(kind="mrn", from_date="2026-12-02", to_date="2026-12-01").detail)
-        self.assertIn("three years", self.rejected(kind="po", from_date="2020-01-01", to_date="2026-12-01").detail)
 
     def test_without_an_erp_connection(self):
         with patch.object(routes, "_erp_configured", return_value=False), self.assertRaises(HTTPException) as raised:
             routes.erp_fetch_start(routes.ErpFetchBody(kind="mrn"), user=self.user)
         self.assertEqual(raised.exception.status_code, 400)
 
-    def test_default_dates_start_with_the_previous_quarter(self):
-        with patch.object(routes, "now_ist", return_value=datetime(2027, 2, 15, 10, 0)):
+    def test_unaccounted_and_po_are_of_yesterday_and_mrn_of_the_end_of_last_month(self):
+        cases = {
+            # today: (unaccounted/po as of, MRN as of, how far back the ERP is read)
+            date(2026, 12, 15): (date(2026, 12, 14), date(2026, 11, 30)),
+            date(2027, 1, 1): (date(2026, 12, 31), date(2026, 12, 31)),
+            date(2027, 3, 1): (date(2027, 2, 28), date(2027, 2, 28)),
+            date(2028, 3, 1): (date(2028, 2, 29), date(2028, 2, 29)),
+            date(2026, 12, 31): (date(2026, 12, 30), date(2026, 11, 30)),
+        }
+        for today, (yesterday, month_end) in cases.items():
+            with self.subTest(today=today):
+                self.assertEqual(routes.erp_window("unaccounted", today)["as_of"], yesterday)
+                self.assertEqual(routes.erp_window("unaccounted", today)["to"], yesterday)
+                self.assertEqual(routes.erp_window("po", today)["as_of"], yesterday)
+                self.assertEqual(routes.erp_window("po", today)["to"], today)
+                self.assertEqual(routes.erp_window("mrn", today)["as_of"], month_end)
+                self.assertEqual(routes.erp_window("mrn", today)["to"], month_end)
+                for kind in ("unaccounted", "mrn", "po"):
+                    window = routes.erp_window(kind, today)
+                    self.assertLess(window["from"], window["as_of"])
+
+    def test_the_options_tell_the_page_what_will_be_read(self):
+        with patch.object(routes, "now_ist", return_value=datetime(2027, 2, 15, 10, 0)), \
+                patch.object(routes, "_erp_configured", return_value=True):
             options = routes.erp_options()
-        self.assertEqual((options["from_date"], options["to_date"]), ("2026-10-01", "2027-02-15"))
-        self.assertEqual(options["default_periods"], ["Feb-27", "Jan-27", "Dec-26", "Nov-26", "Oct-26"])
-        self.assertEqual(len(options["periods"]), 12)
+        self.assertTrue(options["available"])
+        self.assertEqual(options["windows"]["unaccounted"], {"from": "2026-10-01", "as_of": "2027-02-14", "to": "2027-02-14"})
+        self.assertEqual(options["windows"]["mrn"], {"from": "2026-10-01", "as_of": "2027-01-31", "to": "2027-01-31"})
+        self.assertEqual(options["windows"]["po"], {"from": "2026-10-01", "as_of": "2027-02-14", "to": "2027-02-15"})
 
     def test_download_serves_only_this_users_finished_fetch(self):
         with patch.object(routes, "get_job", return_value=None), self.assertRaises(HTTPException) as raised:
