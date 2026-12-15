@@ -31,7 +31,6 @@ import { CreatableCombobox } from '@/components/CreatableCombobox'
 import { SearchBox } from '@/components/SearchBox'
 import { SendHistoryCard } from '@/components/SendHistoryCard'
 import { Pagination } from '@/components/Pagination'
-import { DatePicker, MonthYearPicker } from '@/components/TemporalPicker'
 import { usePagination } from '@/hooks/usePagination'
 import { ApiError, apiUrl, del, get, post, postForm, put } from '@/lib/api'
 import {
@@ -45,11 +44,9 @@ import { cn } from '@/utils/cn'
 import { EXCEL_ACCEPT } from '@/lib/fileTypes'
 import { segmentClass } from '@/utils/segment'
 import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
-import { ErpSource, useErpOptions, type ErpKind } from '@/components/ErpSource'
-import { CutoffMonth } from '@/components/CutoffMonth'
+import { ErpSource, useErpOptions, useReportDates, type ErpKind } from '@/components/ErpSource'
 import { ReportMail } from '@/components/ReportMail'
 import type { MappingFix } from '@/components/ReportMailPanel'
-import { afterCutoff } from '@/lib/cutoff'
 
 const BASE = '/tools/unaccounted'
 
@@ -460,7 +457,6 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
   const autoDownload = useRef(false)   // "Download anyway": save the file as soon as it is written
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
-  const [cutoff, setCutoff] = useState('')
 
   /** `fetched`: files just read from the ERP, not yet in state. */
   async function handleRun(allowUnmapped = false, fetched?: File[]) {
@@ -475,7 +471,6 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
       const fd = new FormData()
       source.forEach((f) => fd.append('files', f))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
-      if (cutoff) fd.append('cutoff_month', cutoff)
       const res = await postForm<{ job_id: string }>(`${BASE}/unaccounted/process`, fd)
       setJobId(res.job_id)
       // submitting stays true until the background job itself settles
@@ -499,7 +494,6 @@ function UnaccountedTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <CutoffMonth value={cutoff} onChange={setCutoff} disabled={submitting || fetching} />
       {erp && (
         <>
           <ErpSource
@@ -590,7 +584,6 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
   const periodPagination = usePagination(periods, 10, file?.name)
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
-  const [cutoff, setCutoff] = useState('')
 
   /** True once the file's periods are known, so a report can be made from it. */
   async function handleFileSelected(f: File[]): Promise<boolean> {
@@ -645,7 +638,6 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
       fd.append('file', source)
       fd.append('exclude_periods', excludePeriods.join(','))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
-      if (cutoff) fd.append('cutoff_month', cutoff)
       const res = await postForm<{ job_id: string }>(`${BASE}/mrn/process`, fd)
       setJobId(res.job_id)
     } catch (err) {
@@ -666,7 +658,6 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <CutoffMonth value={cutoff} onChange={setCutoff} disabled={submitting || fetching} />
       {erp && (
         <>
           <ErpSource
@@ -714,8 +705,7 @@ function MrnTab({ knownLocations }: { knownLocations: string[] }) {
               <label key={p} className="inline-flex items-center gap-2 text-sm text-ink">
                 <input
                   type="checkbox"
-                  disabled={afterCutoff(p, cutoff)}
-                  checked={!afterCutoff(p, cutoff) && (includedPeriods[p] ?? true)}
+                  checked={includedPeriods[p] ?? true}
                   onChange={(e) => setIncludedPeriods((prev) => ({ ...prev, [p]: e.target.checked }))}
                   className="h-4 w-4 accent-accent"
                 />
@@ -799,7 +789,6 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
   const monthPagination = usePagination(months, 10, file?.name)
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
-  const [cutoff, setCutoff] = useState('')
 
   /** True once the file's months are known, so a report can be made from it. */
   async function handleFileSelected(f: File[]): Promise<boolean> {
@@ -854,7 +843,6 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
       fd.append('file', source)
       fd.append('exclude_months', excludeMonths.join(','))
       if (allowUnmapped) fd.append('allow_unmapped', 'true')
-      if (cutoff) fd.append('cutoff_month', cutoff)
       // keywords/fuzzy_threshold deliberately omitted - backend falls back to
       // the saved PO Keywords mapping (see Mappings tab).
       const res = await postForm<{ job_id: string }>(`${BASE}/po/process`, fd)
@@ -877,7 +865,6 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <CutoffMonth value={cutoff} onChange={setCutoff} disabled={submitting || fetching} />
       {erp && (
         <>
           <ErpSource
@@ -925,8 +912,7 @@ function PoTab({ knownLocations }: { knownLocations: string[] }) {
               <label key={m} className="inline-flex items-center gap-2 text-sm text-ink">
                 <input
                   type="checkbox"
-                  disabled={afterCutoff(m, cutoff)}
-                  checked={!afterCutoff(m, cutoff) && (includedMonths[m] ?? true)}
+                  checked={includedMonths[m] ?? true}
                   onChange={(e) => setIncludedMonths((prev) => ({ ...prev, [m]: e.target.checked }))}
                   className="h-4 w-4 accent-accent"
                 />
@@ -1066,25 +1052,6 @@ function buildSuggestedMailIntro(
 
 const DEFAULT_MAIL_MONTH = getDefaultMailMonth()
 const DEFAULT_MAIL_MONTH_LABEL = formatReportMonth(DEFAULT_MAIL_MONTH)
-
-const MAIL_MONTHS_STORAGE_KEY = 'accounts-suite-unaccounted-mail-months'
-
-interface StoredMailMonths {
-  subject?: string
-  ua?: string
-  mrn?: string
-  po?: string
-}
-
-function loadStoredMailMonths(): StoredMailMonths {
-  try {
-    const raw = window.localStorage.getItem(MAIL_MONTHS_STORAGE_KEY)
-    if (!raw) return {}
-    return JSON.parse(raw) as StoredMailMonths
-  } catch {
-    return {}
-  }
-}
 
 interface MailDefaultsResponse {
   to: string[]
@@ -1236,22 +1203,13 @@ function MailTab({
   const [poMonths, setPoMonths] = useState<string[]>([])
   const [poIncluded, setPoIncluded] = useState<Record<string, boolean>>({})
 
-  const [monthSubject, setMonthSubject] = useState(() => loadStoredMailMonths().subject || DEFAULT_MAIL_MONTH)
-  const [monthUa, setMonthUa] = useState(() => loadStoredMailMonths().ua || DEFAULT_MAIL_MONTH)
-  const [monthMrn, setMonthMrn] = useState(() => loadStoredMailMonths().mrn || DEFAULT_MAIL_MONTH)
-  const [monthPo, setMonthPo] = useState(() => loadStoredMailMonths().po || DEFAULT_MAIL_MONTH)
-  const [asOnDate, setAsOnDate] = useState(getDefaultAsOnDate)
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        MAIL_MONTHS_STORAGE_KEY,
-        JSON.stringify({ subject: monthSubject, ua: monthUa, mrn: monthMrn, po: monthPo }),
-      )
-    } catch {
-      // Storage can be disabled by browser privacy settings; the pickers still work for this page.
-    }
-  }, [monthSubject, monthUa, monthMrn, monthPo])
+  // Nothing is chosen: the months and the file-name date follow what each report is of.
+  const fixed = useReportDates(BASE)
+  const monthUa = fixed?.unaccounted.as_of.slice(0, 7) ?? DEFAULT_MAIL_MONTH
+  const monthMrn = fixed?.mrn.as_of.slice(0, 7) ?? DEFAULT_MAIL_MONTH
+  const monthPo = fixed?.po.as_of.slice(0, 7) ?? DEFAULT_MAIL_MONTH
+  const monthSubject = monthUa
+  const asOnDate = fixed?.unaccounted.as_of ?? getDefaultAsOnDate()
   const [customSubject, setCustomSubject] = useState(() =>
     buildSuggestedMailSubject(DEFAULT_MAIL_MONTH_LABEL, true, true, true),
   )
@@ -1289,7 +1247,6 @@ function MailTab({
   const poDetectionRequest = useRef(0)
   const erp = useErpOptions(BASE)
   const [fetching, setFetching] = useState(false)
-  const [cutoff, setCutoff] = useState('')
   const mrnPeriodPagination = usePagination(mrnPeriods, 10, mrnFile?.name)
   const poMonthPagination = usePagination(poMonths, 10, poFile?.name)
   const suggestedSubject = buildSuggestedMailSubject(
@@ -1442,7 +1399,6 @@ function MailTab({
       fd.append('to', to)
       fd.append('cc', cc)
       fd.append('force_send', String(forceSend))
-      if (cutoff) fd.append('cutoff_month', cutoff)
       const res = await postForm<{ job_id: string }>(`${BASE}/mail/send`, fd)
       setJobId(res.job_id)
       // submitting stays true until the job itself settles (see
@@ -1498,7 +1454,6 @@ function MailTab({
     setPoDetectionStatus('idle')
     setMrnDetectionError(null)
     setPoDetectionError(null)
-    setAsOnDate(getDefaultAsOnDate())
     setJobId(null)
     setJobResult(null)
     setSentResult(null)
@@ -1596,26 +1551,6 @@ function MailTab({
         </div>
       </div>
 
-      <div className="rounded-xl border border-border p-4">
-        <CutoffMonth
-          value={cutoff}
-          onChange={(month) => {
-            setCutoff(month)
-            // a preview built with another cut-off must not stay on screen to be sent
-            setJobId(null)
-            setJobResult(null)
-            setSentResult(null)
-            if (month) {
-              setMonthSubject(month)
-              setMonthUa(month)
-              setMonthMrn(month)
-              setMonthPo(month)
-            }
-          }}
-          disabled={submitting || confirmSending || fetching}
-        />
-      </div>
-
       {erp && erpKinds.length > 0 && (
         <>
           <ErpSource
@@ -1679,8 +1614,7 @@ function MailTab({
                   <label key={p} className="inline-flex items-center gap-2 text-sm text-ink">
                     <input
                       type="checkbox"
-                      disabled={afterCutoff(p, cutoff)}
-                      checked={!afterCutoff(p, cutoff) && (mrnIncluded[p] ?? true)}
+                      checked={mrnIncluded[p] ?? true}
                       onChange={(e) => setMrnIncluded((prev) => ({ ...prev, [p]: e.target.checked }))}
                       className="h-4 w-4 accent-accent"
                     />
@@ -1730,8 +1664,7 @@ function MailTab({
                   <label key={m} className="inline-flex items-center gap-2 text-sm text-ink">
                     <input
                       type="checkbox"
-                      disabled={afterCutoff(m, cutoff)}
-                      checked={!afterCutoff(m, cutoff) && (poIncluded[m] ?? true)}
+                      checked={poIncluded[m] ?? true}
                       onChange={(e) => setPoIncluded((prev) => ({ ...prev, [m]: e.target.checked }))}
                       className="h-4 w-4 accent-accent"
                     />
@@ -1757,97 +1690,27 @@ function MailTab({
         </div>
       )}
 
-      <div className="flex flex-col gap-4 rounded-xl border border-border p-4">
+      <div className="flex flex-col gap-2 rounded-xl border border-border p-4">
         <span className="flex items-center gap-2 text-sm font-semibold text-ink">
           <CalendarDays className="h-4 w-4 text-accent" /> Period labels &amp; filename date
         </span>
-        <p className="-mt-2 text-xs text-ink-faint">
-          Every month used anywhere in this send, in one place. Set the subject month once and sync it
-          everywhere, or fine-tune each report individually.
+        <p className="text-xs leading-5 text-ink-faint">
+          Worked out for you, nothing to set. The subject and the body lines follow what each report is of, and the
+          file names carry the day the reports are as of.
         </p>
-
-        <div className="rounded-xl border border-border bg-bg-soft/35 p-3">
-          <label className="flex flex-col gap-1.5 text-sm">
-            <span className="font-medium text-ink-dim">Subject month and year</span>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <MonthYearPicker
-                value={monthSubject}
-                onValueChange={setMonthSubject}
-                aria-label="Subject month and year"
-                className="flex-1"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setMonthUa(monthSubject)
-                  setMonthMrn(monthSubject)
-                  setMonthPo(monthSubject)
-                }}
-                className="min-h-11 rounded-xl border border-border bg-surface/65 px-4 text-xs font-semibold text-ink-dim transition hover:border-accent/35 hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                Sync all report months
-              </button>
-            </div>
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <ul className="flex flex-col gap-1 text-sm text-ink-dim">
+          <li>Subject: <span className="font-medium text-ink">{formatReportMonth(monthSubject)}</span></li>
           {includeUa && (
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-medium text-ink-dim">Unaccounted: body line month</span>
-              <MonthYearPicker
-                value={monthUa}
-                onValueChange={setMonthUa}
-                aria-label="Unaccounted Transactions reporting month and year"
-                className="text-sm"
-              />
-            </label>
+            <li>Unaccounted line: <span className="font-medium text-ink">{formatReportMonth(monthUa)}</span></li>
           )}
           {includeMrn && (
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-medium text-ink-dim">Pending MRN: body line month</span>
-              <MonthYearPicker
-                value={monthMrn}
-                onValueChange={setMonthMrn}
-                aria-label="Pending MRN reporting month and year"
-                className="text-sm"
-              />
-            </label>
+            <li>Pending MRN line: <span className="font-medium text-ink">{formatReportMonth(monthMrn)}</span></li>
           )}
           {includePo && (
-            <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-medium text-ink-dim">Uninvoiced Expenses: body line month</span>
-              <MonthYearPicker
-                value={monthPo}
-                onValueChange={setMonthPo}
-                aria-label="Uninvoiced Expense PO reporting month and year"
-                className="text-sm"
-              />
-            </label>
+            <li>Uninvoiced Expenses line: <span className="font-medium text-ink">{formatReportMonth(monthPo)}</span></li>
           )}
-        </div>
-
-        <div className="flex flex-col gap-2 border-t border-border pt-4 sm:flex-row sm:items-end">
-          <label className="flex flex-1 flex-col gap-1.5 text-sm">
-            <span className="font-medium text-ink-dim">As-on date used in output filenames</span>
-            <DatePicker
-              value={asOnDate}
-              onValueChange={setAsOnDate}
-              aria-label="As-on date used in output filenames"
-            />
-          </label>
-          <div className="flex flex-1 flex-col gap-1.5 text-sm">
-            {/* Invisible label-height spacer so this block reserves the same
-                total height as the As-on date field's label+input, keeping
-                both aligned under sm:items-end regardless of content. */}
-            <span aria-hidden="true" className="invisible font-medium">
-              As-on date used in output filenames
-            </span>
-            <p className="text-xs leading-5 text-ink-faint">
-              Each generated workbook can be saved from the review step before the email is sent.
-            </p>
-          </div>
-        </div>
+          <li>File names: <span className="font-medium text-ink">{formatFilenameDate(asOnDate)}</span></li>
+        </ul>
       </div>
 
       <div className="flex flex-col gap-4 rounded-xl border border-border p-4">

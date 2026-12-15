@@ -57,6 +57,26 @@ export function useErpOptions(base: string): ErpOptions | null {
   return options
 }
 
+/** What each report is of (see the server's erp_window). Known even where the ERP is not set up, because the mail's
+ *  month labels and file names follow it. Null until the server has answered. */
+export function useReportDates(base: string): Record<ErpKind, ErpWindow> | null {
+  const [windows, setWindows] = useState<Record<ErpKind, ErpWindow> | null>(null)
+  useEffect(() => {
+    let live = true
+    get<ErpOptions>(`${base}/erp/options`)
+      .then((res) => {
+        if (live && res?.windows) setWindows(res.windows)
+      })
+      .catch(() => {
+        // The labels fall back to the current month.
+      })
+    return () => {
+      live = false
+    }
+  }, [base])
+  return windows
+}
+
 interface ErpSourceProps {
   base: string
   options: ErpOptions
