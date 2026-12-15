@@ -12,6 +12,7 @@ one-row placeholder seed data forever. The existing test_desktop_parity.py
 tests mock write_formatted_excel/write_formatted_mrn_excel entirely, so they
 never exercised any of this."""
 import datetime as dt
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -202,6 +203,31 @@ class WriterProgressReportingTests(unittest.TestCase):
         # moved + unmapped, all sharing one running row count) is written,
         # not restart/plateau partway through after only the first sheet.
         self.assertAlmostEqual(events[-1][0], 0.95, places=4)
+
+
+class ExcludedPosSheetIsVisibleTests(unittest.TestCase):
+    """The PO workbook's Excluded POs sheet is an ordinary visible tab (it used to be hidden)."""
+
+    def setUp(self):
+        self.out_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.out_dir, True)
+
+    def _sheet_states(self, moved_rows: int) -> dict:
+        main_df = pd.DataFrame({
+            "PO Number": [f"PO-{i}" for i in range(5)], "Location": ["Plant A"] * 5, "Month": ["Jul-26"] * 5,
+            "Unit Price": [10.0] * 5, "Quantity": [1] * 5, "Basic Amount": [10.0] * 5, "PO Amount": [11.8] * 5,
+            "GST Amount": [1.8] * 5,
+        })
+        out = str(self.out_dir / f"po{moved_rows}.xlsx")
+        excel_writers.write_formatted_po_excel(main_df, main_df.iloc[:moved_rows].copy(), pd.DataFrame(), out)
+        wb = load_workbook(out)
+        return {ws.title: ws.sheet_state for ws in wb.worksheets}
+
+    def test_visible_with_excluded_rows(self):
+        self.assertEqual(self._sheet_states(2)["Excluded POs"], "visible")
+
+    def test_visible_when_nothing_was_excluded(self):
+        self.assertEqual(self._sheet_states(0)["Excluded POs"], "visible")
 
 
 class CellFormattingUnaffectedByStyleObjectReuseTests(unittest.TestCase):

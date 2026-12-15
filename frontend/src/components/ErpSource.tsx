@@ -13,8 +13,10 @@ export type ErpKind = 'unaccounted' | 'mrn' | 'po'
 export interface ErpWindow {
   /** How far back the ERP is read, "YYYY-MM-DD". */
   from: string
-  /** The day the report is of. */
+  /** The day the report is of (for Pending MRN: the last day an invoice may be booked on to clear a receipt). */
   as_of: string
+  /** The last day the server reads up to (the PO program is given the day after). */
+  to: string
 }
 
 export interface ErpOptions {
@@ -177,8 +179,8 @@ export function ErpSource({
           <li key={kind}>
             <span className="font-medium text-ink">{LABELS[kind]}: </span>
             {kind === 'mrn'
-              ? `as of the last day of last month, ${formatIndianDate(options.windows[kind].as_of)}`
-              : `as of yesterday, ${formatIndianDate(options.windows[kind].as_of)}`}
+              ? `every receipt created up to today, ${formatIndianDate(options.windows[kind].to)}; an invoice clears it only if booked by the last day of last month, ${formatIndianDate(options.windows[kind].as_of)}`
+              : `as on today, ${formatIndianDate(options.windows[kind].as_of)}`}
             {kind === 'po' && ', every organization'}
           </li>
         ))}

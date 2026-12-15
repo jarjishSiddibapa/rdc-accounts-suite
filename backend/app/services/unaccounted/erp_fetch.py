@@ -196,7 +196,7 @@ SELECT
                 WHERE     AIA.CANCELLED_BY IS NULL
                       AND AIA.INVOICE_ID = AILA.INVOICE_ID
                       AND AILA.RCV_TRANSACTION_ID IS NOT NULL
-                      AND AIA.gl_date <= :P_END_DATE)
+                      AND AIA.gl_date <= :P_BOOKED_DATE)
 """
 
 _PO_TAX = """(SELECT SUM (UNROUND_TAX_AMT_TAX_CURR)
@@ -534,10 +534,12 @@ def _midnight(day: _dt.date) -> _dt.datetime:
     return _dt.datetime.combine(day, _dt.time())
 
 
-def fetch_mrn(start: _dt.date, end: _dt.date, cancel_event=None) -> list[list[str]]:
-    """Receipts from ``start`` to ``end`` (both included) that have no invoice accounted up to ``end``."""
+def fetch_mrn(start: _dt.date, end: _dt.date, cancel_event=None, booked_until: _dt.date | None = None) -> list[list[str]]:
+    """Receipts created from ``start`` to ``end`` (both included) that have no invoice booked (GL date) up to
+    ``booked_until`` - an invoice booked after that day does not clear a receipt. Without it, ``end`` is used."""
     with _Erp(cancel_event) as erp:
-        _, rows = erp.query(MRN_SQL, P_START_DATE=_midnight(start), P_END_DATE=_midnight(end))
+        _, rows = erp.query(MRN_SQL, P_START_DATE=_midnight(start), P_END_DATE=_midnight(end),
+                            P_BOOKED_DATE=_midnight(booked_until or end))
     return [[_text(value) for value in row] + [""] for row in rows]
 
 

@@ -523,19 +523,17 @@ _previous_quarter_start = cutoff_month.previous_quarter_start
 
 
 def erp_window(kind: str, today: date) -> dict[str, date]:
-    """What a report reads from the ERP. Nothing is chosen: Unaccounted Transactions and the Uninvoiced Expense PO
-    are as of yesterday, Pending MRN as of the last day of last month. ``from`` is how far back the ERP is read (the
-    start of the calendar quarter before the quarter of the as-of day), ``as_of`` is the day the report is of, and
-    ``to`` is the To date handed to the ERP program: the PO program takes its To date at 00:00, so it is given today
-    to include everything created up to the end of yesterday."""
-    if kind == "mrn":
-        as_of = today.replace(day=1) - timedelta(days=1)
-    else:
-        as_of = today - timedelta(days=1)
+    """What a report reads from the ERP. Nothing is chosen. Unaccounted Transactions and the Uninvoiced Expense PO
+    are as on today. Pending MRN holds every receipt created up to today, but an invoice clears a receipt only if it
+    was booked by the last day of last month (an invoice booked this month does not): ``as_of`` is that booking day
+    and ``to`` the last receipt day. ``from`` is how far back the ERP is read (the start of the calendar quarter
+    before the quarter of ``as_of``). The PO program takes its To date at 00:00, so it is given tomorrow to include
+    everything created up to the end of today."""
+    as_of = today.replace(day=1) - timedelta(days=1) if kind == "mrn" else today
     return {
         "from": _previous_quarter_start(as_of),
         "as_of": as_of,
-        "to": today if kind == "po" else as_of,
+        "to": today + timedelta(days=1) if kind == "po" else today,
     }
 
 
@@ -556,7 +554,7 @@ def _months_between(from_date: str, to_date: str) -> int:
     return (end.year - start.year) * 12 + end.month - start.month + 1
 
 
-def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
+def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list, booked_until: str | None = None,
                    progress_cb=None, cancel_event=None) -> dict:
     label = _ERP_REPORT_NAMES[kind]
 
@@ -600,7 +598,8 @@ def _job_erp_fetch(kind: str, from_date: str, to_date: str, periods: list,
                 (erp_fetch.fetch_mrn, erp_fetch.MRN_HEADERS, "Pending MRN") if kind == "mrn"
                 else (erp_fetch.fetch_po, erp_fetch.PO_HEADERS, "Expense PO")
             )
-            rows = fetch(start, end, cancel_event)
+            rows = (fetch(start, end, cancel_event, booked_until=date.fromisoformat(booked_until))
+                    if kind == "mrn" and booked_until else fetch(start, end, cancel_event))
             # the PO program's To date is taken at 00:00, so it is of the day before it
             last = end - timedelta(days=1) if kind == "po" else end
             if rows:
@@ -635,7 +634,7 @@ def erp_fetch_start(body: ErpFetchBody, user=Depends(get_current_user)):
         )
     window = erp_window(body.kind, now_ist().date())
     job_id = submit_job(_job_erp_fetch, body.kind, window["from"].isoformat(), window["to"].isoformat(), [],
-                        owner_id=user.id)
+                        window["as_of"].isoformat() if body.kind == "mrn" else None, owner_id=user.id)
     return {"job_id": job_id}
 
 

@@ -1090,12 +1090,11 @@ def write_formatted_po_excel(
     _write_sheet(ws_main, main_df)   # no title_text → headers at row 1
     _autofit_header_only(ws_main, hdr_row=1)
 
-    # ── Sheet 2: Excluded POs (hidden by default — right-click tab → Unhide) ────
+    # ── Sheet 2: Excluded POs (visible) ─────────────────────────────────────────
     EXCL_HDR_BG = "F4B8C8"   # same pink as the Main pivot header
     ws_del = wb.create_sheet("Excluded POs")
     ws_del.sheet_view.showGridLines  = False
     ws_del.sheet_properties.tabColor = EXCL_HDR_BG
-    ws_del.sheet_state               = "hidden"
 
     if len(moved_df) == 0:
         ws_del.cell(row=1, column=1,
