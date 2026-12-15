@@ -22,7 +22,7 @@ from app.database import Base
 from app.jobs import JobUserError
 from app.permissions import APP_KEYS, APP_LABELS
 from app.routers import rdc_balance_reminder as router
-from app.services.rdc_balance_reminder import directory, erp, render, runner
+from app.services.rdc_balance_reminder import directory, erp, ledger, render, runner
 from app.services.rdc_balance_reminder.models import BalanceReminderList
 
 AS_ON = dt.date(2026, 11, 30)
@@ -52,6 +52,20 @@ def _erp_data(*_args, **_kwargs):
     }
 
 
+def _ledger_data(account_ids, start, end, *_args, **_kwargs):
+    """The made-up ledgers: [GL date, kind, sub type, document, document date, GST no, reference, remarks, amount]."""
+    every = {
+        1: {"name": "ALPHA TEST TRADERS LTD", "status": "Active", "org": "TEST OP UNIT", "opening": 250.0, "entries": [
+            ["2026-09-01", "INV", "Sales Invoice", "INV-1", "2026-09-01", "GST/1", "ref / 1", "", 1000.50],
+            ["2026-11-01", "PMT", "Bank Receipt", "RCPT-1", "2026-11-01", "", "", "NEFT from Alpha", -300.00],
+            ["2026-11-25", "INV", "Sales Invoice", "INV-2", "2026-11-25", "", "", "", 200.00]]},
+        2: {"name": "BETA TEST WORKS", "status": "Inactive", "org": "TEST OP UNIT", "opening": -50.0, "entries": []},
+        3: {"name": "GAMMA DEMO CO", "status": "Active", "org": "TEST OP UNIT", "opening": 0.0, "entries": [
+            ["2026-08-01", "INV", "Sales Invoice", "INV-4", "2026-08-01", "", "", "", 700.00]]},
+    }
+    return {a: every[a] for a in account_ids if a in every}
+
+
 def _fake_draw(jobs_, progress=None, concurrency=4):
     for number, (markup, path, _when) in enumerate(jobs_, start=1):
         path.write_bytes(b"%PDF-1.4 fake " + markup[:40].encode("utf-8", "ignore"))
@@ -75,6 +89,7 @@ class _Run(unittest.TestCase):
         self.mail = self._patch(runner.mailer_shared, "send_mail")
         self._patch(directory, "ensure_loaded")
         self._patch(erp, "fetch", side_effect=_erp_data)
+        self.ledger_fetch = self._patch(ledger, "fetch", side_effect=_ledger_data)
 
     def _patch(self, target, name, **kwargs):
         patcher = mock.patch.object(target, name, **kwargs)
@@ -145,7 +160,11 @@ class SendTest(_Run):
         self.assertEqual(cc, ["one@example.com", "two@example.com", "boss@example.com"])
         self.assertIn("Sample Group", subject)
         self.assertIn("Regards", body)
-        self.assertEqual(len(attachments), 3)      # the group statement and one for each of its two customers
+        self.assertEqual(len(attachments), 4)      # the group statement, one for each of its two customers, the ledger
+        self.assertEqual([a for a in attachments if a.endswith(".xlsx")], [str(runner.ledger_file(
+            self.folder, next(g for g in self.data["groups"] if g["name"] == "Sample Group"), AS_ON))])
+        self.assertIn("customer ledger", body)
+        self.assertIn("1 Apr 2026", body)
 
     def test_edited_addresses_are_used_and_to_is_not_repeated_in_cc(self):
         runner.send(self.folder, self.data, [{"id": self.ids["Gamma Demo Co"], "to": ["g@example.com"],
@@ -211,7 +230,8 @@ class SendTest(_Run):
         with zipfile.ZipFile(self.folder / name) as archive:
             names = archive.namelist()
         self.assertEqual(sum(n.endswith(".pdf") for n in names), 4)     # 3 for the group, 1 for Gamma
-        self.assertEqual(sum(n.endswith(".xlsx") for n in names), 1)
+        self.assertEqual(sum(n.endswith(".xlsx") for n in names), 3)    # the run's Excel, and a ledger for each mail
+        self.assertEqual(sum("Customer Ledger" in n for n in names), 2)
 
 
 class SameNameTest(_Run):
@@ -334,11 +354,94 @@ class RegisteredTest(unittest.TestCase):
     def test_the_app_and_its_jobs_are_registered(self):
         self.assertIn("rdc-balance-reminder", APP_KEYS)
         self.assertEqual(APP_LABELS["rdc-balance-reminder"], "RDC Customer Balance Reminder")
-        for name in ("_job_preview", "_job_statement", "_job_zip", "_job_send"):
+        for name in ("_job_preview", "_job_statement", "_job_ledger", "_job_zip", "_job_send"):
             self.assertIn(f"app.routers.rdc_balance_reminder:{name}", jobs._ALLOWED_TASKS)
         send = "app.routers.rdc_balance_reminder:_job_send"
         self.assertIn(send, jobs._DETACHED_TASKS)
         self.assertIn(send, jobs._NO_RERUN_AFTER_CRASH)
+
+
+class LedgerTest(_Run):
+    def setUp(self):
+        super().setUp()
+        self.prepare()
+        self.data = runner.load(self.folder)
+        self.group = next(g for g in self.data["groups"] if g["name"] == "Sample Group")
+
+    def test_the_period_is_the_financial_year_up_to_the_as_on_date(self):
+        self.assertEqual(ledger.period_for(dt.date(2026, 11, 30)), (dt.date(2026, 4, 1), dt.date(2026, 11, 30)))
+        self.assertEqual(ledger.period_for(dt.date(2027, 3, 31)), (dt.date(2026, 4, 1), dt.date(2027, 3, 31)))
+        self.assertEqual(ledger.period_for(dt.date(2026, 4, 1)), (dt.date(2026, 4, 1), dt.date(2026, 4, 1)))
+        accounts, start, end = self.ledger_fetch.call_args.args[:3]
+        self.assertEqual((sorted(accounts), start, end), ([1, 2, 3], dt.date(2026, 4, 1), AS_ON))
+
+    def test_only_customers_that_get_a_mail_are_read(self):
+        accounts = self.ledger_fetch.call_args.args[0]
+        self.assertNotIn(4, accounts)        # Delta has nothing open: no mail, no ledger
+
+    def test_the_workbook_is_laid_out_like_the_ledger_sample(self):
+        path = runner.ledger_file(self.folder, self.group, AS_ON)
+        self.assertEqual(path.name, "Sample Group - Customer Ledger 01-Apr-2026 to 30-Nov-2026.xlsx")
+        book = load_workbook(path)
+        self.assertEqual(book.sheetnames, ["Summary", "1001", "1002"])
+        sheet = book["1001"]
+        self.assertEqual(sheet["A1"].value, "CUSTOMER LEDGER  -  ALPHA TEST TRADERS LTD")
+        self.assertEqual((sheet["D2"].value, sheet["G2"].value, sheet["G3"].value), ("1001", "Active", "TEST OP UNIT"))
+        self.assertEqual([c.value for c in sheet[5]][:13], [
+            "S.No", "GL Date", "Document Date", "Entry Type", "Sub Type / Transaction Type", "Document No",
+            "GST Invoice No", "Reference", "Remarks", "Debit (Rs)", "Credit (Rs)", "Balance (Rs)", "Dr/Cr"])
+        self.assertEqual(sheet["D6"].value, "Opening Balance as on 01-Apr-2026")
+        self.assertEqual(sheet["L6"].value, 250.0)
+        self.assertEqual((sheet["B7"].value, sheet["D7"].value, sheet["J7"].value), (dt.datetime(2026, 9, 1), "Invoice", 1000.5))
+        self.assertEqual((sheet["D8"].value, sheet["K8"].value), ("Receipt", 300.0))
+        self.assertEqual(sheet["L7"].value, "=ROUND(L6+J7-K7,2)")        # a real formula, not a typed number
+        self.assertEqual(sheet["D10"].value, "Total for the period (3 entries)")
+        self.assertEqual(sheet["D11"].value, "Closing Balance as on 30-Nov-2026")
+        # no figure that only reconciles the ledger to the ERP goes to the customer
+        summary = book["Summary"]
+        heads = [c.value for c in summary[4]]
+        self.assertEqual(heads, ["S.No", "Customer Code", "Customer Name", "Status", "Opening Balance (Rs)", "Debit (Rs)",
+                                 "Credit (Rs)", "Closing Balance (Rs)", "Dr/Cr", "Entries in Period"])
+        self.assertEqual(summary["B5"].hyperlink.location, "'1001'!A1")
+
+    def test_the_figures_the_formulas_carry_are_right(self):
+        book = load_workbook(runner.ledger_file(self.folder, self.group, AS_ON), data_only=True)
+        sheet = book["1001"]
+        self.assertEqual([sheet[f"L{r}"].value for r in (6, 7, 8, 9)], [250.0, 1250.5, 950.5, 1150.5])
+        self.assertEqual((sheet["J10"].value, sheet["K10"].value), (1200.5, 300.0))
+        self.assertEqual((sheet["L11"].value, sheet["M11"].value, sheet["J11"].value, sheet["K11"].value), (1150.5, "Dr", 1150.5, 0))
+        summary = book["Summary"]
+        self.assertEqual([c.value for c in summary[5]][4:], [250.0, 1200.5, 300.0, 1150.5, "Dr", 3])
+        beta = [c.value for c in summary[6]]
+        self.assertEqual((beta[4], beta[7], beta[8], beta[9]), (-50.0, -50.0, "Cr", 0))
+        self.assertEqual((summary["E7"].value, summary["H7"].value), (200.0, 1100.5))       # the TOTAL band
+        self.assertEqual(book["1002"]["K8"].value, 50.0)                 # a customer with no entry: the opening stands
+
+    def test_the_ledger_is_made_from_what_was_read_and_used_again(self):
+        first = runner.ledger_file(self.folder, self.group, AS_ON)
+        calls = self.ledger_fetch.call_count
+        again = runner.ledger_file(self.folder, self.group, AS_ON)
+        self.assertEqual((first, self.ledger_fetch.call_count), (again, calls))      # the ERP is not read again
+
+    def test_a_group_with_no_ledger_gets_none(self):
+        (self.folder / runner.LEDGER_FILE).unlink()
+        self.assertIsNone(runner.ledger_file(self.folder, self.group, AS_ON))
+
+    def test_the_ledger_goes_with_the_statements_when_the_mail_is_too_big(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        whole, one, book = (Path(tmp.name) / n for n in ("group.pdf", "one.pdf", "ledger.xlsx"))
+        whole.write_bytes(b"0" * 4000)
+        one.write_bytes(b"0" * 3000)
+        book.write_bytes(b"1" * 1000)
+        self.assertEqual(runner.attachments_for([whole, one], 10_000, book), ([whole, one, book], ""))
+        files, note = runner.attachments_for([whole, one], 6_000, book)
+        self.assertEqual((files, "group statement" in note), ([whole, book], True))
+        book.write_bytes(__import__("os").urandom(1000))             # does not pack small: only the statement fits
+        files, note = runner.attachments_for([whole, one], 4_050, book)
+        self.assertEqual(files, [whole])
+        self.assertIn("without it", note)
+        self.assertEqual(runner.attachments_for([whole, one], 10_000), ([whole, one], ""))      # no ledger: as before
 
 
 if __name__ == "__main__":

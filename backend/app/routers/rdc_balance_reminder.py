@@ -60,6 +60,20 @@ def _job_statement(run_name: str, group_id: int, progress_cb=None) -> dict:
     return {"status": "file", "run": run_name, "file": path.relative_to(folder).as_posix()}
 
 
+def _job_ledger(run_name: str, group_id: int, progress_cb=None) -> dict:
+    folder = runner.run_dir(run_name)
+    data = runner.load(folder)
+    group = next((g for g in data["groups"] if g["id"] == group_id), None)
+    if group is None:
+        raise JobUserError("The list has changed. Build the preview again.")
+    if progress_cb:
+        progress_cb(0.3, "Writing the customer ledger...")
+    path = runner.ledger_file(folder, group, runner.as_on_of(data))
+    if path is None:
+        raise JobUserError("This preview holds no ledger for this reminder. Build the preview again.")
+    return {"status": "file", "run": run_name, "file": path.relative_to(folder).as_posix()}
+
+
 def _job_zip(run_name: str, group_ids: list[int], progress_cb=None) -> dict:
     folder = runner.run_dir(run_name)
     name = runner.bundle(folder, runner.load(folder), group_ids, progress_cb)
@@ -230,6 +244,13 @@ class StatementBody(BaseModel):
 def statement(job_id: str, body: StatementBody, user=Depends(get_current_user)):
     result, _ = _preview_of(job_id, user.id)
     return {"job_id": submit_job(_job_statement, result["run"], body.group_id, owner_id=user.id)}
+
+
+@router.post("/runs/{job_id}/ledger")
+def ledger(job_id: str, body: StatementBody, user=Depends(get_current_user)):
+    """The customer ledger (Excel) that goes with a reminder, to look at before it is sent."""
+    result, _ = _preview_of(job_id, user.id)
+    return {"job_id": submit_job(_job_ledger, result["run"], body.group_id, owner_id=user.id)}
 
 
 class ZipBody(BaseModel):

@@ -22,7 +22,7 @@ from pathlib import Path
 from app.config import SCRATCH_DIR
 from app.jobs import JobUserError
 from app.services import mailer_shared
-from app.services.rdc_balance_reminder import build, directory, erp, render, workbook
+from app.services.rdc_balance_reminder import build, directory, erp, ledger, render, workbook
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ RUN_PREFIX = "balance-reminder-"      # app/scheduler.py keeps these for a day, 
 MAIL_LIMIT_BYTES = 17 * 1024 * 1024
 SEND_AT_ONCE = 4
 MAX_CUSTOMERS = 3000
+LEDGER_FILE = "ledger.json.gz"        # the customers' ledgers as read with the run, like run.json.gz
 # a test run goes to the testers' own inboxes: enough to check the layouts, never a flood
 MAX_TEST_MAILS = 10
 
@@ -105,7 +106,17 @@ def prepare(request: dict, folder: Path, signature: str, today: _dt.date, progre
               "groups": result["groups"], "no_dues": result["no_dues"]}
     with gzip.open(folder / "run.json.gz", "wt", encoding="utf-8", compresslevel=3) as handle:
         json.dump(stored, handle)
-    step(0.8, "Writing the Excel file...")
+    step(0.7, "Reading the customer ledgers from the ERP...")
+    start = ledger.period_for(as_on)[0]
+    mailed = {c["code"] for g in result["groups"] for c in g["customers"]}
+    read = ledger.fetch([c.customer.account_id for c in chosen if c.customer.code in mailed], start, as_on,
+                        cancel_event, lambda done, total: step(0.7 + 0.1 * done / max(total, 1),
+                                                                "Reading the customer ledgers from the ERP..."))
+    by_code = {c.customer.code: read.get(c.customer.account_id) for c in chosen if c.customer.code in mailed}
+    with gzip.open(folder / LEDGER_FILE, "wt", encoding="utf-8", compresslevel=3) as handle:
+        json.dump({"start": start.isoformat(), "end": as_on.isoformat(),
+                   "customers": {code: item for code, item in by_code.items() if item}}, handle)
+    step(0.82, "Writing the Excel file...")
     workbook.write(folder / excel_name(as_on), result["groups"], result["no_dues"], as_on)
     step(0.97, "Preview ready")
 
@@ -142,6 +153,33 @@ def _customer_file(folder: Path, group: dict, customer: dict, as_on: _dt.date) -
         f"{safe_name(customer['code'], 20)} - {safe_name(customer['name'], 60)} - Statement as on {as_on:%d-%m-%Y}.pdf")
 
 
+def _ledger_data(folder: Path) -> dict:
+    path = folder / LEDGER_FILE
+    if not path.is_file():
+        return {}
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def ledger_file(folder: Path, group: dict, as_on: _dt.date) -> Path | None:
+    """The group's customer ledger workbook (Summary and one sheet per customer), made from the ledgers the run
+    read; None when this run holds none of the group's customers. An earlier one is used again."""
+    stored = _ledger_data(folder)
+    customers = [{"code": c["code"], **stored["customers"][c["code"]],
+                  "name": stored["customers"][c["code"]].get("name") or c["name"]}
+                 for c in group["customers"] if c["code"] in stored.get("customers", {})]
+    if not customers:
+        return None
+    start, end = _dt.date.fromisoformat(stored["start"]), _dt.date.fromisoformat(stored["end"])
+    name = group["name"] if len(group["customers"]) > 1 else f"{safe_name(group['customers'][0]['code'], 20)} - {safe_name(group['name'], 60)}"
+    path = folder / "ledger" / str(group["id"]) / (
+        f"{safe_name(name)} - Customer Ledger {start:%d-%b-%Y} to {end:%d-%b-%Y}.xlsx")
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write(path, customers, start, end)
+    return path
+
+
 def statements(folder: Path, data: dict, groups: list[dict], per_customer: bool, progress=None) -> dict[int, list[Path]]:
     """The PDFs of these groups (the group statement first, then one per customer when asked and the group has
     more than one). A statement already drawn for this run is used again."""
@@ -166,14 +204,27 @@ def statements(folder: Path, data: dict, groups: list[dict], per_customer: bool,
     return files
 
 
-def attachments_for(paths: list[Path], limit: int = MAIL_LIMIT_BYTES) -> tuple[list[Path], str]:
-    """What one mail can carry of these statements (the group statement is first): everything; else the group
-    statement alone (it holds every item); else that statement zipped. Returns (files, note)."""
-    if sum(p.stat().st_size for p in paths) <= limit:
-        return paths, ""
+def attachments_for(paths: list[Path], limit: int = MAIL_LIMIT_BYTES, ledger_path: Path | None = None) -> tuple[list[Path], str]:
+    """What one mail can carry of these statements (the group statement is first) and the customer ledger:
+    everything; else the group statement and the ledger; else the group statement alone (it holds every item);
+    else that statement zipped. The ledger is dropped only when even the statement and it cannot go together
+    (it is zipped first). Returns (files, note)."""
+    extra = [ledger_path] if ledger_path else []
+    if sum(p.stat().st_size for p in paths + extra) <= limit:
+        return paths + extra, ""
     whole = paths[0]
+    if sum(p.stat().st_size for p in [whole] + extra) <= limit:
+        return [whole] + extra, "Too big for one mail with every customer's PDF: the group statement (every item) was attached."
+    if extra:
+        packed_ledger = ledger_path.with_suffix(".zip")
+        with zipfile.ZipFile(packed_ledger, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            archive.write(ledger_path, ledger_path.name)
+        if sum(p.stat().st_size for p in [whole, packed_ledger]) <= limit:
+            return [whole, packed_ledger], "The ledger is large, so it was attached zipped, with the group statement only."
     if whole.stat().st_size <= limit:
-        return [whole], "Too big for one mail with every customer's PDF: the group statement (every item) was attached."
+        return [whole], ("Too big for one mail with the customer ledger: the group statement (every item) was attached "
+                         "without it." if extra else
+                         "Too big for one mail with every customer's PDF: the group statement (every item) was attached.")
     packed = whole.with_suffix(".zip")
     with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         archive.write(whole, whole.name)
@@ -203,8 +254,9 @@ def bundle(folder: Path, data: dict, group_ids: list[int], progress=None) -> str
             archive.write(excel, excel.name)
         for group in groups:
             paths = files[group["id"]]
-            prefix = f"{safe_name(group['name'], 60)}/" if len(paths) > 1 else ""
-            for path in paths:
+            book = ledger_file(folder, group, as_on)
+            prefix = f"{safe_name(group['name'], 60)}/" if len(paths) + (book is not None) > 1 else ""
+            for path in paths + ([book] if book else []):
                 archive.write(path, prefix + path.name)
     return target.name
 
@@ -284,7 +336,7 @@ def send(folder: Path, data: dict, selections: list[dict], sender: dict, progres
             row["detail"] = "Not tried: the mail server refused the sign-in."
             return row
         try:
-            attach, note = attachments_for(files[group["id"]])
+            attach, note = attachments_for(files[group["id"]], ledger_path=ledger_file(folder, group, as_on))
             subject = ("[TEST] " if testing else "") + group["subject"]
             mailer_shared.send_mail(sender["email"], sender["app_password"], to, cc, subject,
                                     render.mail_html(group, as_on, data.get("signature", "")),

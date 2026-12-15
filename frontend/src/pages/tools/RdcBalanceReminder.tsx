@@ -582,7 +582,7 @@ export default function RdcBalanceReminder() {
                 <button type="button" disabled={busy} className={segmentClass(attach === 'both', 'sm')} onClick={() => setAttach('both')}>Group and each customer</button>
                 <button type="button" disabled={busy} className={segmentClass(attach === 'group', 'sm')} onClick={() => setAttach('group')}>One statement only</button>
               </div>
-              <span className="text-xs font-normal text-ink-faint">A mail that would be too big for Gmail keeps the combined statement only.</span>
+              <span className="text-xs font-normal text-ink-faint">The customer ledger (Excel, from 1 April of the financial year to the as-on date) goes with every mail. A mail that would be too big for Gmail keeps the combined statement and the ledger.</span>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -690,7 +690,7 @@ export default function RdcBalanceReminder() {
                     onClick={() => download(`/runs/${preview.jobId}/excel`)}>Excel</Button>
                   <Button variant="secondary" icon={<FileArchive className="h-4 w-4" />} disabled={sending || fileJob !== null}
                     onClick={() => void startFile(`/runs/${preview.jobId}/zip`, { group_ids: ticked.size === preview.groups.length ? [] : [...ticked] }, 'Preparing the statements...')}>
-                    PDFs (zip){ticked.size && ticked.size < preview.groups.length ? `: ${ticked.size} ticked` : ''}
+                    Statements &amp; ledgers (zip){ticked.size && ticked.size < preview.groups.length ? `: ${ticked.size} ticked` : ''}
                   </Button>
                   <Button icon={<Send className="h-4 w-4" />} loading={sending}
                     disabled={!emailReady || stale || sending || !toSend.length
@@ -814,6 +814,10 @@ export default function RdcBalanceReminder() {
                               <Button variant="secondary" icon={<FileText className="h-4 w-4" />} disabled={fileJob !== null || sending}
                                 onClick={() => void startFile(`/runs/${preview.jobId}/statement`, { group_id: group.id }, `Drawing the statement of ${group.name}...`)}>
                                 Statement PDF
+                              </Button>
+                              <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} disabled={fileJob !== null || sending}
+                                onClick={() => void startFile(`/runs/${preview.jobId}/ledger`, { group_id: group.id }, `Writing the customer ledger of ${group.name}...`)}>
+                                Ledger (Excel)
                               </Button>
                               <Button variant="ghost" icon={<FlaskConical className="h-4 w-4" />}
                                 disabled={!emailReady || stale || sending || (testMode && testBad.length > 0)}

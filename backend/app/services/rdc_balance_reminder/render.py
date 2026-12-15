@@ -99,6 +99,7 @@ _TH = (f"padding:9px 8px;background:{DEEP};color:#ffffff;font-size:12px;font-wei
 def mail_html(group: dict, as_on: _dt.date, signature: str = "") -> str:
     t = group["totals"]
     when = nice_date(as_on)
+    ledger_from = nice_date(_dt.date(as_on.year if as_on.month >= 4 else as_on.year - 1, 4, 1))
     head = ["Customer<br>Code", "Customer Name", "Pay<br>Term", "Net O/S<br>Amt", "Unapplied<br>Amt",
             "O/S<br>Amount"] + [label for _, label, _, _ in BUCKETS] + ["Overdue<br>Amt"]
     rows = []
@@ -168,7 +169,7 @@ out of which <strong style="color:{RED};">Rs.{inr(t["overdue"], blank_zero=False
 <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:{DEEP};">Ageing Details</p>
 {table}
 <p style="margin:10px 0 18px;font-size:12px;color:{MUTED};">Amounts in &#8377;. Net O/S is the outstanding less the
-unapplied receipts. The attached PDF statement lists every open invoice and receipt.</p>
+unapplied receipts. The attached PDF statement lists every open invoice and receipt, and the attached customer ledger (Excel) every entry of the account from {ledger_from} to {when}.</p>
 <p {p}>In case the payment has already been processed, please share the payment details for our reference.</p>
 <p {p}>Your prompt support in closing the above dues will be highly appreciated.</p>
 <p {p}>Thank you for your cooperation.</p>

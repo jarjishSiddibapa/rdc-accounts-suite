@@ -99,6 +99,7 @@ _ALLOWED_TASKS = frozenset(
         "app.routers.bank_reco:_run_job",
         "app.routers.rdc_balance_reminder:_job_preview",
         "app.routers.rdc_balance_reminder:_job_statement",
+        "app.routers.rdc_balance_reminder:_job_ledger",
         "app.routers.rdc_balance_reminder:_job_zip",
         "app.routers.rdc_balance_reminder:_job_send",
         "app.services.sales_invoices.customers:refresh_job",
