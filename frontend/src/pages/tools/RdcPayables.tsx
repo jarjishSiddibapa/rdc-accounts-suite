@@ -784,7 +784,8 @@ export default function RdcPayables() {
           <div>
             <h2 className="font-display text-lg font-semibold text-ink">Mapping tables</h2>
             <p className="text-sm text-ink-dim">
-              This centralized database is the source of truth. Manage entries directly below.
+              The Vendor Site Codes and the Region Incharge are one set with the Unaccounted, Pending MRN and PO reports:
+              an entry saved in either application counts in both.
             </p>
           </div>
 

@@ -25,6 +25,8 @@ from sqlalchemy.orm import Session
 
 from app import config
 from app.database import SessionLocal
+from app.services.rdc_payables import mapping_store as ap_mappings
+from app.services.rdc_payables.models import RegionInchargeMap, VendorSiteMapping
 from app.soft_delete import (
     delete_keyed_row,
     list_archived_rows,
@@ -77,96 +79,62 @@ def _session_scope(db: "Session | None"):
             session.close()
 
 
-# ── Site overrides + Created-By mapping ────────────────────────────────────────
+# ── Site mapping (shared with RDC Payables) + Created-By mapping ───────────────
+#
+# Supplier Site -> Location and Location -> Accounts Incharge are one set for the AP applications, kept in RDC
+# Payables' tables (see app.services.shared_mappings): what is saved here counts there too, and the other way round.
+
+class SharedSites(dict):
+    """{Supplier Site: (Location, Accounts Incharge)}, and in ``removed`` the sites (upper case) taken off the
+    shared list, which the built-in list must not bring back."""
+
+    removed: frozenset = frozenset()
+
 
 def _load_custom_mappings(db: "Session | None" = None) -> tuple:
-    """Return (site_overrides, creator_map)  –  both are  {str: (str, str)}."""
+    """Return (site_mapping, creator_map)  –  both are  {str: (str, str)}."""
     with _session_scope(db) as s:
-        site_ov = {
-            row.supplier_site: (row.location or "", row.accounts_incharge or "")
-            for row in s.query(SiteOverride).filter(SiteOverride.is_deleted == False).all()  # noqa: E712
-        }
+        sites = SharedSites()
+        removed = set()
+        for row in s.query(VendorSiteMapping).all():
+            if row.is_deleted:
+                removed.add(row.vendor_site_code.strip().upper())
+            else:
+                sites[row.vendor_site_code] = (row.region or "", row.accounts_incharge or "")
+        sites.removed = frozenset(removed)
         creator = {
             row.created_by: (row.location or "", row.accounts_incharge or "")
             for row in s.query(CreatorMapping).filter(CreatorMapping.is_deleted == False).all()  # noqa: E712
         }
-    return site_ov, creator
-
-
-def _save_site_overrides(site_overrides: dict, db: "Session | None" = None) -> None:
-    """Persist ONLY the site-overrides table — full sync, soft-delete-aware
-    (see app/soft_delete.py): a key missing from the given dict is flagged
-    is_deleted, never actually removed; a key that reappears (even if
-    previously soft-deleted) is revived and updated in place."""
-    site_overrides = {
-        k.strip(): (v[0].strip(), v[1].strip())
-        for k, v in site_overrides.items() if k.strip()
-    }
-    with _session_scope(db) as s:
-        sync_keyed_rows(s, SiteOverride, ("supplier_site",), {
-            site: {"location": loc, "accounts_incharge": inc}
-            for site, (loc, inc) in site_overrides.items()
-        })
-        s.flush()
-
-
-def _save_creator_map(creator_map: dict, db: "Session | None" = None) -> None:
-    """Persist ONLY the created-by mapping table — same full-sync,
-    soft-delete-aware semantics as _save_site_overrides, but deliberately
-    separate: a caller that only wants to record newly-learned creator
-    mappings (see processing.py's dynamic creator-inference) must never be
-    able to touch site_overrides as a side effect, even accidentally with a
-    stale/incomplete snapshot of it. A real incident: process_report(_multi)
-    used to call a combined _save_custom_mappings(site_overrides,
-    updated_creator) here, and every one of its 26 site overrides + 19
-    creator mappings ended up soft-deleted at once - that whole class of bug
-    is now structurally impossible, since this function never even receives
-    a site_overrides argument to mishandle."""
-    creator_map = {
-        k.strip(): (v[0].strip(), v[1].strip())
-        for k, v in creator_map.items() if k.strip()
-    }
-    with _session_scope(db) as s:
-        sync_keyed_rows(s, CreatorMapping, ("created_by",), {
-            creator: {"location": loc, "accounts_incharge": inc}
-            for creator, (loc, inc) in creator_map.items()
-        })
-        s.flush()
+    return sites, creator
 
 
 def _upsert_site_override(
     supplier_site: str, location: str, accounts_incharge: str, db: "Session | None" = None,
 ) -> None:
-    """Insert/update exactly ONE Supplier Site override - safe to call
-    repeatedly back-to-back for different sites (e.g. fixing several
-    unmapped sites from the missing-mapping panel) without racing another
-    in-flight fix, unlike _save_site_overrides' full-table sync."""
-    supplier_site = supplier_site.strip()
+    """Insert/update exactly ONE Supplier Site - safe to call repeatedly back-to-back for different sites (e.g.
+    fixing several unmapped sites from the missing-mapping panel) without racing another in-flight fix."""
     with _session_scope(db) as s:
-        upsert_keyed_row(s, SiteOverride, ("supplier_site",), supplier_site, {
-            "location": location.strip(),
-            "accounts_incharge": accounts_incharge.strip(),
-        })
-        s.flush()
+        ap_mappings.upsert_vendor_site_code(s, supplier_site, location.strip(), accounts_incharge.strip())
 
 
 def _delete_site_override(supplier_site: str, db: "Session | None" = None) -> bool:
     with _session_scope(db) as s:
-        return delete_keyed_row(s, SiteOverride, ("supplier_site",), supplier_site.strip())
+        return ap_mappings.delete_vendor_site_code(s, supplier_site)
 
 
 def _list_archived_site_overrides(db: "Session | None" = None) -> list:
     with _session_scope(db) as s:
         return [
-            {"supplier_site": r.supplier_site, "location": r.location or "",
+            {"supplier_site": r.vendor_site_code, "location": r.region or "",
              "accounts_incharge": r.accounts_incharge or ""}
-            for r in list_archived_rows(s, SiteOverride)
+            for r in list_archived_rows(s, VendorSiteMapping)
         ]
 
 
 def _restore_site_override(supplier_site: str, db: "Session | None" = None) -> bool:
     with _session_scope(db) as s:
-        return restore_keyed_row(s, SiteOverride, ("supplier_site",), supplier_site.strip())
+        return restore_keyed_row(s, VendorSiteMapping, ("vendor_site_code",), supplier_site.strip())
 
 
 def _upsert_creator_mapping(
@@ -203,68 +171,37 @@ def _restore_creator_mapping(created_by: str, db: "Session | None" = None) -> bo
 def _upsert_location_incharge(
     location: str, accounts_incharge: str, db: "Session | None" = None,
 ) -> None:
-    location = location.strip()
     with _session_scope(db) as s:
-        upsert_keyed_row(s, LocationIncharge, ("location",), location, {
-            "accounts_incharge": accounts_incharge.strip(),
-        })
-        s.flush()
+        ap_mappings.upsert_region_incharge(s, location, accounts_incharge.strip())
 
 
 def _delete_location_incharge(location: str, db: "Session | None" = None) -> bool:
     with _session_scope(db) as s:
-        return delete_keyed_row(s, LocationIncharge, ("location",), location.strip())
+        return ap_mappings.delete_region_incharge(s, location)
 
 
 def _list_archived_location_incharge(db: "Session | None" = None) -> list:
     with _session_scope(db) as s:
         return [
-            {"location": r.location, "accounts_incharge": r.accounts_incharge or ""}
-            for r in list_archived_rows(s, LocationIncharge)
+            {"location": r.region, "accounts_incharge": r.accounts_incharge or ""}
+            for r in list_archived_rows(s, RegionInchargeMap)
         ]
 
 
 def _restore_location_incharge(location: str, db: "Session | None" = None) -> bool:
     with _session_scope(db) as s:
-        return restore_keyed_row(s, LocationIncharge, ("location",), location.strip())
+        return restore_keyed_row(s, RegionInchargeMap, ("region",), location.strip())
 
 
-def _save_custom_mappings(site_overrides: dict, creator_map: dict, db: "Session | None" = None) -> None:
-    """Persist BOTH mapping tables in one call - only for callers that
-    genuinely intend to update both (the mapping-fix/CRUD endpoints, which
-    always load-merge-save the full current state of both). Prefer
-    _save_site_overrides/_save_creator_map directly wherever a caller only
-    means to touch one of them."""
-    with _session_scope(db) as s:
-        _save_site_overrides(site_overrides, s)
-        _save_creator_map(creator_map, s)
-
-
-# ── Location <-> Accounts Incharge (one-time table) ───────────────────────────
+# ── Location <-> Accounts Incharge (one-time table, shared with RDC Payables) ──
 
 def _load_location_incharge(db: "Session | None" = None) -> dict:
-    """Return {Location: Accounts Incharge}. Starts empty and is populated
-    entirely by the user over time (via the mapping-fix flow or the
-    Location<->Incharge editor) — there is no auto-seed from SITE_MAPPING."""
+    """Return {Location: Accounts Incharge} from the AP applications' shared table."""
     with _session_scope(db) as s:
         return {
-            row.location: row.accounts_incharge
-            for row in s.query(LocationIncharge).filter(LocationIncharge.is_deleted == False).all()  # noqa: E712
+            row.region: row.accounts_incharge
+            for row in s.query(RegionInchargeMap).filter(RegionInchargeMap.is_deleted == False).all()  # noqa: E712
         }
-
-
-def _save_location_incharge(location_incharge: dict, db: "Session | None" = None) -> None:
-    """Persist the Location -> Accounts Incharge table (full sync,
-    soft-delete-aware)."""
-    location_incharge = {
-        k.strip(): str(v).strip()
-        for k, v in location_incharge.items() if k.strip()
-    }
-    with _session_scope(db) as s:
-        sync_keyed_rows(s, LocationIncharge, ("location",), {
-            loc: {"accounts_incharge": inc} for loc, inc in location_incharge.items()
-        })
-        s.flush()
 
 
 def _known_locations(db: "Session | None" = None) -> list:

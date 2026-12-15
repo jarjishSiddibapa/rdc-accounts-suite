@@ -17,6 +17,7 @@ from xlsxwriter.utility import xl_rowcol_to_cell
 from . import mapping_store
 from app.services.report_progress import row_progress_reporter
 from app.services.xlsx_formulas import column_ref, mixed_case, sum_ifs, text as formula_text
+from app.services.xlsx_autofit import autofit_xlsx
 
 # ── Public constants ──────────────────────────────────────────────────────────
 
@@ -1270,5 +1271,6 @@ def to_excel_bytes(df, missing_codes=None, progress_cb=None, reporting_ref_date=
             ws_miss.write(r, 0, str(code), cell_fmt)
 
     wb.close()
+    autofit_xlsx(buf)
     buf.seek(0)
     return buf.read()

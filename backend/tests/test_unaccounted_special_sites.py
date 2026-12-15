@@ -1,7 +1,7 @@
-"""A mapping saved from the missing-mapping popup must stick, for every site and every report.
+"""Locations go by the supplier site mapping; what is saved from the missing-mapping popup sticks.
 
-OFFICE / HOME / TDS TAX Authori once ignored their saved mapping, so the popup asked for them on every
-run. They are ordinary site mappings; only while none is saved does a row follow its Created By.
+OFFICE / HOME / TDS TAX Authori rows of the Unaccounted report belong to whoever created them: the creator
+decides, and only a row of an unknown creator uses the site mapping (so the popup never asks twice).
 """
 import queue
 
@@ -15,9 +15,12 @@ SPECIAL = ["HOME", "OFFICE", "TDS TAX Authori"]
 
 @pytest.fixture
 def saved(monkeypatch):
-    """The saved site mappings, held in memory: no test touches a database."""
+    """The saved site (and ``creators``) mappings, held in memory: no test touches a database."""
     sites: dict = {}
-    monkeypatch.setattr(P, "_load_custom_mappings", lambda: (dict(sites), {}))
+    creators: dict = {}
+    sites["creators"] = creators
+    monkeypatch.setattr(P, "_load_custom_mappings",
+                        lambda: ({k: v for k, v in sites.items() if k != "creators"}, dict(creators)))
     monkeypatch.setattr(P, "_load_location_incharge", lambda: {"PUNE": "Test Incharge"})
     monkeypatch.setattr(P, "_upsert_creator_mapping", lambda *args: None)
     monkeypatch.setattr(mappings, "_load_po_excluded", lambda: [])
@@ -47,12 +50,26 @@ def _run_unaccounted(path):
 
 
 @pytest.mark.parametrize("site", SPECIAL)
-def test_saved_mapping_applies_to_every_row_of_a_special_site(tmp_path, saved, site):
-    path = _unaccounted(tmp_path, [(site, "NOBODY"), ("MUMBAI", "CREATOR"), (site, "CREATOR")])
+def test_the_creator_decides_even_when_the_site_is_mapped(tmp_path, saved, site):
+    path = _unaccounted(tmp_path, [(site, "NOBODY"), ("MUMBAI", "CREATOR"), (site, "CREATOR"), (site, "KNOWN")])
     saved[site] = ("PUNE", "")
+    saved["creators"]["KNOWN"] = ("NAGPUR", "Makrand")
     df = _run_unaccounted(path)
-    assert list(df["Location"]) == ["PUNE", "HEAD OFFICE", "PUNE"]
+    assert list(df["Location"]) == ["PUNE", "HEAD OFFICE", "HEAD OFFICE", "NAGPUR"]
     assert df["Accounts Incharge"].iloc[0] == "Test Incharge"
+    assert df["Accounts Incharge"].iloc[3] == "Makrand"
+
+
+def test_the_saved_creator_wins_over_what_the_file_suggests(tmp_path, saved):
+    saved["creators"]["CREATOR"] = ("NAGPUR", "Makrand")
+    df = _run_unaccounted(_unaccounted(tmp_path, [("MUMBAI", "CREATOR"), ("HOME", "CREATOR")]))
+    assert list(df["Location"]) == ["HEAD OFFICE", "NAGPUR"]
+
+
+def test_other_sites_never_follow_the_creator(tmp_path, saved):
+    saved["creators"]["CREATOR"] = ("NAGPUR", "Makrand")
+    df = _run_unaccounted(_unaccounted(tmp_path, [("MUMBAI", "CREATOR"), ("ZZ New Site", "CREATOR")]))
+    assert list(df["Location"]) == ["HEAD OFFICE", ""]
 
 
 def test_without_a_saved_mapping_the_creator_decides(tmp_path, saved):

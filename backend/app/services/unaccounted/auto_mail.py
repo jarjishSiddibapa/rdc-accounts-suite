@@ -19,7 +19,7 @@ from app.config import SCRATCH_DIR
 from app.database import SessionLocal
 from app.jobs import JobUserError
 from app.regional import today_ist
-from app.services import attachment_fit, mail_schedules, mailer_shared, report_mail_preview, supplier_region
+from app.services import attachment_fit, mail_schedules, mailer_shared, report_mail_preview
 from app.services import scheduled_report_mail as mail
 from app.services.unaccounted import cutoff as cutoff_month
 from app.services.unaccounted import erp_fetch, mappings, processing, report_build
@@ -147,7 +147,6 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
     if progress_cb:
         progress_cb(0.6, "Building the reports...")
     log_q = _Log()
-    supplier_regions = supplier_region.fetch_for_job(log_q)
     db = SessionLocal()
     try:
         keywords = mappings._load_po_keywords(db)
@@ -157,7 +156,6 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
     try:
         built = report_build.build_reports(
             output_dir=work_dir, safe_date=today.strftime("%d.%m.%Y"), log_q=log_q,
-            supplier_regions=supplier_regions,
             ua_paths=[str(path) for path in files.get(UA, [])] or None,
             mrn_path=str(files[MRN][0]) if MRN in files else None,
             po_path=str(files[PO][0]) if PO in files else None,

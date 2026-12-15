@@ -10,6 +10,7 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
+from app.services.xlsx_autofit import autofit_xlsx
 
 HEADS = ["Customer Code", "Customer ERP Name", "Invoice No", "GST Invoice No", "Invoice Date", "Outstanding Amount",
          "ERP Invoice Amount", "PDF Generated", "PDF File", "Invoice No found in PDF", "Invoice Amount found in PDF",
@@ -139,3 +140,4 @@ def write(ctx, path: Path) -> None:
     for col, w in zip("ABCDEF", [6, 28, 48, 38, 10, 120]):
         sq.column_dimensions[col].width = w
     wb.save(path)
+    autofit_xlsx(path)

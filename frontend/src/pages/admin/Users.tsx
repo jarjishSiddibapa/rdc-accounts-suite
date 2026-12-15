@@ -890,7 +890,7 @@ export default function Users() {
                 <p className="text-sm font-semibold text-ink">Company ownership &amp; footer credit</p>
                 <p className="mt-1 text-xs leading-5 text-ink-dim">
                   Classify each application as RDC or Ultrafine, and credit who it was built with. With no
-                  collaborator its footer reads &ldquo;<CreditLine />&rdquo;; with one, &ldquo;&amp; their name&rdquo; is added.
+                  collaborator its footer reads &ldquo;<CreditLine />&rdquo;; with one, the heart goes and &ldquo;&amp; their name&rdquo; is added (&ldquo;Made by Jarjish &amp; Name&rdquo;).
                   Type first and last name, with a comma between people. Changes save immediately and are available
                   only to administrators.
                 </p>

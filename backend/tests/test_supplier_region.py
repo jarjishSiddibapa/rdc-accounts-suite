@@ -1,13 +1,11 @@
-"""The supplier's ERP region as the Location of the payables-side reports (Unaccounted Transactions, Pending
-MRN, Uninvoiced Expense POs, Loans & Advance / IOCL / TDS), the supplier-site mapping as the fallback, and the
-"mapping not found" popup only when neither knows the row."""
+"""The supplier's ERP region as the Region of the Loans & Advance / IOCL / TDS report, the vendor-site mapping as
+the fallback. Unaccounted, Pending MRN and Expense PO do not use it."""
 
 import unittest
 from unittest.mock import patch
 
 import pandas as pd
 
-from app.routers import unaccounted_txn
 from app.services import customer_region, supplier_region
 from app.services.rdc_payables import processor as payables
 from app.services.supplier_region import fetch_for_job as live_fetch_for_job   # bound before the suite's no-ERP stub
@@ -110,17 +108,6 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(supplier_region.find_number_column(["Vendor Number"]), "Vendor Number")
         self.assertIsNone(supplier_region.find_number_column(["Supplier Name"]))
 
-    def test_the_log_says_how_many_rows_the_erp_decided(self):
-        log, df = _Log(), self.frame()
-        supplier_region.apply_with_log(df, "Location", "Accounts Incharge", {"91363": "Delhi"}, INCHARGE, log)
-        self.assertIn("1 of 5 rows", log.text())
-        self.assertIn("1 of them different", log.text())
-
-    def test_the_log_warns_about_a_label_without_incharge(self):
-        log, df = _Log(), self.frame()
-        supplier_region.apply_with_log(df, "Location", "Accounts Incharge", {"91363": "Rajasthan"}, INCHARGE, log)
-        self.assertIn("warn: No Accounts Incharge on file for: RAJASTHAN", log.text())
-
 
 class FetchTests(unittest.TestCase):
     def test_the_query_goes_from_the_supplier_to_its_party_region(self):
@@ -199,39 +186,14 @@ class PayablesTests(unittest.TestCase):
         self.assertEqual(df.loc["I1", "Region"], "HEAD OFFICE")
 
 
-class UnaccountedPipelineTests(unittest.TestCase):
-    """The three reports of the Unaccounted app all take the regions the job fetched."""
-
-    def test_the_job_fetches_once_and_passes_the_regions_to_the_pipeline(self):
-        seen = {}
-
-        def fake_phase(paths, supplier_regions=None):
-            seen["regions"] = supplier_regions
-            df = pd.DataFrame({"Location": ["PUNE"], "Supplier Site": ["X"]})
-            return df, 1, 1, 1, []
-
-        def fake_run(fn, *args, **kwargs):
-            return None if fn is unaccounted_txn._cpu_phase_write_unaccounted else fn(*args)
-
-        def fake_fetch(messages=None):
-            if messages is not None:
-                messages.append(("ok", "Read the region of 1 suppliers from the ERP"))
-            return {"1": "Pune"}
-
-        with patch.object(unaccounted_txn.supplier_region, "fetch_for_job", fake_fetch), \
-                patch.object(unaccounted_txn, "_cpu_phase_process_unaccounted", fake_phase), \
-                patch.object(unaccounted_txn, "run_cpu_phase", fake_run):
-            result = unaccounted_txn._job_unaccounted(["/nope.xls"], "/tmp/out.xlsx", "o.xlsx", allow_unmapped=False)
-        self.assertEqual(seen["regions"], {"1": "Pune"})
-        self.assertFalse(result["needs_mapping_fix"])      # a populated Location needs no popup
-
-
 class PipelineSignatureTests(unittest.TestCase):
-    def test_every_pipeline_accepts_the_regions(self):
+    def test_only_the_loans_and_advance_report_takes_the_erp_regions(self):
+        """Unaccounted, Pending MRN and Expense PO go by the supplier site alone."""
         import inspect
+        self.assertIn("supplier_regions", inspect.signature(payables.process_report).parameters)
         for fn in (processing.process_report, processing.process_report_multi, processing.process_mrn_report,
-                   processing.process_po_report, payables.process_report):
-            self.assertIn("supplier_regions", inspect.signature(fn).parameters, fn.__name__)
+                   processing.process_po_report):
+            self.assertNotIn("supplier_regions", inspect.signature(fn).parameters, fn.__name__)
 
 
 if __name__ == "__main__":

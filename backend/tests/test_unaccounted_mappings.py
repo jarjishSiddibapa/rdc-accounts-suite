@@ -4,8 +4,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
+from app.services.rdc_payables.models import RegionInchargeMap, VendorSiteMapping
 from app.services.unaccounted import mappings, processing
-from app.services.unaccounted.models import CreatorMapping, LocationIncharge, SiteOverride
+from app.services.unaccounted.models import CreatorMapping
 
 
 class LiveInchargeResolutionTests(unittest.TestCase):
@@ -22,7 +23,7 @@ class LiveInchargeResolutionTests(unittest.TestCase):
         self.engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(
             bind=self.engine,
-            tables=[SiteOverride.__table__, CreatorMapping.__table__, LocationIncharge.__table__],
+            tables=[VendorSiteMapping.__table__, CreatorMapping.__table__, RegionInchargeMap.__table__],
         )
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
 
@@ -64,7 +65,7 @@ class LiveInchargeResolutionTests(unittest.TestCase):
                 self._resolved_site_overrides(db)["Delhi-Vinta Rea"], "New Incharge"
             )
             self.assertEqual(
-                db.query(SiteOverride).filter_by(supplier_site="Delhi-Vinta Rea").one().accounts_incharge,
+                db.query(VendorSiteMapping).filter_by(vendor_site_code="Delhi-Vinta Rea").one().accounts_incharge,
                 "Old Incharge",
             )
 

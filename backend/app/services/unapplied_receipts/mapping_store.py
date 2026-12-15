@@ -1,40 +1,12 @@
-"""Persistence layer for the Unapplied Receipts Report tool's 2 mapping
-tables — now backed by the suite's shared MySQL database (see models.py)
-instead of the desktop app's two AppData JSON files.
+"""The Unapplied Receipts report's mappings, and the defaults the desktop tool shipped with.
 
-Original AppData file layout (kept only as the internal startup seed data)
-────────────────────────────────────────────────────────────────────────────
-1. incharge_mapping.json        : { Location: "Accounts Incharge name" }
-   Defaults to the hardcoded ACCOUNT_INCHARGE_MAP dict below (~35 entries)
-   when the file doesn't exist yet.
-2. supplier_site_mapping.json   : { "RAW ERP LOCATION NAME": "Mapped Location" }
-   Defaults to the hardcoded LOCATION_MAP dict below (~300 entries) when the
-   file doesn't exist yet — LOCATION_MAP *is* the Oracle ERP raw-location ->
-   display-Location table; the original app just duplicated the same values
-   into a separately-editable "Supplier Site" copy so ops could add new raw
-   ERP site names without a code change.
-
-Internal in-memory formats (processor.py consumes these exact shapes)
-────────────────────────────────────────────────────────────────────────────
-incharge_map        : { location: accounts_incharge }
-supplier_site_map   : { raw_erp_location_upper: mapped_location }
+The mappings are the AR applications' shared set (see app.services.shared_mappings). LOCATION_MAP and
+ACCOUNT_INCHARGE_MAP below fill that set in a brand-new database.
 """
 
-import logging
-
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.services.customer_region import migrate_mappings_to_erp_regions
-from app.soft_delete import delete_keyed_row, sync_keyed_rows, upsert_keyed_row
-
-from .models import AccountsInchargeMap, SupplierSiteMap
-
-logger = logging.getLogger(__name__)
-
-# The stored mappings are moved to the ERP's region names once per process (a
-# no-op after the first time anywhere: see migrate_mappings_to_erp_regions).
-_regions_migrated = False
+from app.services.debtors_mailer import mapping_store as shared
 
 # ── Location mapping (raw ERP value → display name) ───────────────────────
 # Copied verbatim from the original unapplied_processor.py's LOCATION_MAP
@@ -369,116 +341,22 @@ ACCOUNT_INCHARGE_MAP: dict[str, str] = {
 }
 
 
-# ── DB -> in-memory ──────────────────────────────────────────────────────────
-
-def _maybe_seed(db: Session) -> None:
-    """First-run only: if a mapping table is completely empty (a brand-new
-    MySQL database), seed it from the hardcoded defaults above so the suite
-    launches with zero data loss from what the desktop app already shipped.
-    Unlike the rdc_payables/unaccounted seed helpers, there is no bundled
-    seed workbook/JSON for this tool — the desktop app's defaults were
-    themselves hardcoded Python dicts, so those are seeded directly.
-
-    This runs lazily on first ``load_all()`` call rather than from
-    ``app.database.init_db()`` (that startup wiring belongs to the file's
-    human owner) - functionally equivalent for the "zero data loss on first
-    use" goal.
-    """
-    if db.query(AccountsInchargeMap.id).first() is None:
-        for location, incharge in ACCOUNT_INCHARGE_MAP.items():
-            db.add(AccountsInchargeMap(location=location, accounts_incharge=incharge))
-        db.commit()
-
-    if db.query(SupplierSiteMap.id).first() is None:
-        for raw_site, location in LOCATION_MAP.items():
-            db.add(SupplierSiteMap(supplier_site=raw_site, location=location))
-        db.commit()
-
-
-def _ensure_erp_regions(db: Session) -> None:
-    global _regions_migrated
-    if _regions_migrated:
-        return
-    try:
-        migrate_mappings_to_erp_regions(db, SupplierSiteMap, AccountsInchargeMap)
-        db.commit()
-    except IntegrityError:
-        db.rollback()   # another process did it first
-    _regions_migrated = True
-
+# ── the AR applications' shared mappings ─────────────────────────────────────
+#
+# This report's two tables are the shared AR set (see app.services.shared_mappings):
+# its "Supplier Site" list is the "Location Name" list of the other two.
 
 def load_all(db: Session) -> tuple[dict[str, str], dict[str, str]]:
-    """Return (incharge_map, supplier_site_map) read from the shared MySQL
-    tables. Seeds from the hardcoded defaults on first run if empty.
+    """(incharge_map, supplier_site_map) from the shared AR tables.
 
     incharge_map      : { location: accounts_incharge }
-    supplier_site_map : { raw_erp_location: mapped_location }
+    supplier_site_map : { raw_erp_location_upper: mapped_location }
     """
-    _maybe_seed(db)
-    _ensure_erp_regions(db)
-
-    incharge_map: dict[str, str] = {}
-    for row in db.query(AccountsInchargeMap).filter(AccountsInchargeMap.is_deleted == False).all():  # noqa: E712
-        incharge_map[row.location] = row.accounts_incharge or ""
-
-    supplier_site_map: dict[str, str] = {}
-    for row in db.query(SupplierSiteMap).filter(SupplierSiteMap.is_deleted == False).all():  # noqa: E712
-        supplier_site_map[row.supplier_site] = row.location or ""
-
-    return incharge_map, supplier_site_map
+    location_map, incharge_map = shared.load_all(db)
+    return incharge_map, location_map
 
 
-def save_all(db: Session, incharge_map: dict[str, str], supplier_site_map: dict[str, str]) -> None:
-    """Sync both mapping tables in MySQL to match these in-memory dicts -
-    soft-delete-aware (see app/soft_delete.py): a key missing from the
-    incoming dict gets is_deleted=True, never actually removed; a key that
-    reappears (even if previously soft-deleted) is revived and updated in
-    place."""
-    sync_keyed_rows(db, AccountsInchargeMap, ("location",), {
-        location: {"accounts_incharge": incharge}
-        for location, incharge in incharge_map.items()
-    })
-
-    sync_keyed_rows(db, SupplierSiteMap, ("supplier_site",), {
-        supplier_site: {"location": location}
-        for supplier_site, location in supplier_site_map.items()
-    })
-
-    db.commit()
-
-
-# ── Single-row CRUD (safe under concurrent edits — see app/soft_delete.py's
-#    upsert_keyed_row/delete_keyed_row) ──────────────────────────────────────
-#
-# save_all() above always rewrites both tables from one combined in-memory
-# snapshot - fixing/adding/editing/deleting a single row used to go through
-# load_all() -> mutate one entry -> save_all(), which races: two such
-# requests close together (completely normal usage) can each read a
-# snapshot that doesn't yet include the other's write, then each write their
-# own stale snapshot back - whichever commits last silently soft-deletes the
-# other one's row. The functions below touch only the ONE row being changed.
-
-def upsert_accounts_incharge(db: Session, location: str, accounts_incharge: str) -> None:
-    upsert_keyed_row(db, AccountsInchargeMap, ("location",), location.strip(), {
-        "accounts_incharge": accounts_incharge.strip(),
-    })
-    db.commit()
-
-
-def delete_accounts_incharge(db: Session, location: str) -> bool:
-    result = delete_keyed_row(db, AccountsInchargeMap, ("location",), location.strip())
-    db.commit()
-    return result
-
-
-def upsert_supplier_site(db: Session, supplier_site: str, location: str) -> None:
-    upsert_keyed_row(db, SupplierSiteMap, ("supplier_site",), supplier_site.strip(), {
-        "location": location.strip(),
-    })
-    db.commit()
-
-
-def delete_supplier_site(db: Session, supplier_site: str) -> bool:
-    result = delete_keyed_row(db, SupplierSiteMap, ("supplier_site",), supplier_site.strip())
-    db.commit()
-    return result
+upsert_accounts_incharge = shared.upsert_accounts_incharge
+delete_accounts_incharge = shared.delete_accounts_incharge
+upsert_supplier_site = shared.upsert_location
+delete_supplier_site = shared.delete_location

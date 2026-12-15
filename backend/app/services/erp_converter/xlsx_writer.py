@@ -48,6 +48,7 @@ from .style_map import StyleCache, resolve_cell_style
 from .value_parser import parse_value
 from .html_table_parser import TableBlock, TextBlock
 from .io_retry import with_retry
+from app.services.xlsx_autofit import autofit_xlsx
 
 _MAX_COL_WIDTH = 60
 _MIN_COL_WIDTH = 8
@@ -418,6 +419,7 @@ class DirectXlsxWriter:
     def finalize(self, output_path):
         try:
             with_retry(lambda: self._package_once(output_path), output_path, "write")
+            autofit_xlsx(output_path, level=1)
         except ConversionError:
             raise
         except DirectXlsxWriterError:
@@ -652,6 +654,7 @@ class OpenpyxlXlsxWriter:
             width = max(_MIN_COL_WIDTH, min(_MAX_COL_WIDTH, length + 2))
             self.ws.column_dimensions[get_column_letter(col_index + 1)].width = width
         with_retry(lambda: self.wb.save(output_path), output_path, "write")
+        autofit_xlsx(output_path)
 
     def close(self):
         self.wb.close()

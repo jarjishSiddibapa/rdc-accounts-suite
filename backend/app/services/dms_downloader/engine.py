@@ -15,6 +15,7 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from .portal import Hit, Portal, PortalError, PortalGone, Session
+from app.services.xlsx_autofit import autofit_xlsx
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +129,7 @@ def write_report(rows: list[dict], meta: dict) -> bytes:
         c.font = Font(bold=True)
     out = io.BytesIO()
     wb.save(out)
+    autofit_xlsx(out)
     return out.getvalue()
 
 

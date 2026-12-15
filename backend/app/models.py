@@ -73,7 +73,7 @@ class Application(Base):
     key = Column(String(64), unique=True, index=True, nullable=False)
     label = Column(String(255), nullable=False)
     company = Column(String(32), nullable=False)  # 'RDC' or 'Ultrafine'
-    collaborator = Column(String(255), nullable=True)  # footer: "Made with love by Jarjish & {names}", comma separated
+    collaborator = Column(String(255), nullable=True)  # footer: "Made by Jarjish & {names}" (heart only when alone), comma separated
     is_deleted = Column(Boolean, default=False, nullable=False)
 
 

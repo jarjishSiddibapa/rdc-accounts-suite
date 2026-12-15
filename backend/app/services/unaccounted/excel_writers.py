@@ -14,6 +14,7 @@ from app.services.report_progress import row_progress_reporter as _row_progress_
 from app.services.xlsx_formula_cache import cache_formula_values, inject_cached_values
 from app.services.xlsx_formulas import (Compare, column_ref, columns_of, count_ifs, mixed_case,
                                         reads_as_pattern, set_formula, sum_ifs)
+from app.services.xlsx_autofit import autofit_xlsx
 
 logger = logging.getLogger(__name__)
 
@@ -673,6 +674,7 @@ def write_formatted_excel(df: "pd.DataFrame", path: str, progress_cb=None) -> No
     cached_values = cache_formula_values(wb)
     wb.save(path)
     inject_cached_values(path, cached_values)
+    autofit_xlsx(path)
 
 
 # ── PO pivot sheet ────────────────────────────────────────────────────────────
@@ -1140,6 +1142,7 @@ def write_formatted_po_excel(
     cached_values = cache_formula_values(wb)
     wb.save(path)
     inject_cached_values(path, cached_values)
+    autofit_xlsx(path)
 
 
 # ── Shared helpers for MRN pivot sheets ───────────────────────────────────────
@@ -1862,6 +1865,7 @@ def write_formatted_mrn_excel(df: "pd.DataFrame", path: str, progress_cb=None) -
     cached_values = cache_formula_values(wb)
     wb.save(path)
     inject_cached_values(path, cached_values)
+    autofit_xlsx(path)
 
     # Vendorwise Pivot is the one sheet the source desktop app always built as
     # a genuine, refreshable Excel PivotTable (via live Excel COM automation -

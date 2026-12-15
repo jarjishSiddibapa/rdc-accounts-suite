@@ -19,6 +19,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app.services.xlsx_formula_cache import cache_formula_values, inject_cached_values
+from app.services.xlsx_autofit import autofit_xlsx
 
 from .resolver import ISSUE_TEXT, Allocation, Maps
 from .summary import PAYABLE_HEADER, MonthFigures
@@ -285,6 +286,7 @@ def write_import_to_tally_workbook(path: Path, allocations: list[Allocation]) ->
     ws.auto_filter.ref = f"A1:F{max(row_number, 2)}"
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)
+    autofit_xlsx(path)
     return {"rows": row_number - 1}
 
 
@@ -312,6 +314,7 @@ def write_cashflow_workbook(path: Path, figures: MonthFigures, maps: Maps) -> di
     cached = cache_formula_values(wb)
     cached["Summary"] = summary_values   # SUMIF cells cannot be resolved generically
     inject_cached_values(str(path), cached)
+    autofit_xlsx(path)
     return {
         "payment_rows": len(payments),
         "receipt_rows": len(receipts),

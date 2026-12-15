@@ -130,7 +130,7 @@ interface ReportJobResult {
   matched?: number
   unmatched?: number
   unmapped_sites: string[]
-  /** Locations the rows carry (e.g. from the supplier's ERP region) that have no Accounts Incharge yet. */
+  /** Locations the rows carry (e.g. from a new mapping) that have no Accounts Incharge yet. */
   missing_incharge_locations?: string[]
   output_path?: string
   log: [string, string][]
@@ -225,7 +225,7 @@ function ResultSummary({ result, onDownload }: { result: ReportJobResult; onDown
   )
 }
 
-// ── missing Accounts Incharge for a Location (e.g. a new ERP region) ──
+// ── missing Accounts Incharge for a Location (e.g. a newly typed one) ──
 
 function MissingInchargeRows({
   locations,
@@ -267,8 +267,8 @@ function MissingInchargeRows({
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm text-ink-dim">
-        These Locations are in the report but have no Accounts Incharge yet (for example a new region
-        in the ERP). Pick or type who looks after each; it is saved under Mappings → Location →
+        These Locations are in the report but have no Accounts Incharge yet (for example a newly
+        typed Location). Pick or type who looks after each; it is saved under Mappings → Location →
         Incharge, where you can change it later.
       </p>
       {error && <ErrorBanner>{error}</ErrorBanner>}
@@ -2186,7 +2186,7 @@ const UNACCOUNTED_MAPPING_CONFIGS: UnaccountedMappingConfig[] = [
   },
   {
     key: 'site-overrides',
-    title: 'Supplier Site Overrides',
+    title: 'Supplier Site',
     addLabel: 'Add site override',
     idField: 'supplier_site',
     columns: [
@@ -2916,7 +2916,7 @@ const SCHEDULE_UNMAPPED_TEXT = {
 
 const MAPPINGS_SECTIONS = [
   { key: 'location-incharge', label: 'Location → Incharge' },
-  { key: 'site-overrides', label: 'Supplier Site Overrides' },
+  { key: 'site-overrides', label: 'Supplier Site' },
   { key: 'creator', label: 'Created-By Mapping' },
   { key: 'po-keywords', label: 'PO Keywords' },
   { key: 'po-excluded', label: 'Excluded PO Numbers' },
@@ -2931,7 +2931,8 @@ function MappingsTab() {
   return (
     <div className="flex flex-col gap-5">
       <p className="text-sm text-ink-dim">
-        This centralized database is the source of truth for all three report types.
+        This centralized database is the source of truth for all three report types. Location → Incharge and Supplier Site
+        are one set with RDC Payables (its Region Incharge and Vendor Site Codes): an entry saved in either counts in both.
       </p>
 
       <div className="flex flex-wrap gap-2">

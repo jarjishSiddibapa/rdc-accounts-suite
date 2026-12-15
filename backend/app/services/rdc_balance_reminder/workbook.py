@@ -17,6 +17,7 @@ from pathlib import Path
 import xlsxwriter
 
 from app.services.rdc_balance_reminder.build import BUCKETS, BUCKET_KEYS
+from app.services.xlsx_autofit import autofit_xlsx
 
 _AMOUNT = "#,##0.00;[Red]-#,##0.00"
 _CUSTOMERS, _INVOICES, _RECEIPTS = "'Customer ageing'", "'Open invoices'", "'Unapplied receipts'"
@@ -199,3 +200,4 @@ def write(path: Path, groups: list[dict], no_dues: list[dict], as_on: _dt.date) 
             nothing.add([c["code"], c["name"], c["group"]])
         nothing.close()
     book.close()
+    autofit_xlsx(path)

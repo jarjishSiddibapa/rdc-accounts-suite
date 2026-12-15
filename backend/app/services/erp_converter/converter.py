@@ -19,6 +19,7 @@ from .errors import ConversionError
 from .html_table_parser import HtmlReportParser
 from app.jobs import JobUserError
 from app.services import tabular_input
+from app.services.xlsx_autofit import autofit_xlsx
 from .xlsx_writer import DirectXlsxWriterError, OpenpyxlXlsxWriter, XlsxWriter
 from .io_retry import with_retry
 
@@ -197,4 +198,5 @@ def _convert_binary_xls(input_path, output_path, progress_cb):
 
     _report(progress_cb, 0.95, "Writing workbook")
     with_retry(lambda: out_wb.save(output_path), output_path, "write")
+    autofit_xlsx(output_path)
     _report(progress_cb, 1.0, "Done")

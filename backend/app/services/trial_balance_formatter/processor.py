@@ -56,6 +56,7 @@ import openpyxl
 from openpyxl.styles import Border, Color, Font, PatternFill, Side
 
 from app.services.xlsx_formula_cache import inject_cached_values
+from app.services.xlsx_autofit import autofit_xlsx
 
 _TOLERANCE = 0.01
 _YELLOW = "FFFFFF00"
@@ -735,6 +736,7 @@ def generate_report(
     wb.save(output_path)
     wb.close()
     inject_cached_values(output_path, {sheet_name: cached_values})
+    autofit_xlsx(output_path)
 
     progress(1.0, "Ultrafine Trial Balance report ready")
     return {

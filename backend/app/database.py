@@ -482,7 +482,7 @@ def _init_db_unlocked():
     from app.services.trial_balance_formatter import mapping_store as trial_balance_formatter_mappings
     from app.services.ultrafine_cashflow import seed as ultrafine_cashflow_seed
     from app.services.bank_reco import banks as bank_reco_banks
-    from app.services import mail_schedules
+    from app.services import mail_schedules, shared_mappings
 
     db = SessionLocal()
     try:
@@ -501,6 +501,8 @@ def _init_db_unlocked():
         creditors_ageing_mappings.seed_missing_from_template(db)
         trial_balance_formatter_mappings.seed_missing_from_json(db)
         ultrafine_cashflow_seed.seed_missing_from_json(db)
+        # one set of mappings for the AR applications and one for the AP applications (after the seeds above)
+        shared_mappings.join_old_copies(db)
         bank_reco_banks.seed_missing(db)
         from app.services.bank_reco import statement_store as bank_reco_statements
         bank_reco_statements.repair_day_order(db)

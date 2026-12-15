@@ -1,11 +1,12 @@
 """Data-processing functions for both report types."""
 
 import os
+from collections import Counter
 
 import pandas as pd
 
 from app.jobs import JobUserError
-from app.services import supplier_region, tabular_input
+from app.services import tabular_input
 from app.regional import format_indian_number, today_ist
 
 import re
@@ -36,8 +37,8 @@ def _resolve_incharge(loc: str, stored_inc: str, loc_incharge_map: dict) -> str:
     return loc_incharge_map.get(loc, stored_inc) or stored_inc
 
 
-# Supplier sites that name no place. They are mapped like any other site; only while no mapping is saved
-# for one does a row take the Location of whoever created it (see process_report).
+# Sites that carry no location of their own: in the Unaccounted report their rows follow whoever created
+# the entry (see _apply_creator_rule).
 SPECIAL_SITES = {"OFFICE", "HOME", "TDS TAX Authori"}
 
 
@@ -128,11 +129,62 @@ def merge_xls_files(paths: list, log_q) -> "pd.DataFrame":
     return combined
 
 
-def process_report(input_path: str, log_q, supplier_regions: dict | None = None) -> tuple:
+def _effective_sites(saved: dict) -> dict:
+    """{SUPPLIER SITE: (Location, Accounts Incharge)}: the built-in list overlaid with the AP applications' shared
+    one, matched without regard to capitals as RDC Payables does. A site removed from the shared list is removed
+    here too."""
+    removed = getattr(saved, "removed", frozenset())
+    sites = {name.strip().upper(): pair for name, pair in SITE_MAPPING.items() if name.strip().upper() not in removed}
+    sites.update({name.strip().upper(): pair for name, pair in saved.items()})
+    return sites
+
+
+def _apply_creator_rule(df, creator_map: dict, loc_incharge_map: dict, log_q) -> None:
+    """OFFICE / HOME / TDS TAX Authori rows belong to whoever created the entry, as in the desktop app: the saved
+    creator mapping, else where that creator's other rows in this file are. Only a row whose creator is not known
+    keeps the site mapping (a blank one goes to the missing-mapping popup, and what is saved there fills it)."""
+    special = df["Supplier Site"].astype(str).str.strip().isin(SPECIAL_SITES)
+    if not special.any() or "Created By" not in df.columns:
+        return
+
+    dyn_creator: dict = {}
+    for creator, grp in df[~special & (df["Location"] != "")].groupby("Created By"):
+        counts = Counter(zip(grp["Location"], grp["Accounts Incharge"]))
+        dyn_creator[str(creator).strip()] = counts.most_common(1)[0][0]
+    # What is saved wins over what this file suggests.
+    eff_creator = {**dyn_creator, **creator_map}
+
+    new_discoveries: dict = {}
+    filled = 0
+    for idx in df[special].index:
+        creator = str(df.at[idx, "Created By"]).strip()
+        if creator not in eff_creator:
+            continue
+        loc, inc = eff_creator[creator]
+        inc = _resolve_incharge(loc, inc, loc_incharge_map)
+        df.at[idx, "Location"]          = loc
+        df.at[idx, "Accounts Incharge"] = inc
+        filled += 1
+        if creator not in creator_map:
+            new_discoveries[creator] = (loc, inc)
+
+    # Each one is a targeted single-row upsert, so two jobs learning different creators at once cannot clobber
+    # each other - see _upsert_creator_mapping's docstring.
+    for creator, (loc, inc) in new_discoveries.items():
+        _upsert_creator_mapping(creator, loc, inc)
+    if new_discoveries:
+        log_q.put(("ok", f"Saved {len(new_discoveries)} new creator mapping(s) to history"))
+    if filled:
+        log_q.put(("ok", f"Location & Accounts Incharge of {filled} OFFICE / HOME / TDS row(s) taken from Created By"))
+    by_site = int((df.loc[special, "Location"] != "").sum()) - filled
+    if by_site:
+        log_q.put(("info", f"{by_site} OFFICE / HOME / TDS row(s) of an unknown creator use the site mapping"))
+
+
+def process_report(input_path: str, log_q) -> tuple:
     """Read, clean, and return (df, total_rows, input_cols, matched).
 
-    ``supplier_regions`` ({supplier number -> ERP region}): a supplier the ERP holds a region for gets
-    that region as its Location; every other row uses the supplier-site mapping, as before."""
+    The Location of a row comes from the mapping of its supplier site."""
     log_q.put(("info", "Reading file …"))
     tables = _read_export_tables(input_path, DATA_ANCHOR_COL, 1)
 
@@ -173,72 +225,18 @@ def process_report(input_path: str, log_q, supplier_regions: dict | None = None)
     site_overrides, creator_map = _load_custom_mappings()
     loc_incharge_map = _load_location_incharge()
     # Effective site mapping: hardcoded base (1131 entries) + saved site mappings
-    eff_site = {**SITE_MAPPING, **site_overrides}
+    eff_site = _effective_sites(site_overrides)
 
     df["Location"]          = df[COL_MOVE_TO_END].apply(
-        lambda s: eff_site.get(str(s).strip(), ("", ""))[0])
+        lambda s: eff_site.get(str(s).strip().upper(), ("", ""))[0])
     df["Accounts Incharge"] = df[COL_MOVE_TO_END].apply(
-        lambda s: _resolve_incharge(*eff_site.get(str(s).strip(), ("", "")), loc_incharge_map))
-
-    supplier_region.apply_with_log(df, "Location", "Accounts Incharge", supplier_regions,
-                                   loc_incharge_map, log_q)
+        lambda s: _resolve_incharge(*eff_site.get(str(s).strip().upper(), ("", "")), loc_incharge_map))
 
     if site_overrides:
         log_q.put(("info", f"Applied {len(site_overrides)} custom site override(s)"))
 
-    # OFFICE / HOME / TDS TAX Authori rows still without a Location: first check persistent creator_map,
-    # then fall back to a dynamic lookup from this file's already-resolved rows.
-    special_no_loc = (df["Supplier Site"].astype(str).str.strip().isin(SPECIAL_SITES)
-                      & (df["Location"] == ""))
+    _apply_creator_rule(df, creator_map, loc_incharge_map, log_q)
 
-    if special_no_loc.any():
-        from collections import Counter
-        # Dynamic lookup: creator -> most-common (Location, Incharge) in this file
-        dyn_creator: dict = {}
-        for creator, grp in df[df["Location"] != ""].groupby("Created By"):
-            counts = Counter(zip(grp["Location"], grp["Accounts Incharge"]))
-            if counts:
-                dyn_creator[str(creator).strip()] = counts.most_common(1)[0][0]
-
-        # Persistent map wins over dynamic (user-set values take priority)
-        eff_creator = {**dyn_creator, **creator_map}
-
-        new_discoveries: dict = {}
-        filled = 0
-        for idx in df[special_no_loc].index:
-            creator = str(df.at[idx, "Created By"]).strip()
-            if creator in eff_creator:
-                loc, inc = eff_creator[creator]
-                inc = _resolve_incharge(loc, inc, loc_incharge_map)
-                df.at[idx, "Location"]          = loc
-                df.at[idx, "Accounts Incharge"] = inc
-                filled += 1
-                # Save ANY resolved creator not already in the persistent map
-                # (previously only saved those found via dyn_creator, missing
-                #  creators whose ALL rows are OFFICE/HOME/TDS)
-                if creator not in creator_map:
-                    new_discoveries[creator] = (loc, inc)
-
-        # Auto-save newly discovered creator mappings for future runs. Each
-        # one is a targeted single-row upsert (not a read-modify-write of
-        # the whole table), so two concurrent report jobs discovering
-        # different new creators can never clobber each other's discovery -
-        # see _upsert_creator_mapping's docstring.
-        if new_discoveries:
-            for _creator, (_loc, _inc) in new_discoveries.items():
-                _upsert_creator_mapping(_creator, _loc, _inc)
-            log_q.put(("ok",
-                f"Saved {len(new_discoveries)} new creator mapping(s) to history"))
-
-        if filled:
-            log_q.put(("ok",
-                f"Inferred Location & Accounts Incharge for {filled} "
-                f"OFFICE / HOME / TDS row(s) via Created By"))
-        still_empty = int(special_no_loc.sum()) - filled
-        if still_empty:
-            log_q.put(("warn",
-                f"{still_empty} OFFICE/HOME/TDS row(s) still unresolved "
-                f"-- Created By not found in data or history"))
     matched   = int((df["Location"] != "").sum())
     unmatched = int((df["Location"] == "").sum())
     log_q.put(("ok", f"Location & Accounts Incharge mapped for {format_indian_number(matched)} / {format_indian_number(len(df))} rows"))
@@ -256,7 +254,7 @@ def process_report(input_path: str, log_q, supplier_regions: dict | None = None)
     return df, total_rows, input_cols, matched
 
 
-def process_report_multi(input_paths: list, log_q, supplier_regions: dict | None = None) -> tuple:
+def process_report_multi(input_paths: list, log_q) -> tuple:
     """Merge multiple Unaccounted Transactions XLS files and process them.
 
     Each file is read individually so that its own Period Name (from the B12
@@ -269,7 +267,7 @@ def process_report_multi(input_paths: list, log_q, supplier_regions: dict | None
     """
     if len(input_paths) == 1:
         # Fast path: single file handled by process_report (which also sets __month__)
-        return process_report(input_paths[0], log_q, supplier_regions)
+        return process_report(input_paths[0], log_q)
 
     log_q.put(("info", f"Merging {len(input_paths)} input file(s) …"))
 
@@ -316,61 +314,17 @@ def process_report_multi(input_paths: list, log_q, supplier_regions: dict | None
     # Load custom overrides + persistent creator map from mappings.json
     site_overrides, creator_map = _load_custom_mappings()
     loc_incharge_map = _load_location_incharge()
-    eff_site = {**SITE_MAPPING, **site_overrides}
+    eff_site = _effective_sites(site_overrides)
 
     df["Location"]          = df[COL_MOVE_TO_END].apply(
-        lambda s: eff_site.get(str(s).strip(), ("", ""))[0])
+        lambda s: eff_site.get(str(s).strip().upper(), ("", ""))[0])
     df["Accounts Incharge"] = df[COL_MOVE_TO_END].apply(
-        lambda s: _resolve_incharge(*eff_site.get(str(s).strip(), ("", "")), loc_incharge_map))
-
-    supplier_region.apply_with_log(df, "Location", "Accounts Incharge", supplier_regions,
-                                   loc_incharge_map, log_q)
+        lambda s: _resolve_incharge(*eff_site.get(str(s).strip().upper(), ("", "")), loc_incharge_map))
 
     if site_overrides:
         log_q.put(("info", f"Applied {len(site_overrides)} custom site override(s)"))
 
-    # For OFFICE / HOME / TDS TAX Authori: creator-based inference
-    special_no_loc = (df["Supplier Site"].astype(str).str.strip().isin(SPECIAL_SITES)
-                      & (df["Location"] == ""))
-
-    if special_no_loc.any():
-        from collections import Counter
-        dyn_creator: dict = {}
-        for creator, grp in df[df["Location"] != ""].groupby("Created By"):
-            counts = Counter(zip(grp["Location"], grp["Accounts Incharge"]))
-            if counts:
-                dyn_creator[str(creator).strip()] = counts.most_common(1)[0][0]
-
-        eff_creator = {**dyn_creator, **creator_map}
-
-        new_discoveries: dict = {}
-        filled = 0
-        for idx in df[special_no_loc].index:
-            creator = str(df.at[idx, "Created By"]).strip()
-            if creator in eff_creator:
-                loc, inc = eff_creator[creator]
-                inc = _resolve_incharge(loc, inc, loc_incharge_map)
-                df.at[idx, "Location"]          = loc
-                df.at[idx, "Accounts Incharge"] = inc
-                filled += 1
-                if creator not in creator_map:
-                    new_discoveries[creator] = (loc, inc)
-
-        if new_discoveries:
-            for _creator, (_loc, _inc) in new_discoveries.items():
-                _upsert_creator_mapping(_creator, _loc, _inc)
-            log_q.put(("ok",
-                f"Saved {len(new_discoveries)} new creator mapping(s) to history"))
-
-        if filled:
-            log_q.put(("ok",
-                f"Inferred Location & Accounts Incharge for {filled} "
-                f"OFFICE / HOME / TDS row(s) via Created By"))
-        still_empty = int(special_no_loc.sum()) - filled
-        if still_empty:
-            log_q.put(("warn",
-                f"{still_empty} OFFICE/HOME/TDS row(s) still unresolved "
-                f"-- Created By not found in data or history"))
+    _apply_creator_rule(df, creator_map, loc_incharge_map, log_q)
 
     matched   = int((df["Location"] != "").sum())
     unmatched = int((df["Location"] == "").sum())
@@ -500,7 +454,6 @@ def process_po_report(
     keywords: list,
     log_q,
     fuzzy_threshold: float = 0.82,
-    supplier_regions: dict | None = None,
 ) -> tuple:
     """Read Uninvoiced Expense PO XLS and return
     (main_df, moved_df, unmapped_df, total_rows, input_cols, matched).
@@ -560,17 +513,15 @@ def process_po_report(
     # ── Location & Accounts Incharge ──────────────────────────────────────────
     site_overrides, _cr = _load_custom_mappings()
     loc_incharge_map = _load_location_incharge()
-    eff_site = {**SITE_MAPPING, **site_overrides}
+    eff_site = _effective_sites(site_overrides)
 
     if PO_SITE_COL in df.columns and PO_ORG_COL in df.columns:
         org_idx = list(df.columns).index(PO_ORG_COL)
         df.insert(org_idx + 1, "Location",
-                  df[PO_SITE_COL].apply(lambda s: eff_site.get(str(s).strip(), ("", ""))[0]))
+                  df[PO_SITE_COL].apply(lambda s: eff_site.get(str(s).strip().upper(), ("", ""))[0]))
         df.insert(org_idx + 2, "Accounts Incharge",
                   df[PO_SITE_COL].apply(
-                      lambda s: _resolve_incharge(*eff_site.get(str(s).strip(), ("", "")), loc_incharge_map)))
-        supplier_region.apply_with_log(df, "Location", "Accounts Incharge", supplier_regions,
-                                       loc_incharge_map, log_q)
+                      lambda s: _resolve_incharge(*eff_site.get(str(s).strip().upper(), ("", "")), loc_incharge_map)))
         log_q.put(("ok", "Added 'Location' and 'Accounts Incharge' after 'Organization Name'"))
     else:
         log_q.put(("warn", f"'{PO_SITE_COL}' or '{PO_ORG_COL}' not found — skipping mapping"))
@@ -689,7 +640,7 @@ def detect_mrn_periods(input_path: str) -> list:
         return []
 
 
-def process_mrn_report(input_path: str, exclude_periods: set, log_q, supplier_regions: dict | None = None) -> tuple:
+def process_mrn_report(input_path: str, exclude_periods: set, log_q) -> tuple:
     """Read Pending MRN XLS, add Location + Accounts Incharge, filter periods."""
     log_q.put(("info", "Reading MRN file …"))
     tables = _read_export_tables(input_path, MRN_ANCHOR_COL, 0)
@@ -735,18 +686,16 @@ def process_mrn_report(input_path: str, exclude_periods: set, log_q, supplier_re
     # Load shared mappings (same SITE_MAPPING + custom overrides as Report 1)
     site_overrides, _cr = _load_custom_mappings()
     loc_incharge_map = _load_location_incharge()
-    eff_site = {**SITE_MAPPING, **site_overrides}
+    eff_site = _effective_sites(site_overrides)
 
     # Insert Location + Accounts Incharge immediately after SUPPLIER SITE
     if MRN_SITE_COL in df.columns:
         site_idx = list(df.columns).index(MRN_SITE_COL)
         df.insert(site_idx + 1, "Location",
-                  df[MRN_SITE_COL].apply(lambda s: eff_site.get(str(s).strip(), ("", ""))[0]))
+                  df[MRN_SITE_COL].apply(lambda s: eff_site.get(str(s).strip().upper(), ("", ""))[0]))
         df.insert(site_idx + 2, "Accounts Incharge",
                   df[MRN_SITE_COL].apply(
-                      lambda s: _resolve_incharge(*eff_site.get(str(s).strip(), ("", "")), loc_incharge_map)))
-        supplier_region.apply_with_log(df, "Location", "Accounts Incharge", supplier_regions,
-                                       loc_incharge_map, log_q)
+                      lambda s: _resolve_incharge(*eff_site.get(str(s).strip().upper(), ("", "")), loc_incharge_map)))
         if site_overrides:
             log_q.put(("info", f"Applied {len(site_overrides)} custom site override(s)"))
     else:

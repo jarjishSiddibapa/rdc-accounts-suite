@@ -202,12 +202,12 @@ class Workbook(unittest.TestCase):
         self.assertEqual(engine.output_filename("A/1", D(2026, 11, 30), D(2026, 11, 10)),
                          "RDC GL Reconciliation - A_1 - from 10-Nov-2026 to cut-off 30-Nov-2026.xlsx")
 
-    def test_numbers_and_widths_are_stored_as_the_script_stores_them(self):
+    def test_numbers_are_stored_as_the_script_stores_them_and_widths_are_fitted(self):
         path, _ = self._write()
         xml = zipfile.ZipFile(path).read("xl/worksheets/sheet1.xml").decode()
         self.assertIn("<v>1000</v>", xml)  # openpyxl's '%.16g': 1000, not 1000.0
         self.assertNotIn("<v>1000.0</v>", xml)
-        self.assertRegex(xml, r'<col min="8" max="9" width="18" customWidth="1"/>')  # 18 exactly, no padding
+        self.assertRegex(xml, r'<col min="8" max="8" width="[0-9.]+" customWidth="1" bestFit="1"/>')
 
 
 class Routes(unittest.TestCase):

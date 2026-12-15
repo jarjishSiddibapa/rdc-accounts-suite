@@ -25,7 +25,7 @@ class Built:
 
 
 def locations_without_incharge(*frames) -> list:
-    """Locations that rows carry (from the supplier's ERP region or the site mapping) but that have no Accounts
+    """Locations that rows carry (from the site or creator mapping) but that have no Accounts
     Incharge on file. The report would otherwise go out with a blank Accounts Incharge for them, so the user is
     asked to assign one - the same way an unmapped supplier site is asked for."""
     found = set()
@@ -51,7 +51,7 @@ def _require_rows(df, report: str, cutoff: str | None) -> None:
         raise ValueError(f"{report} has nothing up to {cutoff_month.label(cutoff)}, the cut-off month.")
 
 
-def build_reports(*, output_dir: Path, safe_date: str, log_q, supplier_regions: dict | None,
+def build_reports(*, output_dir: Path, safe_date: str, log_q,
                   ua_paths: list | None = None, mrn_path: str | None = None, po_path: str | None = None,
                   exclude_periods: set | None = None, exclude_months: set | None = None,
                   keywords: list | None = None, fuzzy_threshold: float = 0.82,
@@ -68,7 +68,7 @@ def build_reports(*, output_dir: Path, safe_date: str, log_q, supplier_regions: 
             built.no_incharge[key] = missing
 
     if ua_paths:
-        df, *_ = processing.process_report_multi(ua_paths, log_q, supplier_regions)
+        df, *_ = processing.process_report_multi(ua_paths, log_q)
         df = drop_after_cutoff(df, cutoff)
         _require_rows(df, "Unaccounted Transactions", cutoff)
         note("unaccounted",
@@ -81,7 +81,7 @@ def build_reports(*, output_dir: Path, safe_date: str, log_q, supplier_regions: 
         excluded = set(exclude_periods or ())
         if cutoff:
             excluded |= cutoff_month.after(processing.detect_mrn_periods(mrn_path), cutoff)
-        df, *_ = processing.process_mrn_report(mrn_path, excluded, log_q, supplier_regions)
+        df, *_ = processing.process_mrn_report(mrn_path, excluded, log_q)
         _require_rows(df, "Pending MRN", cutoff)
         note("mrn",
              sorted(df[df["Location"].astype(str).str.strip() == ""][MRN_SITE_COL].map(str).unique().tolist()),
@@ -94,7 +94,7 @@ def build_reports(*, output_dir: Path, safe_date: str, log_q, supplier_regions: 
         if cutoff:
             excluded |= cutoff_month.after(processing.detect_po_periods(po_path), cutoff)
         main_df, moved_df, unmapped_df, *_ = processing.process_po_report(
-            po_path, excluded, keywords, log_q, fuzzy_threshold, supplier_regions
+            po_path, excluded, keywords, log_q, fuzzy_threshold
         )
         _require_rows(main_df, "Uninvoiced Expense PO", cutoff)
         note("po",

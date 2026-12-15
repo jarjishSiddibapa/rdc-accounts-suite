@@ -15,6 +15,7 @@ import xlsxwriter.utility
 from xlsxwriter.worksheet import Worksheet
 
 from app.services.bank_reco.rules import num
+from app.services.xlsx_autofit import autofit_xlsx
 
 S_NEG = "Negotiable"
 S_REC = "Received, not credited by bank"  # Excel allows 31 characters for a sheet name
@@ -221,4 +222,5 @@ def write(path, head, kept, data, closing, front=None, back=None):
     if back is not None:
         back(wb)
     wb.close()
+    autofit_xlsx(path, skip=("Dashboard",))
     return totals(head, kept, closing)

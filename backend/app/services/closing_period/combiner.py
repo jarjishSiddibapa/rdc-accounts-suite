@@ -26,6 +26,7 @@ from openpyxl.utils import get_column_letter
 from app.jobs import JobUserError
 from app.services import tabular_input
 from app.services.xlsx_formula_cache import inject_cached_values
+from app.services.xlsx_autofit import autofit_xlsx
 
 ALLOWED_SUBINV = {"MOD-RM", "NMOD-RM", "STORES"}
 SKIP_FIRST_COL = {"Sub Inventory Total", "Report Total", "Sorted by", "Organization"}
@@ -378,6 +379,7 @@ def run_combine(files: list[tuple[str, str]], output_path: str, log_q) -> dict:
 
     wb.save(output_path)
     inject_cached_values(str(output_path), {"Summary": summary_cached_values})
+    autofit_xlsx(output_path)
     log_q.put(("success", f"Saved  ->  {output_path}"))
 
     return {

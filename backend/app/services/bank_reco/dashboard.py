@@ -18,6 +18,7 @@ import xlsxwriter
 
 from app.services.bank_reco import matcher as m
 from app.services.bank_reco import workbook
+from app.services.xlsx_autofit import autofit_xlsx
 
 ACC = '_ * #,##0.00_ ;[Red]_ * \\-#,##0.00_ ;_ * "-"??_ ;_ @_ '
 DATE = "dd-mmm-yyyy"
@@ -443,6 +444,7 @@ def write_dashboard_file(path, rows: list[dict], cutoff: dt.date) -> None:
     write_dashboard(wb, st, rows, cutoff)
     write_control_sheet(wb, st, rows)
     wb.close()
+    autofit_xlsx(path, skip=("Dashboard",))
 
 
 # ---- the company-wide reconciliation workbook ------------------------------------------------------------------
@@ -608,3 +610,4 @@ def write_company_file(path, rows: list[dict], cutoff: dt.date, details: dict) -
         _write_items(wb, st, rows, details, key, name, fig, heading, cutoff)
     write_control_sheet(wb, st, rows)
     wb.close()
+    autofit_xlsx(path, skip=("Dashboard",))

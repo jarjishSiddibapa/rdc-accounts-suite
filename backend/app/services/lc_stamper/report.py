@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from .decide import ST_NOT_FOUND, Decision, Row
+from app.services.xlsx_autofit import autofit_xlsx
 
 _DATE_FORMAT = "dd-mmm-yyyy"
 _MONEY_FORMAT = "#,##0.00"
@@ -72,3 +73,4 @@ def write_report(decision: Decision, path: str, mode: str, has_dates: bool, has_
     summary.column_dimensions["B"].width = 18
     summary["A1"].font = Font(bold=True, size=13)
     wb.save(path)
+    autofit_xlsx(path)

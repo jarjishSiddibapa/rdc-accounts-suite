@@ -73,6 +73,7 @@ from app.jobs import JobCancelled, JobUserError
 from app.oracle_runtime import initialize_oracle_client
 from app.services import fast_xlsx, tabular_input
 from app.services.report_dash import DASH, FMT_DEC, FMT_INT, is_blank
+from app.services.xlsx_autofit import autofit_xlsx
 
 logger = logging.getLogger(__name__)
 
@@ -741,6 +742,7 @@ def insert_gst_column(wb_path: str, output_path: str, gst_map: dict,
 
     log_q.put(("info", "Saving enriched output..."))
     wb.save(output_path)
+    autofit_xlsx(output_path)
     log_q.put(("ok", f"Saved - total={total} found={found} blank={blank}"))
     return total, found, blank
 

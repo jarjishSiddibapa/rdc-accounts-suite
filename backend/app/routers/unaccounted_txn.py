@@ -39,7 +39,7 @@ from app.jobs import (
 )
 from app.permissions import require_app_access
 from app.regional import now_ist
-from app.services import attachment_fit, mailer_shared, send_history, supplier_region
+from app.services import attachment_fit, mailer_shared, send_history
 from app.routers.schedule_routes import make_schedules_router
 from app.services.unaccounted import auto_mail, erp_fetch, excel_writers, mappings, processing, report_build
 from app.services.unaccounted import cutoff as cutoff_month
@@ -155,9 +155,9 @@ class _CollectingLogQueue:
 _locations_without_incharge = report_build.locations_without_incharge
 
 
-def _cpu_phase_process_unaccounted(paths: list, supplier_regions: dict | None = None):
+def _cpu_phase_process_unaccounted(paths: list):
     log_q = _CollectingLogQueue()
-    df, total_rows, input_cols, matched = processing.process_report_multi(paths, log_q, supplier_regions)
+    df, total_rows, input_cols, matched = processing.process_report_multi(paths, log_q)
     return df, total_rows, input_cols, matched, log_q.messages
 
 
@@ -165,10 +165,9 @@ def _cpu_phase_write_unaccounted(df, output_path: str, progress_cb=None):
     excel_writers.write_formatted_excel(df, output_path, progress_cb=progress_cb)
 
 
-def _cpu_phase_process_mrn(path: str, exclude_periods: set, supplier_regions: dict | None = None):
+def _cpu_phase_process_mrn(path: str, exclude_periods: set):
     log_q = _CollectingLogQueue()
-    df, total_rows, input_cols, matched = processing.process_mrn_report(
-        path, exclude_periods, log_q, supplier_regions)
+    df, total_rows, input_cols, matched = processing.process_mrn_report(path, exclude_periods, log_q)
     return df, total_rows, input_cols, matched, log_q.messages
 
 
@@ -176,11 +175,10 @@ def _cpu_phase_write_mrn(df, output_path: str, progress_cb=None):
     excel_writers.write_formatted_mrn_excel(df, output_path, progress_cb=progress_cb)
 
 
-def _cpu_phase_process_po(path: str, exclude_months: set, keywords: list, fuzzy_threshold: float,
-                          supplier_regions: dict | None = None):
+def _cpu_phase_process_po(path: str, exclude_months: set, keywords: list, fuzzy_threshold: float):
     log_q = _CollectingLogQueue()
     main_df, moved_df, unmapped_df, total_rows, input_cols, matched = processing.process_po_report(
-        path, exclude_months, keywords, log_q, fuzzy_threshold, supplier_regions
+        path, exclude_months, keywords, log_q, fuzzy_threshold
     )
     return main_df, moved_df, unmapped_df, total_rows, input_cols, matched, log_q.messages
 
@@ -202,13 +200,10 @@ def _job_unaccounted(
 ) -> dict:
     if progress_cb:
         progress_cb(0.05, "Processing report...")
-    erp_log: list = []
-    supplier_regions = supplier_region.fetch_for_job(erp_log)
     try:
         df, total_rows, input_cols, matched, log_messages = run_cpu_phase(
-            _cpu_phase_process_unaccounted, paths, supplier_regions,
+            _cpu_phase_process_unaccounted, paths,
         )
-        log_messages[:0] = erp_log
         kept = report_build.drop_after_cutoff(df, cutoff)
         if len(kept) != len(df):
             left_out = len(df) - len(kept)
@@ -272,13 +267,10 @@ def _job_mrn(
     if progress_cb:
         progress_cb(0.05, "Processing report...")
     from app.services.unaccounted.constants import MRN_SITE_COL
-    erp_log: list = []
-    supplier_regions = supplier_region.fetch_for_job(erp_log)
     try:
         df, total_rows, input_cols, matched, log_messages = run_cpu_phase(
-            _cpu_phase_process_mrn, path, exclude_periods, supplier_regions,
+            _cpu_phase_process_mrn, path, exclude_periods,
         )
-        log_messages[:0] = erp_log
         unmapped = sorted(
             df[df["Location"].astype(str).str.strip() == ""][MRN_SITE_COL]
             .map(str).unique().tolist()
@@ -333,13 +325,10 @@ def _job_po(
     if progress_cb:
         progress_cb(0.05, "Processing report...")
     from app.services.unaccounted.constants import PO_SITE_COL
-    erp_log: list = []
-    supplier_regions = supplier_region.fetch_for_job(erp_log)
     try:
         main_df, moved_df, unmapped_df, total_rows, input_cols, matched, log_messages = run_cpu_phase(
-            _cpu_phase_process_po, path, exclude_months, keywords, fuzzy_threshold, supplier_regions,
+            _cpu_phase_process_po, path, exclude_months, keywords, fuzzy_threshold,
         )
-        log_messages[:0] = erp_log
         unmapped = (
             sorted(unmapped_df[PO_SITE_COL].map(str).unique().tolist())
             if PO_SITE_COL in unmapped_df.columns else []
@@ -1135,13 +1124,9 @@ def _job_mail_send(
     safe_month_mrn = month_mrn.strip() or "Report"
     safe_month_po = month_po.strip() or "Report"
 
-    erp_log: list = []
-    supplier_regions = supplier_region.fetch_for_job(erp_log)
-    for entry in erp_log:
-        log_q.put(entry)
     try:
         built = report_build.build_reports(
-            output_dir=output_dir, safe_date=safe_date, log_q=log_q, supplier_regions=supplier_regions,
+            output_dir=output_dir, safe_date=safe_date, log_q=log_q,
             ua_paths=ua_paths if include_ua else None,
             mrn_path=mrn_path if include_mrn else None,
             po_path=po_path if include_po else None,

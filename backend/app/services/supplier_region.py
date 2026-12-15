@@ -1,24 +1,18 @@
-"""Each supplier's region, straight from the Oracle ERP.
+"""Each supplier's region, straight from the Oracle ERP, for the Loans & Advance / IOCL / TDS report.
 
-The payables-side reports (Unaccounted Transactions, Pending MRN, Uninvoiced
-Expense POs, and Loans & Advance / IOCL / TDS) used to take a row's Location
-from its supplier SITE alone, through the suite's own site mapping. The ERP
-also holds a region against some suppliers (``hz_parties.attribute5``, named in
-``xxrdc_region_details``, reached from the supplier through ``party_id``), the
-same field the receivables reports read for customers (see ``customer_region``).
+The ERP holds a region against some suppliers (``hz_parties.attribute5``, named in ``xxrdc_region_details``,
+reached from the supplier through ``party_id``), the same field the receivables reports read for customers (see
+``customer_region``). That report takes a vendor's ERP region as its Region, and the vendor-site mapping for
+every other vendor.
 
-The order for a row is now the one the receivables reports use:
+Unaccounted Transactions, Pending MRN and Uninvoiced Expense POs do NOT use it: their Location comes from the
+supplier SITE mapping alone (decided 15 December 2026 - one supplier serves several places, so its one ERP
+region put rows in the wrong place).
 
-  1. the supplier's ERP region, when the ERP holds one - the ERP is the source of truth;
-  2. otherwise the suite's own mapping of the supplier site (as before);
-  3. only when neither knows the row, the "mapping not found" popup.
-
-The ERP's region names are not the labels these reports have always carried
-(the ERP says "Delhi" where the reports say "NCR + Delhi"), so a region is turned
-into the report's own label before it is used (``LABEL_FOR_REGION``): both
-spellings then land on the same pivot row, and the Accounts Incharge that is
-already kept against that label applies. A region the table does not know keeps
-the ERP's own spelling.
+The ERP's region names are not the labels the reports have always carried (the ERP says "Delhi" where they say
+"NCR + Delhi"), so a region is turned into the report's own label before it is used (``LABEL_FOR_REGION``):
+both spellings then land on the same pivot row, and the Accounts Incharge already kept against that label
+applies. A region the table does not know keeps the ERP's own spelling.
 """
 
 from __future__ import annotations
@@ -163,24 +157,4 @@ def apply_supplier_regions(df: pd.DataFrame, number_col, location_col: str, inch
     stats["from_erp"] = int(has.sum())
     stats["changed"] = int((old_location != label).sum())
     stats["no_incharge"] = sorted({str(name) for name in label[incharge.fillna("") == ""]})
-    return stats
-
-
-def apply_with_log(df: pd.DataFrame, location_col: str, incharge_col: str, region_by_supplier,
-                   incharge_by_location, log_q) -> dict:
-    """``apply_supplier_regions`` for the export's own supplier-number column, with the log lines the
-    reports show (``log_q.put((level, text))``)."""
-    if not region_by_supplier:
-        return {"from_erp": 0, "changed": 0, "no_incharge": []}
-    number_col = find_number_column(df.columns)
-    if number_col is None:
-        log_q.put(("info", "No supplier number column in this file - the Location comes from the supplier site mapping"))
-        return {"from_erp": 0, "changed": 0, "no_incharge": []}
-    stats = apply_supplier_regions(df, number_col, location_col, incharge_col, region_by_supplier, incharge_by_location)
-    log_q.put(("info", f"Location from the supplier's ERP region for {stats['from_erp']:,} of {len(df):,} rows "
-                       f"({stats['changed']:,} of them different from the site mapping); "
-                       "the rest from the supplier site mapping"))
-    if stats["no_incharge"]:
-        log_q.put(("warn", "No Accounts Incharge on file for: " + ", ".join(stats["no_incharge"])
-                           + " - add it under the Location / Incharge mapping"))
     return stats

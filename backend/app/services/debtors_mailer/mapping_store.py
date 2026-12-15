@@ -1,9 +1,7 @@
-"""Persistence for the Debtors Reports Auto Mailer's 2 mapping tables.
+"""The AR applications' one set of mappings (the debtors_mailer_* tables).
 
-Seeded once, the first time they are read while empty, from the current
-mappings of the Untagged Invoices and Unapplied Receipts tools (both already
-on the ERP's region names, see app.services.customer_region) so the mailer
-starts out producing what those tools produce. Edited here from then on.
+The Debtors Reports Auto Mailer, the Untagged Invoices report and the Unapplied Receipts report all read and save
+here, so a mapping entered in any of them counts in all three (see app.services.shared_mappings).
 
 Internal in-memory formats
 ────────────────────────────────────────────────────────────────────────────
@@ -13,6 +11,7 @@ incharge_map  : { location: accounts_incharge }
 
 from sqlalchemy.orm import Session
 
+from app.services import shared_mappings
 from app.soft_delete import delete_keyed_row, upsert_keyed_row
 
 from .models import AccountsInchargeMap, LocationMap
@@ -20,17 +19,7 @@ from .models import AccountsInchargeMap, LocationMap
 
 def _maybe_seed(db: Session) -> None:
     if db.query(LocationMap.id).first() is None:
-        # imported here: these import the database module at load time
-        from app.services.unapplied_receipts import mapping_store as unapplied
-        from app.services.untagged_invoices import mapping_store as untagged
-
-        untagged_locations, untagged_incharges = untagged.load_all(db)
-        unapplied_incharges, unapplied_sites = unapplied.load_all(db)
-        for name, location in {**unapplied_sites, **untagged_locations}.items():
-            db.add(LocationMap(location_name=name.strip().upper(), location=location))
-        for location, incharge in {**unapplied_incharges, **untagged_incharges}.items():
-            db.add(AccountsInchargeMap(location=location, accounts_incharge=incharge))
-        db.commit()
+        shared_mappings.join_old_copies(db)
 
 
 def load_all(db: Session) -> tuple[dict[str, str], dict[str, str]]:

@@ -33,6 +33,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 from app.services.erp_converter.io_retry import with_retry
+from app.services.xlsx_autofit import autofit_xlsx
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +312,7 @@ def close_workbook(workbook, sheets) -> None:
         workbook.close()
         if fast:
             _splice(workbook.filename, fast)
+        autofit_xlsx(workbook.filename)
     finally:
         for sheet in fast:
             sheet.discard()

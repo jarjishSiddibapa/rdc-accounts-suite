@@ -27,6 +27,7 @@ from email_validator import EmailNotValidError, validate_email
 from app.jobs import JobUserError
 from app.services import tabular_input
 from app.services.xlsx_formula_cache import cache_formula_values, inject_cached_values
+from app.services.xlsx_autofit import autofit_xlsx
 
 logger = logging.getLogger(__name__)
 
@@ -711,5 +712,6 @@ def build_broadcast_workbook(title: str, target_header: str, received_header: st
         path = os.path.join(tmp, "fse.xlsx")
         wb.save(path)
         inject_cached_values(path, cached)
+        autofit_xlsx(path)
         with open(path, "rb") as fh:
             return fh.read()

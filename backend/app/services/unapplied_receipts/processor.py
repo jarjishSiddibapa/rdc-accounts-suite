@@ -78,6 +78,7 @@ from app.services.xlsx_formulas import column_ref, mixed_case, set_formula, sum_
 from app.jobs import JobCancelled, JobUserError
 from app.services import customer_region, tabular_input
 from app.oracle_runtime import initialize_oracle_client
+from app.services.xlsx_autofit import autofit_xlsx
 
 # a total that comes to zero keeps its formula and shows blank (positive; negative; zero section left empty)
 _ZERO_BLANK_FMT = "#,##0.00;-#,##0.00;;@"
@@ -1192,6 +1193,7 @@ def write_formatted_excel(df_main: pd.DataFrame, df_advance: pd.DataFrame,
     cached_values = cache_formula_values(wb)
     wb.save(path)
     inject_cached_values(path, cached_values)
+    autofit_xlsx(path)
 
     if log_q:
         log_q.put(("ok", "Summary sheet written ✓"))
@@ -1630,3 +1632,4 @@ def write_unidentified_workbook(df_unid: pd.DataFrame, path: str, as_on_date: _d
     cached_values = cache_formula_values(wb)
     wb.save(path)
     inject_cached_values(path, cached_values)
+    autofit_xlsx(path)

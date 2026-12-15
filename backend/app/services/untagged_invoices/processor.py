@@ -55,6 +55,7 @@ from app.services.erp_ageing import fetch_ageing_from_erp  # noqa: F401 - tests 
 from app.services.report_dash import DASH as _DASH, FMT_DEC as _FMT_DEC, FMT_INT as _FMT_INT, is_blank as _is_blank
 from app.services.report_progress import row_progress_reporter
 from app.services.xlsx_formulas import column_ref, count_ifs, mixed_case, sum_ifs
+from app.services.xlsx_autofit import autofit_xlsx
 
 # ── column name resolution (tolerant of minor header drift - trailing
 #    spaces / a stray nbsp are already known to show up in this export,
@@ -932,6 +933,7 @@ def write_summary_workbook(df_untagged_summary: pd.DataFrame, df_below_1k_summar
     _untagged_summary_sheet(wb, fmts, df_untagged_summary, footnote=False)
     _below_1k_summary_sheet(wb, fmts, df_below_1k_summary)
     wb.close()
+    autofit_xlsx(output_path)
 
 
 def write_report(

@@ -162,7 +162,8 @@ export default function DebtorsReportsAutoMailer() {
           <div>
             <h2 className="font-display text-lg font-semibold text-ink">Mapping tables (shared by every schedule)</h2>
             <p className="text-sm text-ink-dim">
-              Give each plant its Location, and each Location its Accounts Incharge. If a
+              Give each plant its Location, and each Location its Accounts Incharge. These are one set with the Untagged Invoices and
+              Unapplied Receipts reports: an entry saved in any of the three counts in all three. If a
               value is missing, a mail is held back (or sent with it shown as -, as set in that schedule&rsquo;s
               automatic mail settings).
             </p>

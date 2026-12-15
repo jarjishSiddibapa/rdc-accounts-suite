@@ -13,19 +13,25 @@ function PinkHeart() {
   )
 }
 
-/** "Made with (heart) by Jarjish", plus "& First Last, First Last" when the app has collaborators. A first name
- *  and last name are kept on one line together. */
+/** Alone: "Made with (heart) by Jarjish". With collaborators the heart goes: "Made by Jarjish & First Last, First Last".
+ *  A first name and last name are kept on one line together. */
 export function CreditLine({ collaborator, signed }: { collaborator?: string | null; signed?: boolean }) {
   const names = collaboratorNames(collaborator)
-    return (
+  return (
     <span className={signed ? 'signed' : undefined}>
-      Made with
-      <PinkHeart />
-      by Jarjish
+      {names.length === 0 ? (
+        <>
+          Made with
+          <PinkHeart />
+          by Jarjish
+        </>
+      ) : (
+        'Made by Jarjish'
+      )}
       {names.map((name, index) => (
         <span key={`${name}-${index}`}>
           {index === 0 ? ' & ' : ', '}
-                    <span className="inline-block">{name}</span>
+          <span className="inline-block">{name}</span>
         </span>
       ))}
       {signed && (

@@ -19,6 +19,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from . import engine
 from .input_sheet import ALL, SAMPLE
 from .portal import RENEW_AFTER, Hit, PortalError, PortalGone, Session
+from app.services.xlsx_autofit import autofit_xlsx
 
 DOWNLOADED = "Downloaded"
 PARTLY = "Partly downloaded"
@@ -400,6 +401,7 @@ def write_report(rows: list[dict], docs: list[dict], meta: dict, invoices: list[
         c.font = Font(bold=True)
     out = io.BytesIO()
     wb.save(out)
+    autofit_xlsx(out)
     return out.getvalue()
 
 

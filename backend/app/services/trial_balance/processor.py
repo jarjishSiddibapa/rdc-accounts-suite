@@ -18,6 +18,7 @@ from app.services import tabular_input
 from . import mapping_store
 from app.services.report_progress import row_progress_reporter
 from app.services.xlsx_formulas import column_ref, mixed_case, sum_ifs
+from app.services.xlsx_autofit import autofit_xlsx
 
 # ---------------------------------------------------------------------------
 # Public constants
@@ -438,5 +439,6 @@ def to_excel_bytes(df, pivot_accounts=None, progress_cb=None):
         _build_pivot_sheet(wb, df, pivot_accounts, hdr_fmt)
 
     wb.close()
+    autofit_xlsx(buf)
     buf.seek(0)
     return buf.read()

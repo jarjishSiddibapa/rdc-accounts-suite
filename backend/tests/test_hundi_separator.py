@@ -140,7 +140,7 @@ class FillingTheStatement(unittest.TestCase):
         self.assertEqual((ws["A1"].value, ws["B1"].value, ws["B2"].value), ("Opening Balance", "-100.00", 250.5))
         self.assertIsInstance(ws["B4"].value, datetime)                                # real dates stay dates
         self.assertEqual(ws["C3"].fill.fgColor.rgb, "00D9D9D9")
-        self.assertEqual(ws.column_dimensions["C"].width, 90)
+        self.assertLess(ws.column_dimensions["C"].width, 90)      # widths are fitted, like every output
         self.assertEqual(hs.counts(result.rows), {"rows": 5, "neft": 2, "ft": 1, "other": 1, "blank": 1,
                                                   "split": 2, "check": 1})
 

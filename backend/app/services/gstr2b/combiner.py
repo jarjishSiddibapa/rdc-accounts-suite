@@ -37,6 +37,7 @@ from openpyxl.utils import get_column_letter
 
 from app.jobs import JobUserError
 from app.services import tabular_input
+from app.services.xlsx_autofit import autofit_xlsx
 
 from .summary import write_summary_sheet
 
@@ -435,6 +436,7 @@ def run_combine(
 
     output_path = Path(output_path)
     wb.save(output_path)
+    autofit_xlsx(output_path)
     log_q.put(("success", f"Saved  ->  {output_path}"))
 
     return {

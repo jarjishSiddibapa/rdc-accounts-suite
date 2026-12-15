@@ -20,6 +20,7 @@ from pathlib import Path
 
 from app.jobs import JobUserError
 from app.services import tabular_input
+from app.services.xlsx_autofit import autofit_xlsx
 
 from . import HEADING, MAX_ROWS, Split, split_description
 
@@ -301,6 +302,7 @@ def _fill_xls(src: str, out: str, sheet: str | None, shown: str, progress) -> Fi
         progress(0.95, "Saving the filled statement...")
     finally:
         workbook.close()
+        autofit_xlsx(out)
     return result
 
 
@@ -376,6 +378,7 @@ def _fill_xlsx(src: str, out: str, sheet: str | None, shown: str, progress) -> F
             doc.number_format = "0"
     progress(0.7, "Saving the filled statement...")
     book.save(out)
+    autofit_xlsx(out)
     return result
 
 
@@ -442,6 +445,7 @@ def _fill_plain(src: str, out: str, sheet: str | None, shown: str, progress) -> 
         ws.set_column(min(party_col, doc_col), max(party_col, doc_col), 24)
     finally:
         workbook.close()
+        autofit_xlsx(out)
     return result
 
 

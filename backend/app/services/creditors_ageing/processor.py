@@ -24,6 +24,7 @@ from openpyxl.utils import get_column_letter
 
 from app.config import SEED_DIR
 from app.services.xlsx_formula_cache import inject_cached_values
+from app.services.xlsx_autofit import autofit_xlsx
 
 BUCKETS = (
     "0-30 Days",
@@ -743,6 +744,7 @@ def generate_report(
     workbook.save(output_path)
     workbook.close()
     inject_cached_values(output_path, cached_values)
+    autofit_xlsx(output_path)
 
     unresolved_count = 0
     if meta["new_vendors"] and new_vendors_csv_path:

@@ -660,7 +660,7 @@ export default function UnappliedReceipts() {
           <div>
             <h2 className="font-display text-lg font-semibold text-ink">Mapping tables</h2>
             <p className="text-sm text-ink-dim">
-              This centralized database is the source of truth. Manage entries directly below.
+              These mappings are one set with the Debtors Reports Auto Mailer and the Untagged Invoices report: an entry saved in any of the three counts in all three.
             </p>
           </div>
 
