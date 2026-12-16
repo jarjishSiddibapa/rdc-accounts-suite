@@ -40,6 +40,7 @@ const SalesInvoices = lazy(PAGE_LOADERS['/tools/sales-invoices'])
 const DmsDownloader = lazy(PAGE_LOADERS['/tools/dms-invoice-downloader'])
 const HundiSeparator = lazy(PAGE_LOADERS['/tools/hundi-party-separator'])
 const BankReco = lazy(PAGE_LOADERS['/tools/bank-reco'])
+const BankRecoV1 = lazy(PAGE_LOADERS['/tools/bank-reco-v1'])
 const RdcBalanceReminder = lazy(PAGE_LOADERS['/tools/rdc-balance-reminder'])
 
 function ScrollToTop() {
@@ -309,6 +310,10 @@ export default function App() {
             element={
               protectedPage(<AppGuard appKey="hundi-party-separator"><HundiSeparator /></AppGuard>)
             }
+          />
+          <Route
+            path="/tools/bank-reco-v1"
+            element={protectedPage(<AppGuard appKey="bank-reco-v1"><BankRecoV1 /></AppGuard>)}
           />
           <Route
             path="/tools/bank-reco"

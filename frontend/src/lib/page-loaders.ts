@@ -34,6 +34,7 @@ export const PAGE_LOADERS = {
   '/tools/dms-invoice-downloader': () => import('@/pages/tools/DmsDownloader'),
   '/tools/hundi-party-separator': () => import('@/pages/tools/HundiSeparator'),
   '/tools/bank-reco': () => import('@/pages/tools/BankReco'),
+  '/tools/bank-reco-v1': () => import('@/pages/tools/BankRecoV1'),
   '/tools/rdc-balance-reminder': () => import('@/pages/tools/RdcBalanceReminder'),
 }
 

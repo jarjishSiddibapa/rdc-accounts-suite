@@ -29,6 +29,7 @@ from app.routers import (
     dms_downloader,
     hundi_separator,
     bank_reco,
+    bank_reco_v1,
     rdc_balance_reminder,
     lc_stamper,
     job_control,
@@ -181,6 +182,7 @@ app.include_router(sales_invoices.router)
 app.include_router(dms_downloader.router)
 app.include_router(hundi_separator.router)
 app.include_router(bank_reco.router)
+app.include_router(bank_reco_v1.router)
 app.include_router(rdc_balance_reminder.router)
 
 # Serve the built React app's JS/CSS bundles directly.

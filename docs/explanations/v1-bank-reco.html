@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v1 Bank Reco | Interactive walkthrough</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 100%/1.55 system-ui, sans-serif;
+      color: #17253a;
+      background: #edf2f8;
+      --navy: #17253a;
+      --muted: #455975;
+      --line: #bbc9db;
+      --paper: #fff;
+      --accent: #174e91;
+      --pale: #e7f0fb;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 64rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.045em; line-height: 1.12; }
+    h2 { font-size: clamp(1.25rem, 3vw, 1.65rem); line-height: 1.25; }
+    h3 { font-size: 1rem; }
+    header p { max-width: 67ch; margin-top: .7rem; color: var(--muted); }
+    .view, .stage, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+    .view { margin: 1.5rem 0 .85rem; }
+    button {
+      min-height: 2.75rem;
+      border: 1px solid var(--line);
+      border-radius: .55rem;
+      padding: .5rem .85rem;
+      font: inherit;
+      font-weight: 650;
+      color: var(--navy);
+      background: var(--paper);
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: var(--pale); }
+    button:focus-visible, input:focus-visible { outline: 3px solid #1f64b6; outline-offset: 3px; }
+    button[aria-pressed="true"], button.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+    button[aria-pressed="true"]:hover, button.primary:hover:not(:disabled) { background: #123e75; }
+    button:disabled { opacity: .62; cursor: default; }
+    .diagram { margin: 0 0 .85rem; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: .65rem; list-style: none; }
+    .diagram li { position: relative; min-height: 3.65rem; }
+    .diagram button { width: 100%; height: 100%; text-align: left; }
+    .diagram button[aria-current="step"] { border-color: var(--accent); color: #113a70; background: var(--pale); box-shadow: inset 0 -3px var(--accent); }
+    .diagram b { display: inline-block; margin-right: .5rem; font-variant-numeric: tabular-nums; }
+    .panel { background: var(--paper); border: 1px solid var(--line); border-radius: .9rem; padding: clamp(1rem, 3vw, 1.65rem); }
+    .panel p { margin-top: .5rem; color: var(--muted); }
+    .stage { justify-content: space-between; margin: .8rem 0; }
+    label { display: block; font-weight: 650; }
+    input { display: block; max-width: 100%; margin-top: .35rem; padding: .55rem; border: 1px solid #7288a3; border-radius: .4rem; font: inherit; color: var(--navy); }
+    .example {
+      margin-top: 1.1rem;
+      padding: .95rem;
+      border-radius: .6rem;
+      background: #f1f6fc;
+      border-left: 4px solid var(--accent);
+    }
+    .example dl { display: grid; grid-template-columns: 1fr auto; gap: .5rem 1rem; margin: .75rem 0 0; }
+    .example dt, .example dd { margin: 0; }
+    .example dd { text-align: right; font-variant-numeric: tabular-nums; }
+    .example .total { font-weight: 750; }
+    .help { font-size: .9rem; }
+    .actions { margin-top: 1rem; }
+    .status { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .animate { animation: appear .28s ease-out; }
+    @keyframes appear { from { opacity: .45; transform: translateY(.35rem); } to { opacity: 1; transform: translateY(0); } }
+    @media (max-width: 36rem) {
+      .diagram { grid-template-columns: 1fr; gap: .35rem; }
+      .diagram li { min-height: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) { .animate { animation: none; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>v1 Bank Reco</h1>
+      <p>The first committed Bank Reco workflow is available as a separate app. It reconciles one ERP bank account using a cut-off date and the closing balance you enter.</p>
+    </header>
+
+    <div class="view" role="group" aria-label="Compare workflows">
+      <button id="before" type="button" aria-pressed="false">Before the restore</button>
+      <button id="after" type="button" aria-pressed="true">With v1 Bank Reco</button>
+    </div>
+
+    <div class="stage">
+      <span class="status" id="position" role="status"></span>
+    </div>
+    <ol class="diagram" aria-label="Walkthrough steps">
+      <li><button type="button" data-step="0"><b>1</b><span></span></button></li>
+      <li><button type="button" data-step="1"><b>2</b><span></span></button></li>
+      <li><button type="button" data-step="2"><b>3</b><span></span></button></li>
+    </ol>
+
+    <section class="panel" id="panel" aria-labelledby="step-title">
+      <h2 id="step-title"></h2>
+      <p id="step-detail"></p>
+      <div class="example" id="example"></div>
+    </section>
+
+    <div class="actions" role="group" aria-label="Walkthrough playback">
+      <button id="previous" type="button">Previous</button>
+      <button id="next" class="primary" type="button">Next</button>
+      <button id="play" type="button">Play</button>
+      <button id="reset" type="button">Reset</button>
+    </div>
+  </main>
+
+  <script>
+    const before = [
+      {
+        label: "Open the dashboard",
+        title: "Start in RDC Bank Reco Application",
+        detail: "The dashboard opens the most recent stored run. Earlier dashboards can also be selected.",
+        example: "<h3>Example dashboard</h3><p>A saved run can show the results for Operating Bank and Collections Bank together.</p>"
+      },
+      {
+        label: "Check statement coverage",
+        title: "Review statements and choose the period",
+        detail: "The current app uses stored bank statements for the selected period. Where there is no statement, a typed closing balance can be used.",
+        example: "<h3>Example period</h3><p>Use 30 November 2026 as the cut-off. Operating Bank has a stored statement, and Collections Bank has a typed closing balance.</p>"
+      },
+      {
+        label: "Run across banks",
+        title: "Review the multi-bank result",
+        detail: "Run the reconciliation for the active banks. The dashboard shows bank-by-bank results, with workbooks available from the run.",
+        example: "<h3>Example result</h3><p>The dashboard displays Operating Bank and Collections Bank as separate rows in one run.</p>"
+      }
+    ];
+
+    const after = [
+      {
+        label: "Choose the app",
+        title: "Open v1 Bank Reco from the suite",
+        detail: "The suite gives you a choice between the original single-account workflow and the multi-bank dashboard.",
+        example: "<h3>Apps in the suite</h3><p><strong>v1 Bank Reco</strong> for a single account. <strong>RDC Bank Reco Application</strong> for the multi-bank workflow.</p>"
+      },
+      {
+        label: "Enter the three inputs",
+        title: "Choose the account and enter its closing balance",
+        detail: "Search the ERP account list or type an account number. Set the cut-off date and enter the balance from the bank statement on that date.",
+        example: '<h3>Sample inputs</h3><dl><dt>ERP account</dt><dd>DEMO-101</dd><dt>Cut-off date</dt><dd>30 Nov 2026</dd></dl><p><label for="balance">Statement closing balance (₹)</label><input id="balance" type="number" step="0.01" aria-describedby="input-help" value="240000"></p><p class="help" id="input-help">Change this sample amount and select Next to see its effect on the difference.</p>'
+      },
+      {
+        label: "Review and download",
+        title: "Run the reconciliation and download the workbook",
+        detail: "v1 reads the ERP for the selected account, applies the original reconciliation rules, and shows the GL balance and the adjusted bank statement balance.",
+        example: ""
+      }
+    ];
+
+    const sampleBalance = 240000;
+    const glBalance = 245000;
+    const receipts = 8000;
+    const cheques = 2500;
+    const journals = -500;
+    const amount = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
+    const stepButtons = Array.from(document.querySelectorAll("[data-step]"));
+    const el = (id) => document.getElementById(id);
+    let mode = "after";
+    let step = 0;
+    let timer = null;
+    let balance = sampleBalance;
+
+    function render() {
+      const entries = mode === "after" ? after : before;
+      const current = entries[step];
+      const isV1 = mode === "after";
+      el("before").setAttribute("aria-pressed", String(!isV1));
+      el("after").setAttribute("aria-pressed", String(isV1));
+      el("position").textContent = (isV1 ? "With v1 Bank Reco" : "Before the restore") + " · Step " + (step + 1) + " of " + entries.length;
+      stepButtons.forEach((button, index) => {
+        button.querySelector("span").textContent = entries[index].label;
+        if (index === step) button.setAttribute("aria-current", "step");
+        else button.removeAttribute("aria-current");
+      });
+      el("step-title").textContent = current.title;
+      el("step-detail").textContent = current.detail;
+      el("example").innerHTML = isV1 && step === 2 ? result() : current.example;
+      if (isV1 && step === 1) {
+        const input = el("balance");
+        input.value = balance;
+        input.addEventListener("focus", stop);
+        input.addEventListener("input", () => {
+          if (Number.isFinite(input.valueAsNumber)) balance = input.valueAsNumber;
+        });
+      }
+      el("previous").disabled = step === 0;
+      el("next").disabled = step === entries.length - 1;
+      const panel = el("panel");
+      panel.classList.remove("animate");
+      void panel.offsetWidth;
+      panel.classList.add("animate");
+    }
+
+    function result() {
+      const adjusted = balance + receipts - cheques + journals;
+      const difference = glBalance - adjusted;
+      const rows = [
+        ["GL cash account balance", glBalance],
+        ["Statement closing balance", balance],
+        ["Receipts awaiting bank credit", receipts],
+        ["Cheques awaiting clearance", -cheques],
+        ["Journal adjustments", journals],
+        ["Adjusted statement balance", adjusted],
+        ["Difference (GL minus adjusted)", difference]
+      ];
+      return "<h3>Sample reconciliation</h3><dl>" + rows.map(([label, value], index) => {
+        const css = index >= 5 ? ' class="total"' : "";
+        return "<dt" + css + ">" + label + "</dt><dd" + css + ">" + amount.format(value) + "</dd>";
+      }).join("") + "</dl><p class=\"help\">These sample figures show the calculation. In the app, select Download the workbook to save the Excel file.</p>";
+    }
+
+    function stop() {
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
+      el("play").textContent = "Play";
+    }
+
+    function move(next) {
+      stop();
+      step = next;
+      render();
+    }
+
+    function show(nextMode) {
+      mode = nextMode;
+      move(0);
+    }
+
+    el("before").addEventListener("click", () => show("before"));
+    el("after").addEventListener("click", () => show("after"));
+    el("previous").addEventListener("click", () => move(step - 1));
+    el("next").addEventListener("click", () => move(step + 1));
+    el("reset").addEventListener("click", () => {
+      balance = sampleBalance;
+      move(0);
+    });
+    stepButtons.forEach((button, index) => button.addEventListener("click", () => move(index)));
+    el("play").addEventListener("click", () => {
+      if (timer !== null) {
+        stop();
+        return;
+      }
+      if (step === stepButtons.length - 1) {
+        step = 0;
+        render();
+      }
+      el("play").textContent = "Pause";
+      timer = window.setInterval(() => {
+        step += 1;
+        render();
+        if (step === stepButtons.length - 1) stop();
+      }, 6800);
+    });
+    render();
+  </script>
+</body>
+</html>

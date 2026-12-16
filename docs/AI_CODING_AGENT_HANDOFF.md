@@ -895,6 +895,16 @@ rules). Route `/tools/bank-reco`; page `frontend/src/pages/tools/BankReco.tsx`; 
   433 keys belong to two journals, so the last row Oracle returns wins (same in the script).
 - Tests: `tests/test_bank_reco.py` (made-up rows only; never commit ERP output or the comparison pickles).
 
+### v1 Bank Reco (`bank-reco-v1`)
+
+The first committed single-account workflow from `b57ae38` is available at
+`/tools/bank-reco-v1`. Choose an ERP bank account, cut-off date, and statement
+closing balance. The original rules and workbook, including the original
+SQL queries worksheet, live in `app/services/bank_reco_v1/`. Both the account
+lookup and reconciliation jobs use the shared `oracle-gst` slots. Job access
+requires the submitting user and tab, and regular users need the separate
+`bank-reco-v1` grant.
+
 ### Ultrafine Cashflow Generator (`ultrafine-cashflow`)
 
 Route `/tools/ultrafine-cashflow`; code in `app/services/ultrafine_cashflow/`,

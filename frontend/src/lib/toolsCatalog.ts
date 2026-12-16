@@ -280,6 +280,15 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     company: 'RDC',
   },
   {
+    to: '/tools/bank-reco-v1',
+    title: 'v1 Bank Reco',
+    description: 'Reconcile one bank account using a cut-off date and the statement closing balance, then download the original GL reconciliation workbook.',
+    icon: Landmark,
+    appKey: 'bank-reco-v1',
+    category: 'Bank reconciliation',
+    company: 'RDC',
+  },
+  {
     to: '/tools/rdc-balance-reminder',
     title: 'RDC Customer Balance Reminder',
     description: 'Search customers or groups in the ERP, pick the date, check each reminder with its statement PDFs, then mail the customers and sales persons.',

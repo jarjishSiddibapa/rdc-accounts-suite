@@ -49,6 +49,11 @@ _inline_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="test-in
 def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
+_TAB_SCOPED_TASKS = frozenset({
+    "app.routers.bank_reco_v1:_accounts_job",
+    "app.routers.bank_reco_v1:_run_job",
+})
+
 # Only these server-owned module-level functions can be resolved from a
 # database row. A user-controlled value can never turn into an import/call.
 _ALLOWED_TASKS = frozenset(
@@ -98,6 +103,7 @@ _ALLOWED_TASKS = frozenset(
         "app.routers.sales_invoices:_run_job",
         "app.routers.hundi_separator:_run_job",
         "app.routers.bank_reco:_run_job",
+        *_TAB_SCOPED_TASKS,
         "app.routers.rdc_balance_reminder:_job_preview",
         "app.routers.rdc_balance_reminder:_job_statement",
         "app.routers.rdc_balance_reminder:_job_ledger",
@@ -129,6 +135,7 @@ _RESOURCE_BY_TASK = {
     "app.routers.sales_invoices:_run_job": "oracle-gst",
     # the bank reco reads the ERP on up to eleven connections at once: one at a time with the other big reads
     "app.routers.bank_reco:_run_job": "oracle-gst",
+    **dict.fromkeys(_TAB_SCOPED_TASKS, "oracle-gst"),
     # the DMS allows one session per ID: one download run at a time, so two runs never fight over one DMS ID
     "app.routers.dms_downloader:_run_job": "dms-portal",
 }
@@ -534,24 +541,31 @@ def submit_job(
         db.close()
 
 
+def _job_task_scope(query, tab_task: str | None, tab_id: str | None):
+    """Keep tab-owned v1 jobs out of generic and other applications' job routes."""
+    if tab_task is None:
+        return query.filter(BackgroundJob.task_name.not_in(_TAB_SCOPED_TASKS))
+    return query.filter(BackgroundJob.task_name == tab_task, BackgroundJob.client_tab_id == tab_id)
+
+
 def get_job(
     job_id: str,
     *,
     owner_id: int,
     client_tab_id: str | None = None,
+    tab_task: str | None = None,
 ) -> dict | None:
     tab_id = normalize_tab_id(client_tab_id) or current_tab_id()
+    if tab_task is not None and tab_id is None:
+        return None
     db = SessionLocal()
     try:
-        job = (
-            db.query(BackgroundJob)
-            .filter(
-                BackgroundJob.id == job_id,
-                BackgroundJob.owner_id == owner_id,
-                BackgroundJob.is_deleted.is_(False),
-            )
-            .first()
+        query = db.query(BackgroundJob).filter(
+            BackgroundJob.id == job_id,
+            BackgroundJob.owner_id == owner_id,
+            BackgroundJob.is_deleted.is_(False),
         )
+        job = _job_task_scope(query, tab_task, tab_id).first()
         if (
             job is not None
             and job.cancel_on_disconnect
@@ -567,19 +581,18 @@ def get_job(
         db.close()
 
 
-def cancel_job(job_id: str, *, owner_id: int) -> dict | None:
+def cancel_job(job_id: str, *, owner_id: int, tab_task: str | None = None) -> dict | None:
+    tab_id = current_tab_id()
+    if tab_task is not None and tab_id is None:
+        return None
     db = SessionLocal()
     try:
-        job = (
-            db.query(BackgroundJob)
-            .filter(
-                BackgroundJob.id == job_id,
-                BackgroundJob.owner_id == owner_id,
-                BackgroundJob.is_deleted.is_(False),
-            )
-            .with_for_update()
-            .first()
+        query = db.query(BackgroundJob).filter(
+            BackgroundJob.id == job_id,
+            BackgroundJob.owner_id == owner_id,
+            BackgroundJob.is_deleted.is_(False),
         )
+        job = _job_task_scope(query, tab_task, tab_id).with_for_update().first()
         if job is None:
             return None
         if job.status == "queued":

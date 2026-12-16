@@ -174,15 +174,24 @@ export function post<T>(path: string, data?: unknown, timeoutMs?: number): Promi
   )
 }
 
+/** Download a binary response with the same authentication and tab headers as a JSON request. */
+export function getBlob(path: string): Promise<Blob> {
+  return requestBlob(path, 'GET')
+}
+
 /** POST JSON and return a binary response (ZIP/PDF/etc.). */
-export async function postBlob(path: string, data?: unknown): Promise<Blob> {
+export function postBlob(path: string, data?: unknown): Promise<Blob> {
+  return requestBlob(path, 'POST', data)
+}
+
+async function requestBlob(path: string, method: 'GET' | 'POST', data?: unknown): Promise<Blob> {
   const finishLoading = beginGlobalLoading()
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS)
   let res: Response
   try {
     res = await fetch(`${BASE_PATH}${path}`, {
-      method: 'POST',
+      method,
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',

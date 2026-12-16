@@ -103,6 +103,7 @@ const mainNav: NavItem[] = [
   { to: '/tools/dms-invoice-downloader', label: 'DMS Invoice Downloader', icon: FolderDown, appKey: 'dms-invoice-downloader' },
   { to: '/tools/hundi-party-separator', label: 'RDC HUNDI number & Party Name Separator', icon: Split, appKey: 'hundi-party-separator' },
   { to: '/tools/bank-reco', label: 'RDC Bank Reco Application', icon: Landmark, appKey: 'bank-reco' },
+  { to: '/tools/bank-reco-v1', label: 'v1 Bank Reco', icon: Landmark, appKey: 'bank-reco-v1' },
 ]
 
 interface SidebarProps {
