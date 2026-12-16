@@ -139,7 +139,6 @@ export default function IoclBalanceMonitor() {
   const [status, setStatus] = useState<MonitorStatus | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [password, setPassword] = useState('')
-  const [senderAppPassword, setSenderAppPassword] = useState('')
   const [dailyTo, setDailyTo] = useState('')
   const [dailyCc, setDailyCc] = useState('')
   const [alertTo, setAlertTo] = useState('')
@@ -168,18 +167,13 @@ export default function IoclBalanceMonitor() {
   // would needlessly reset the saved browser session, so it is not re-sent.
   const revealedPassword = useRef('')
 
-  async function revealSaved(name: 'password' | 'sender_app_password') {
-    const isPortal = name === 'password'
-    if (!(isPortal ? settings?.password_configured : settings?.sender_app_password_configured)) return
-    if (isPortal ? password : senderAppPassword) return
+  async function revealSaved(name: 'password') {
+    if (!settings?.password_configured) return
+    if (password) return
     try {
       const data = await get<{ value: string }>(`${BASE}/settings/secret/${name}`)
-      if (isPortal) {
-        revealedPassword.current = data.value
-        setPassword(data.value)
-      } else {
-        setSenderAppPassword(data.value)
-      }
+      revealedPassword.current = data.value
+      setPassword(data.value)
     } catch (error) {
       setMessage({ ok: false, text: visibleIssue(error, 'Could not load the saved value.', isAdmin) })
     }
@@ -264,7 +258,6 @@ export default function IoclBalanceMonitor() {
       const updated = await put<Settings>(`${BASE}/settings`, {
         ...settings,
         password: password && password !== revealedPassword.current ? password : null,
-        sender_app_password: senderAppPassword || null,
         daily_to: parseRecipients(dailyTo),
         daily_cc: parseRecipients(dailyCc),
         alert_to: parseRecipients(alertTo),
@@ -273,7 +266,6 @@ export default function IoclBalanceMonitor() {
       setSettings(updated)
       setStatus(updated)
       setPassword('')
-      setSenderAppPassword('')
       revealedPassword.current = ''
       setMessage({ ok: true, text: successText })
     } catch (error) {
@@ -377,7 +369,7 @@ export default function IoclBalanceMonitor() {
         {isAdmin && !status.mail_configured && (
           <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-ink-dim">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            Configure the dedicated IOCL sender below before scheduled messages can be delivered.
+            The system email is not set up yet, so scheduled messages cannot be delivered. Ask an administrator to set it up under Email administration.
           </div>
         )}
         {!isAdmin && (
@@ -433,11 +425,10 @@ export default function IoclBalanceMonitor() {
         <GlassCard padding="lg" className="flex flex-col gap-5">
           <div className="flex items-center gap-4"><span className="icon-tile grid h-11 w-11 place-items-center rounded-xl"><Mail className="h-5 w-5" /></span><div><h2 className="font-display text-xl font-semibold text-ink">Dedicated mail sender</h2><p className="text-sm text-ink-dim">The single account used by every scheduled morning mail and balance alert.</p></div></div>
           <div className="grid gap-4 lg:grid-cols-2">
-            <Field label="Sender email" hint="Use an authorized Gmail or Google Workspace account."><input type="email" autoComplete="username" className="field-control" value={settings.sender_email} onChange={(event) => setSettings({ ...settings, sender_email: event.target.value })} /></Field>
-            <Field label="Sender app password" hint={settings.sender_app_password_configured ? 'Click the eye to view the saved app password. Leave blank to keep it.' : 'Required before email automation can start.'}><PasswordInput autoComplete="new-password" value={senderAppPassword} onChange={(event) => setSenderAppPassword(event.target.value)} onReveal={() => revealSaved('sender_app_password')} placeholder={settings.sender_app_password_configured ? 'Saved. Click the eye to view, or type to replace' : 'Enter the 16-character app password'} /></Field>
+            <Field label="Sent from" hint="Every IOCL balance mail goes from the system email. An administrator sets it up under Email administration."><input type="text" readOnly className="field-control" value={settings.sender_email ? `System email (${settings.sender_email})` : 'System email (not set up)'} /></Field>
           </div>
           <div className="subpanel flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
-            <div><p className="text-sm font-semibold text-ink">Sender status: {settings.mail_configured ? 'Ready' : 'Setup required'}</p><p className="mt-1 text-xs leading-5 text-ink-faint">Credentials are encrypted in MySQL and are never returned to the browser, job queue, history, or logs.</p></div>
+            <div><p className="text-sm font-semibold text-ink">System email: {settings.mail_configured ? 'Ready' : 'Setup required'}</p><p className="mt-1 text-xs leading-5 text-ink-faint">The system email's app password is kept encrypted under Email administration; it is never shown here.</p></div>
             <Button icon={<Save className="h-4 w-4" />} loading={savingPanel === 'sender'} disabled={anyActionRunning && savingPanel !== 'sender'} onClick={() => void saveSettings('sender', 'Dedicated mail sender saved.')}>Save sender</Button>
           </div>
         </GlassCard>

@@ -155,7 +155,9 @@ class IoclCheckTests(unittest.TestCase):
         for patcher in (
             patch.object(iocl, "SessionLocal", self.factory),
             patch.object(iocl, "fetch_balance_with_retries", return_value=(Decimal("100.00"), {}, 1)),
-            patch.object(iocl, "_send_from_configured_sender", self.sent),
+            patch.object(iocl, "system_sender", return_value={"configured": True, "email": "no-reply@rdc.in",
+                                                              "app_password": "pw", "problem": None}),
+            patch.object(iocl, "_send_from_system_email", self.sent),
             patch.object(iocl.audit_middleware, "log_event"),
         ):
             patcher.start()
@@ -202,8 +204,6 @@ class TrackerCheckTests(unittest.TestCase):
         settings.username = "dms-user"
         settings.password_encrypted = security.encrypt("dms-pass")
         settings.scheduled_email_enabled = True
-        settings.sender_email = "tracker@rdc.in"
-        settings.sender_app_password_encrypted = security.encrypt("app-pass")
         settings.mail_to = json.dumps(["boss@rdc.in"])
         db.add(InvoiceBookingTrackerMapping(location_key="pune", location="Pune", responsible_person="A",
                                             queue_label="Pune queue"))
@@ -216,6 +216,8 @@ class TrackerCheckTests(unittest.TestCase):
             patch.object(tracker, "fetch_tracker_with_retries", return_value=(rows, {}, 1)),
             patch.object(tracker, "render_templates", return_value=("Tracker", "<p>body</p>")),
             patch.object(tracker, "send_mail", self.sent),
+            patch.object(tracker, "system_sender", return_value={"configured": True, "email": "no-reply@rdc.in",
+                                                                 "app_password": "pw", "problem": None}),
             patch.object(tracker.audit_middleware, "log_event"),
         ):
             patcher.start()

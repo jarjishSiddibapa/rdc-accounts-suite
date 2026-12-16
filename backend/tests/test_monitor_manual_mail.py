@@ -41,6 +41,11 @@ def _session(*models):
     return sessionmaker(bind=engine)()
 
 
+SYSTEM_OK = {"configured": True, "email": "no-reply@rdc.in", "app_password": "sys-pw", "problem": None}
+SYSTEM_MISSING = {"configured": False, "email": None, "app_password": None,
+                  "problem": "The system email is not set up yet. Ask an administrator to configure it."}
+
+
 class _SessionFactory:
     """SessionLocal stand-in: every call opens a session on the same in-memory database."""
 
@@ -56,14 +61,13 @@ class IoclManualMailTests(unittest.TestCase):
         self.db = _session(IoclBalanceSettings, IoclBalanceCheck, IoclBalanceNotification)
         self.addCleanup(self.db.close)
         settings = iocl.get_or_create_settings(self.db)
-        settings.sender_email = "iocl@rdc.in"
-        settings.sender_app_password_encrypted = security.encrypt("app-password")
         settings.daily_to = json.dumps(["morning@rdc.in"])
         settings.daily_cc = json.dumps(["boss@rdc.in"])
         self.db.commit()
-        patcher = patch.object(iocl, "SessionLocal", _SessionFactory(self.db))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (patch.object(iocl, "SessionLocal", _SessionFactory(self.db)),
+                        patch.object(iocl, "system_sender", return_value=SYSTEM_OK)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _add_check(self, balance, status="success"):
         self.db.add(IoclBalanceCheck(trigger="manual", status=status, balance=balance, checked_at=datetime(2026, 11, 6, 4, 0)))
@@ -75,6 +79,8 @@ class IoclManualMailTests(unittest.TestCase):
         self.assertTrue(defaults["available"])
         self.assertEqual(defaults["to"], ["morning@rdc.in"])
         self.assertEqual(defaults["cc"], ["boss@rdc.in"])
+        self.assertEqual((defaults["sender_email"], defaults["sender_configured"]), ("no-reply@rdc.in", True))
+        self.assertTrue(defaults["sender_fixed"])
         self.assertIn("IOCL Balance as on", defaults["subject"])
         self.assertIn("12,45,620.60", defaults["html_body"])
 
@@ -95,7 +101,8 @@ class IoclManualMailTests(unittest.TestCase):
         self.assertEqual(kwargs["to_addresses"], ["someone.else@rdc.in"])
         self.assertEqual(kwargs["cc_addresses"], ["cc@rdc.in"])
         self.assertEqual(kwargs["subject"], "IOCL balance for you")
-        self.assertEqual(kwargs["from_email"], "iocl@rdc.in")
+        self.assertEqual(kwargs["from_email"], "no-reply@rdc.in")
+        self.assertEqual(kwargs["app_password"], "sys-pw")
         row = self.db.query(IoclBalanceNotification).one()
         self.assertEqual((row.notification_type, row.status), ("manual", "sent"))
         self.db.refresh(iocl.get_or_create_settings(self.db))
@@ -108,6 +115,16 @@ class IoclManualMailTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.db.expire_all()
         self.assertEqual(self.db.query(IoclBalanceNotification).one().status, "failed")
+
+    def test_nothing_is_sent_while_the_system_email_is_not_set_up(self):
+        self._add_check(Decimal("500000"))
+        with patch.object(iocl, "system_sender", return_value=SYSTEM_MISSING), \
+                patch("app.services.mailer_shared.send_mail") as sent:
+            with self.assertRaises(ValueError) as caught:
+                iocl.send_manual_mail(self.db, ["a@rdc.in"], [], "Subject")
+        self.assertIn("system email", str(caught.exception))
+        sent.assert_not_called()
+        self.assertEqual(self.db.query(IoclBalanceNotification).count(), 0)
 
     def test_recipients_and_subject_are_checked(self):
         self._add_check(Decimal("1"))
@@ -142,8 +159,6 @@ class TrackerManualMailTests(unittest.TestCase):
                            InvoiceBookingTrackerNotification, InvoiceBookingTrackerMapping)
         self.addCleanup(self.db.close)
         settings = tracker.get_or_create_settings(self.db)
-        settings.sender_email = "tracker@rdc.in"
-        settings.sender_app_password_encrypted = security.encrypt("app-password")
         settings.mail_to = json.dumps(["scheduled@rdc.in"])
         settings.mail_cc = json.dumps([])
         self.db.add(InvoiceBookingTrackerCheck(
@@ -151,13 +166,17 @@ class TrackerManualMailTests(unittest.TestCase):
             result_json=json.dumps(self.ROWS), checked_at=datetime(2026, 11, 6, 4, 0),
         ))
         self.db.commit()
-        patcher = patch.object(tracker, "SessionLocal", _SessionFactory(self.db))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (patch.object(tracker, "SessionLocal", _SessionFactory(self.db)),
+                        patch.object(tracker, "system_sender", return_value=SYSTEM_OK),
+                        patch.object(tracker_routes, "_system_sender", return_value=SYSTEM_OK)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_defaults_start_from_the_saved_recipients_and_show_the_mail(self):
         defaults = tracker_routes.mail_defaults(self.db)
         self.assertTrue(defaults["available"])
+        self.assertEqual((defaults["sender_email"], defaults["sender_configured"]), ("no-reply@rdc.in", True))
+        self.assertTrue(defaults["sender_fixed"])
         self.assertEqual(defaults["to"], ["scheduled@rdc.in"])
         self.assertIn("6th November 2026", defaults["subject"])
         self.assertIn("Mumbai", defaults["html_body"])
@@ -171,9 +190,20 @@ class TrackerManualMailTests(unittest.TestCase):
         self.assertEqual(kwargs["to_addresses"], ["other@rdc.in"])
         self.assertEqual(kwargs["cc_addresses"], ["cc@rdc.in"])
         self.assertEqual(kwargs["subject"], "Tracker for you")
+        self.assertEqual(kwargs["from_email"], "no-reply@rdc.in")
+        self.assertEqual(kwargs["app_password"], "sys-pw")
         self.assertIn("Mumbai", kwargs["html_body"])
         self.assertTrue(self.db.query(InvoiceBookingTrackerNotification).one().notification_key.startswith("manual:"))
         self.assertIsNone(tracker.get_or_create_settings(self.db).last_scheduled_sent_date)
+
+    def test_nothing_is_sent_while_the_system_email_is_not_set_up(self):
+        check, rows = tracker_routes._latest_complete_check(self.db)
+        with patch.object(tracker, "system_sender", return_value=SYSTEM_MISSING), \
+                patch.object(tracker, "send_mail") as sent:
+            with self.assertRaises(ValueError) as caught:
+                tracker.send_manual_mail(self.db, check, rows, ["other@rdc.in"], [], "Tracker for you")
+        self.assertIn("system email", str(caught.exception))
+        sent.assert_not_called()
 
     def test_a_scheduled_mail_still_counts_as_the_days_mail(self):
         check, rows = tracker_routes._latest_complete_check(self.db)

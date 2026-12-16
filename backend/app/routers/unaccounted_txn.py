@@ -524,11 +524,11 @@ _previous_quarter_start = cutoff_month.previous_quarter_start
 
 def erp_window(kind: str, today: date) -> dict[str, date]:
     """What a report reads from the ERP. Nothing is chosen. Unaccounted Transactions and the Uninvoiced Expense PO
-    are as on today. Pending MRN holds every receipt created up to today, but an invoice clears a receipt only if it
-    was booked by the last day of last month (an invoice booked this month does not): ``as_of`` is that booking day
-    and ``to`` the last receipt day. ``from`` is how far back the ERP is read (the start of the calendar quarter
-    before the quarter of ``as_of``). The PO program takes its To date at 00:00, so it is given tomorrow to include
-    everything created up to the end of today."""
+    are as on today. Pending MRN is the ERP program run with today as its End Date, with the current month then
+    unticked: ``to`` is that End Date (a receipt booked up to today, this month included, is not pending) and
+    ``as_of`` the last day of last month, the last receipt day the report keeps. ``from`` is how far back the ERP is
+    read (the start of the calendar quarter before the quarter of ``as_of``). The PO program takes its To date at
+    00:00, so it is given tomorrow to include everything created up to the end of today."""
     as_of = today.replace(day=1) - timedelta(days=1) if kind == "mrn" else today
     return {
         "from": _previous_quarter_start(as_of),
@@ -633,8 +633,11 @@ def erp_fetch_start(body: ErpFetchBody, user=Depends(get_current_user)):
             detail="The ERP connection is not set up on this server. Upload the export file instead.",
         )
     window = erp_window(body.kind, now_ist().date())
-    job_id = submit_job(_job_erp_fetch, body.kind, window["from"].isoformat(), window["to"].isoformat(), [],
-                        window["as_of"].isoformat() if body.kind == "mrn" else None, owner_id=user.id)
+    # Pending MRN: receipts stop at the end of last month, bookings are counted up to today
+    last, booked_until = ((window["as_of"], window["to"].isoformat()) if body.kind == "mrn"
+                          else (window["to"], None))
+    job_id = submit_job(_job_erp_fetch, body.kind, window["from"].isoformat(), last.isoformat(), [],
+                        booked_until, owner_id=user.id)
     return {"job_id": job_id}
 
 
@@ -1048,6 +1051,19 @@ def mail_log(limit: int = Query(10, ge=1, le=100), offset: int = Query(0, ge=0),
     return send_history.view(db, "unaccounted", limit, offset)
 
 
+def _mail_sender(user_id: int) -> dict:
+    """Who the Unaccounted mail goes from: always the system email (no-reply@rdc.in), whoever sends it - never a
+    person's own email. {email, app_password, signature, configured, problem}."""
+    from app.database import SessionLocal
+    from app.services import scheduled_report_mail as mail
+
+    db = SessionLocal()
+    try:
+        return mail.resolve_manual_sender(db, "system", user_id)
+    finally:
+        db.close()
+
+
 @router.get("/mail/defaults")
 def get_mail_defaults(db: Session = Depends(get_db)):
     """Return the desktop mailer's original editable starting values.
@@ -1150,11 +1166,11 @@ def _job_mail_send(
             "log": log_q.messages,
         }
 
-    settings = mailer_shared.get_email_settings(user_id)
+    settings = _mail_sender(user_id)
     if not settings.get("configured"):
         return {
             "status": "email_not_configured",
-            "message": "You haven't set up your email sender yet — go to Settings.",
+            "message": settings.get("problem") or "The system email is not set up yet.",
             "unmapped_sites": unmapped_all,
             "output_paths": {"unaccounted": ua_out, "mrn": mrn_out, "po": po_out},
             "log": log_q.messages,
@@ -1264,11 +1280,11 @@ def mail_confirm_send(
             detail="This job isn't a ready-to-send preview. Generate the preview again.",
         )
 
-    settings = mailer_shared.get_email_settings(user.id)
+    settings = _mail_sender(user.id)
     if not settings.get("configured"):
         raise HTTPException(
             status_code=400,
-            detail="You haven't set up your email sender yet — go to Settings.",
+            detail=settings.get("problem") or "The system email is not set up yet.",
         )
 
     claim_state, _ = claim_job_action(
@@ -1373,19 +1389,18 @@ async def mail_send(
     to POST /mail/confirm-send (with this job's id) is what actually
     dispatches it. Nothing about this endpoint can send an email on its own.
 
-    Credentials come from the logged-in user's OWN Settings row
-    (mailer_shared.get_email_settings(user.id)) — each user sends from their
-    own configured Gmail identity, never a shared one. If that identity
-    isn't configured yet, this fails fast with a clear message instead of
+    The mail always goes from the system email (no-reply@rdc.in), never a
+    person's own address. If that identity isn't configured yet, this fails fast with a clear message instead of
     running the (potentially slow) report generation first. If any report
     has unmapped Supplier Sites and force_send is not set, the job stops
     before building the preview and returns the unmapped sites so the
     frontend can run the same fix-up flow as /mappings/fix, then resubmit
     with force_send=true."""
-    if not mailer_shared.get_email_settings(user.id).get("configured"):
+    sender = _mail_sender(user.id)
+    if not sender.get("configured"):
         raise HTTPException(
             status_code=400,
-            detail="You haven't set up your email sender yet — go to Settings.",
+            detail=sender.get("problem") or "The system email is not set up yet.",
         )
 
     if not any((include_ua, include_mrn, include_po)):

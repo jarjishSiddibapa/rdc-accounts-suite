@@ -46,7 +46,6 @@ export function SettingsPanel({
   const [saved, setSaved] = useState<Settings | null>(null)
   const [draft, setDraft] = useState<Settings | null>(null)
   const [password, setPassword] = useState('')
-  const [senderPassword, setSenderPassword] = useState('')
   const [mailTo, setMailTo] = useState('')
   const [mailCc, setMailCc] = useState('')
   const [busy, setBusy] = useState<'save' | 'test' | 'session' | null>(null)
@@ -54,14 +53,13 @@ export function SettingsPanel({
   const [saveMessage, setSaveMessage] = useState<FlashMessage>(null)
   const [testMessage, setTestMessage] = useState<FlashMessage>(null)
   const [signInMessage, setSignInMessage] = useState<FlashMessage>(null)
-  const [senderMessage, setSenderMessage] = useState<FlashMessage>(null)
   // Saved passwords filled in by the eye icon: they are not changes, and the DMS one is not sent back
   // (that would needlessly reset the saved browser session).
-  const revealed = useRef({ password: '', sender: '' })
+  const revealed = useRef({ password: '' })
 
   const apply = useCallback((next: Settings) => {
-    revealed.current = { password: '', sender: '' }
-    setSaved(next); setDraft(next); setPassword(''); setSenderPassword('')
+    revealed.current = { password: '' }
+    setSaved(next); setDraft(next); setPassword('')
     setMailTo(recipientText(next.mail_to)); setMailCc(recipientText(next.mail_cc))
   }, [])
 
@@ -86,7 +84,6 @@ export function SettingsPanel({
     || mailTo !== recipientText(saved!.mail_to)
     || mailCc !== recipientText(saved!.mail_cc)
     || (password !== '' && password !== revealed.current.password)
-    || (senderPassword !== '' && senderPassword !== revealed.current.sender)
   )
 
   useEffect(() => { onDirtyChange(dirty) }, [dirty, onDirtyChange])
@@ -103,17 +100,14 @@ export function SettingsPanel({
 
   const change = (values: Partial<Settings>) => { setDraft({ ...draft, ...values }); setSaveMessage(null) }
 
-  async function reveal(name: 'password' | 'sender_app_password') {
-    const portal = name === 'password'
-    if (!(portal ? saved!.password_configured : saved!.sender_app_password_configured)) return
-    if (portal ? password : senderPassword) return
-    const report = portal ? setSignInMessage : setSenderMessage
+  async function reveal(name: 'password') {
+    if (!saved!.password_configured) return
+    if (password) return
     try {
       const data = await get<{ value: string }>(`${BASE}/settings/secret/${name}`)
-      if (portal) { revealed.current.password = data.value; setPassword(data.value) }
-      else { revealed.current.sender = data.value; setSenderPassword(data.value) }
-      report(null)
-    } catch (error) { report(failure(error)) }
+      revealed.current.password = data.value; setPassword(data.value)
+      setSignInMessage(null)
+    } catch (error) { setSignInMessage(failure(error)) }
   }
 
   async function save() {
@@ -122,8 +116,6 @@ export function SettingsPanel({
       const next = await put<Settings>(`${BASE}/settings`, {
         ...draft,
         password: password && password !== revealed.current.password ? password : null,
-        sender_email: draft!.sender_email.trim() || null,
-        sender_app_password: senderPassword || null,
         mail_to: recipients(mailTo),
         mail_cc: recipients(mailCc),
       })
@@ -186,12 +178,10 @@ export function SettingsPanel({
           <div className="grid gap-4 lg:grid-cols-2">
             <Field label="Send time (IST)"><input type="time" className="field-control" value={draft.scheduled_email_time} onChange={(event) => change({ scheduled_email_time: event.target.value })} /></Field>
             <div className="hidden lg:block" />
-            <Field label="Sender email"><input type="email" autoComplete="off" className="field-control" value={draft.sender_email} onChange={(event) => change({ sender_email: event.target.value })} /></Field>
-            <Field label="Sender app password" hint={saved.sender_app_password_configured ? 'Saved. Leave blank to keep it, or use the eye to view it.' : 'Needed to send mail.'}><PasswordInput autoComplete="new-password" value={senderPassword} onChange={(event) => { setSenderPassword(event.target.value); setSaveMessage(null) }} onReveal={() => reveal('sender_app_password')} placeholder={saved.sender_app_password_configured ? '••••••••' : 'Enter app password'} /></Field>
+            <Field label="Sent from" hint="Every tracker mail goes from the system email. An administrator sets it up under Email administration."><input type="text" readOnly className="field-control" value={saved.sender_email ? `System email (${saved.sender_email})` : 'System email (not set up)'} /></Field>
             <Field label="To" hint="One address per line, or separated by commas."><textarea className="field-control min-h-28" value={mailTo} onChange={(event) => { setMailTo(event.target.value); setSaveMessage(null) }} /></Field>
             <Field label="Cc"><textarea className="field-control min-h-28" value={mailCc} onChange={(event) => { setMailCc(event.target.value); setSaveMessage(null) }} /></Field>
           </div>
-          <Flash message={senderMessage} />
           <details className="group">
             <Summary>Mail wording and test mail</Summary>
             <div className="mt-3 flex flex-col gap-4">

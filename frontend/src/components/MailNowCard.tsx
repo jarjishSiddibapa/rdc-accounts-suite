@@ -107,7 +107,7 @@ export function MailNowCard({
             {' '}Use the check button above first if you need today’s numbers.
           </p>
           {!defaults.sender_configured && (
-            <ErrorBanner>The sender email is not set up yet, so nothing can be sent. Ask an administrator to set it up.</ErrorBanner>
+            <ErrorBanner>The system email is not set up yet, so nothing can be sent. Ask an administrator to set it up under Email administration.</ErrorBanner>
           )}
           <label className="flex flex-col gap-1.5">
             <span className="text-sm font-medium text-ink-dim">To</span>

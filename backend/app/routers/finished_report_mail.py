@@ -74,13 +74,22 @@ def message_html(message: str, signature: str = "") -> str:
     return html_body
 
 
-def make_finished_report_mail_router(app_key: str, label: str) -> APIRouter:
+def make_finished_report_mail_router(app_key: str, label: str, from_system: bool = False) -> APIRouter:
+    """``from_system``: the mail always goes from the system email (no-reply@rdc.in), whoever is signed in, instead of
+    from the person's own email (Settings)."""
     router = APIRouter(prefix="/email")
+
+    def sender_of(db: Session, user) -> dict:
+        """{email, app_password, signature, configured, problem} of whoever this mail is sent from."""
+        if from_system:
+            return mail.resolve_manual_sender(db, "system", user.id)
+        own = mailer_shared.get_email_settings(user.id)
+        return {**own, "problem": None if own["configured"] else _NOT_CONFIGURED}
 
     @router.get("/defaults")
     def get_defaults(db: Session = Depends(get_db), user=Depends(get_current_user)):
         recipients = mailer_shared.get_prefill_recipients(db, app_key)
-        sender = mailer_shared.get_email_settings(user.id)
+        sender = sender_of(db, user)
         return {
             "to": recipients["to"],
             "cc": recipients["cc"],
@@ -88,14 +97,16 @@ def make_finished_report_mail_router(app_key: str, label: str) -> APIRouter:
             "message": f"Dear Team,\n\nPlease find attached the {label}.",
             "sender_configured": sender["configured"],
             "sender_email": sender["email"],
+            "sender_fixed": from_system,
+            "sender_problem": sender.get("problem"),
         }
 
     @router.post("/send")
-    def send(body: SendBody, user=Depends(get_current_user)):
+    def send(body: SendBody, user=Depends(get_current_user), db: Session = Depends(get_db)):
         auth_limiter.enforce(f"email-report:{app_key}:{user.id}", limit=30, window_seconds=10 * 60)
-        sender = mailer_shared.get_email_settings(user.id)
+        sender = sender_of(db, user)
         if not sender["configured"]:
-            raise HTTPException(status_code=400, detail=_NOT_CONFIGURED)
+            raise HTTPException(status_code=400, detail=sender.get("problem") or _NOT_CONFIGURED)
         if not _REQUEST_ID.match(body.request_id):
             raise HTTPException(status_code=400, detail="Invalid request.")
         try:
@@ -175,7 +186,9 @@ def make_finished_report_mail_router(app_key: str, label: str) -> APIRouter:
         except Exception as exc:  # noqa: BLE001 - reported to the person, logged, then re-raised as HTTP
             finish_job_action(body.job_id, owner_id=user.id, action=f"email-{body.request_id}", succeeded=False)
             if isinstance(exc, smtplib.SMTPAuthenticationError):
-                problem = "Gmail rejected your sender email or app password. Check them in Settings."
+                problem = ("Gmail rejected the system email's app password. Ask an administrator to check it under "
+                           "Email administration." if from_system else
+                           "Gmail rejected your sender email or app password. Check them in Settings.")
             else:
                 problem = f"The mail could not be sent: {str(exc)[:300]}"
             mail.record_manual_send(app_key, user.email, started, "failed", problem, recipients, [], detail_log)

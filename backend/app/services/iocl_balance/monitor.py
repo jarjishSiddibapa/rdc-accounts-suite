@@ -724,35 +724,39 @@ def _add_threshold_notifications(
     )
 
 
-def _send_from_configured_sender(
-    sender_email: str | None,
-    sender_app_password_encrypted: str | None,
+def system_sender(db: Session) -> dict:
+    """The IOCL balance mail always goes from the system email (no-reply@rdc.in): {configured, email,
+    app_password, problem}."""
+    from app.services import scheduled_report_mail as mail    # imported here: that module is heavy
+
+    return mail.resolve_sender(db, None)
+
+
+def _send_from_system_email(
+    sender: dict,
     to_emails: list[str],
     cc_emails: list[str],
     subject: str,
     body: str,
 ) -> tuple[bool, str]:
-    """Send only from the dedicated admin-owned IOCL sender.
-
-    The encrypted password is loaded from the singleton settings row at send
-    time, never placed in the durable job payload or notification history.
-    """
-    if not sender_email or not sender_app_password_encrypted:
-        return False, "The IOCL sender email and app password are not configured."
+    """Send from the system email (``system_sender``). The password is read at send time, never placed in the
+    durable job payload or notification history."""
+    if not sender.get("configured"):
+        return False, sender.get("problem") or "The system email is not set up yet."
 
     from app.services.mailer_shared import send_mail
 
     try:
         send_mail(
-            from_email=sender_email,
-            app_password=security.decrypt(sender_app_password_encrypted),
+            from_email=sender["email"],
+            app_password=sender["app_password"],
             to_addresses=to_emails,
             cc_addresses=cc_emails,
             subject=subject,
             html_body=body.replace("\n", "<br>"),
             attachments=[],
         )
-        return True, f"Sent from {sender_email}"
+        return True, f"Sent from {sender['email']}"
     except Exception as exc:  # noqa: BLE001 - report as a soft send failure
         return False, str(exc)
 
@@ -774,9 +778,8 @@ def _deliver_notification(notification_id: int) -> dict:
         db.commit()
 
         settings = get_or_create_settings(db)
-        ok, message = _send_from_configured_sender(
-            settings.sender_email,
-            settings.sender_app_password_encrypted,
+        ok, message = _send_from_system_email(
+            system_sender(db),
             to_emails,
             cc_emails,
             row.subject,
@@ -825,8 +828,9 @@ def manual_mail_defaults(db: Session) -> dict:
 
     settings = get_or_create_settings(db)
     base = {
-        "sender_email": settings.sender_email or "",
-        "sender_configured": bool(settings.sender_email and settings.sender_app_password_encrypted),
+        "sender_email": system_sender(db)["email"] or "",
+        "sender_configured": system_sender(db)["configured"],
+        "sender_fixed": True,
         "to": parse_recipients(settings.daily_to),
         "cc": parse_recipients(settings.daily_cc),
     }
@@ -854,8 +858,9 @@ def send_manual_mail(db: Session, to: list[str], cc: list[str], subject: str) ->
     if not subject or len(subject) > MANUAL_SUBJECT_MAX or "\n" in subject or "\r" in subject:
         raise ValueError("The subject must be one line of 1 to 300 characters")
     settings = get_or_create_settings(db)
-    if not (settings.sender_email and settings.sender_app_password_encrypted):
-        raise ValueError("The IOCL sender email and app password are not configured")
+    sender = system_sender(db)
+    if not sender["configured"]:
+        raise ValueError(sender["problem"] or "The system email is not set up yet.")
     check = _latest_successful_check(db)
     if check is None:
         raise ValueError("No balance has been read from the portal yet. Use Check balance now first.")

@@ -58,9 +58,19 @@ def data_window(cutoff: str, erp_from: date | None, today: date) -> tuple[date, 
     return first, periods
 
 
-def wording(reports: list[str], month: str, today: date) -> dict[str, str]:
-    """The placeholder values of the subject and the mail text for the reports that are in the mail."""
-    lines = [f"{_LIST_NAMES[key]} till {month}" for key in reports]
+def mrn_window(cutoff: str, erp_from: date | None, today: date) -> tuple[date, date]:
+    """``(the first, the last receipt day)`` of Pending MRN. Its current month is never in the report, so the last day
+    is the end of last month, or of the cut-off month if that is earlier. Bookings are counted up to today."""
+    year, month = int(cutoff[:4]), int(cutoff[5:])
+    month_end = date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+    last = min(month_end, today.replace(day=1) - timedelta(days=1))
+    return erp_from or cutoff_month.previous_quarter_start(last), last
+
+
+def wording(reports: list[str], month: str, today: date, mrn_month: str | None = None) -> dict[str, str]:
+    """The placeholder values of the subject and the mail text for the reports that are in the mail. Pending MRN can
+    end a month before the others (``mrn_month``)."""
+    lines = [f"{_LIST_NAMES[key]} till {mrn_month if key == MRN and mrn_month else month}" for key in reports]
     if len(lines) > 1:
         lines = [f"{number}. {line}" for number, line in enumerate(lines, 1)]
     return {
@@ -78,7 +88,7 @@ class _Log(list):
 
 
 def _fetch(selected, first: date, periods: list[str], today: date, organization: str | None, work_dir: Path,
-           progress_cb, cancel_event) -> dict[str, list[Path]]:
+           progress_cb, cancel_event, mrn_days: tuple[date, date]) -> dict[str, list[Path]]:
     """The export files of the chosen reports, straight from the ERP. A report with no rows has no file."""
     files: dict[str, list[Path]] = {}
 
@@ -99,7 +109,7 @@ def _fetch(selected, first: date, periods: list[str], today: date, organization:
                     save(UA, f"ERP Unaccounted {period}.xls", erp_fetch.UNACCOUNTED_HEADERS, rows, period)
         if MRN in selected:
             step(0.3, "Reading Pending MRN from the ERP...")
-            rows = erp_fetch.fetch_mrn(first, today, cancel_event)
+            rows = erp_fetch.fetch_mrn(*mrn_days, cancel_event, booked_until=today)
             if rows:
                 save(MRN, "ERP Pending MRN.xls", erp_fetch.MRN_HEADERS, rows)
         if PO in selected:
@@ -119,15 +129,17 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
     month = cutoff_month.label(cutoff)
     organization = snapshot.get("po_organization")
     first, periods = data_window(cutoff, snapshot.get("erp_from"), today)
+    mrn_days = mrn_window(cutoff, snapshot.get("erp_from"), today)
+    mrn_month = cutoff_month.label(f"{mrn_days[1]:%Y-%m}")
 
     work_dir = SCRATCH_DIR / f"mail-unacc-{uuid.uuid4().hex}"
     work_dir.mkdir(parents=True, exist_ok=True)
-    payload = mail.MailPayload(values=wording(selected, month, today), cleanup=[str(work_dir)])
+    payload = mail.MailPayload(values=wording(selected, month, today, mrn_month), cleanup=[str(work_dir)])
     payload.detail = {"cutoff_month": month, "data_from": first.isoformat(), "reports": selected}
     if organization and PO in selected:
         payload.detail["po_organization"] = organization
 
-    files = _fetch(selected, first, periods, today, organization, work_dir, progress_cb, cancel_event)
+    files = _fetch(selected, first, periods, today, organization, work_dir, progress_cb, cancel_event, mrn_days)
 
     # a month report that has rows only after the cut-off month has nothing to show
     for key, detect in ((MRN, processing.detect_mrn_periods), (PO, processing.detect_po_periods)):
@@ -137,11 +149,12 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
                 del files[key]
 
     included = [key for key in selected if key in files]
-    nothing = [f"{LABELS[key]}: nothing up to {month}." for key in selected if key not in files]
+    nothing = [f"{LABELS[key]}: nothing up to {mrn_month if key == MRN else month}."
+               for key in selected if key not in files]
     if not included:
         payload.hold_reason = f"Nothing to send: the ERP has no rows up to {month} for the chosen reports."
         return payload
-    payload.values = wording(included, month, today)
+    payload.values = wording(included, month, today, mrn_month)
     payload.notes = nothing
 
     if progress_cb:
@@ -160,7 +173,7 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
             mrn_path=str(files[MRN][0]) if MRN in files else None,
             po_path=str(files[PO][0]) if PO in files else None,
             keywords=keywords, fuzzy_threshold=threshold,
-            month_ua=month, month_mrn=month, month_po=month, cutoff=cutoff,
+            month_ua=month, month_mrn=mrn_month, month_po=month, cutoff=cutoff,
         )
     except ValueError as exc:
         raise JobUserError(str(exc)) from exc

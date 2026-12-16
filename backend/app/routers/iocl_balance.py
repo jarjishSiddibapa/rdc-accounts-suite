@@ -99,9 +99,20 @@ def _visible_job(job: dict, *, reveal_errors: bool) -> dict:
     return {**job, "error": PUBLIC_ISSUE_MESSAGE}
 
 
+def _system_sender() -> dict:
+    """The system email (no-reply@rdc.in) every IOCL balance mail goes from: {configured, email, problem, ...}."""
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        return monitor.system_sender(db)
+    finally:
+        db.close()
+
+
 def _status_dict(row: IoclBalanceSettings, *, reveal_errors: bool) -> dict:
     portal_configured = bool(row.username and row.password_encrypted)
-    sender_configured = bool(row.sender_email and row.sender_app_password_encrypted)
+    sender_configured = bool(_system_sender()["configured"])
     return {
         "enabled": row.enabled,
         "portal_configured": portal_configured,
@@ -120,8 +131,9 @@ def _settings_dict(row: IoclBalanceSettings) -> dict:
     return {
         **_status_dict(row, reveal_errors=True),
         "version": row.version,
-        "sender_email": row.sender_email or "",
-        "sender_app_password_configured": bool(row.sender_app_password_encrypted),
+        "sender_email": _system_sender()["email"] or "",
+        "sender_app_password_configured": bool(_system_sender()["configured"]),
+        "sender_fixed": True,
         "login_url": row.login_url,
         "username": row.username or "",
         "password_configured": bool(row.password_encrypted),
@@ -189,18 +201,12 @@ def put_settings(
         )
     if body.enabled and (not body.username or (not body.password and not row.password_encrypted)):
         raise HTTPException(status_code=400, detail="Username and password are required before enabling monitoring")
-    sender_email = str(body.sender_email).strip().lower() if body.sender_email else ""
-    sender_identity_changed = (row.sender_email or "").lower() != sender_email
-    sender_password_configured = bool(
-        body.sender_app_password
-        or (not sender_identity_changed and row.sender_app_password_encrypted)
-    )
-    if body.enabled and (body.daily_email_enabled or body.alerts_enabled) and not (
-        sender_email and sender_password_configured
-    ):
+    # the mail always goes from the system email, so there is no sender of its own to set up here
+    system = _system_sender()
+    if body.enabled and (body.daily_email_enabled or body.alerts_enabled) and not system["configured"]:
         raise HTTPException(
             status_code=400,
-            detail="Configure the IOCL sender email and app password before enabling email automation",
+            detail=system["problem"] or "The system email is not set up yet. Ask an administrator to configure it.",
         )
     if body.enabled and body.daily_email_enabled and not body.daily_to:
         raise HTTPException(status_code=400, detail="At least one morning-mail To recipient is required")
@@ -216,15 +222,6 @@ def put_settings(
 
     session_identity_changed = row.username != body.username or row.login_url != body.login_url
     row.enabled = body.enabled
-    row.sender_email = sender_email or None
-    if body.sender_app_password:
-        row.sender_app_password_encrypted = security.encrypt(
-            body.sender_app_password.get_secret_value()
-        )
-    elif sender_identity_changed:
-        # An app password belongs to the sender account. Never retain one
-        # silently after the administrator changes the sender address.
-        row.sender_app_password_encrypted = None
     row.sender_user_id = None
     row.login_url = body.login_url
     row.username = body.username or None
@@ -281,10 +278,11 @@ def send_test_mail(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     settings = monitor.get_or_create_settings(db)
-    if not settings.sender_email or not settings.sender_app_password_encrypted:
+    sender = monitor.system_sender(db)
+    if not sender["configured"]:
         raise HTTPException(
             status_code=400,
-            detail="Configure the IOCL sender email and app password before sending a test mail",
+            detail=sender["problem"] or "The system email is not set up yet. Ask an administrator to configure it.",
         )
 
     sample_balance = Decimal(str(settings.last_balance)) if settings.last_balance is not None else Decimal("1245620.60")
@@ -293,8 +291,8 @@ def send_test_mail(
 
     try:
         send_mail(
-            from_email=settings.sender_email,
-            app_password=security.decrypt(settings.sender_app_password_encrypted),
+            from_email=sender["email"],
+            app_password=sender["app_password"],
             to_addresses=[current_user.email],
             cc_addresses=[],
             subject=f"[Test] {subject}",
@@ -327,7 +325,7 @@ class SendMailBody(BaseModel):
 @router.post("/mail/send")
 def send_mail_now(body: SendMailBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Send the latest balance to the people given (the saved morning-mail list is only the starting point),
-    from the IOCL sender. Open to everyone with this application, like Check balance now."""
+    from the system email. Open to everyone with this application, like Check balance now."""
     auth_limiter.enforce(f"iocl-mail:{user.id}", limit=20, window_seconds=10 * 60)
     try:
         result = monitor.send_manual_mail(db, list(body.to), [c for c in body.cc if c not in body.to], body.subject)

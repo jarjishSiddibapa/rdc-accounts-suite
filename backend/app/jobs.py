@@ -61,6 +61,7 @@ _ALLOWED_TASKS = frozenset(
         "app.services.iocl_balance.monitor:run_check_job",
         "app.services.invoice_booking_tracker.monitor:run_check_job",
         "app.routers.gst_invoice_adder:_job_enrich",
+        "app.routers.rdc_payables:_job_erp_fetch",
         "app.routers.rdc_payables:_run_process_job",
         "app.routers.trial_balance:_run_process_job_from_stash",
         "app.routers.unaccounted_txn:_job_erp_fetch",

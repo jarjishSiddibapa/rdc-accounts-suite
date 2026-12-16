@@ -264,5 +264,72 @@ class AccessTests(unittest.TestCase):
             self.assertIn(key, permissions.APP_KEYS)
 
 
+class FromSystemEmailTests(unittest.TestCase):
+    """An application made with from_system=True (Loans & Advance) always mails from the system email."""
+
+    SYSTEM = {"configured": True, "email": "no-reply@rdc.in", "app_password": "sys-pw", "signature": "", "problem": None}
+
+    def setUp(self):
+        self.router = frm.make_finished_report_mail_router("rdc-payables", "Loans & Advance Report", from_system=True)
+        self.send = _endpoint(self.router, "/email/send")
+        self.defaults = _endpoint(self.router, "/email/defaults")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.report = Path(self.tmp.name) / "9f8e7d_report.xlsx"
+        self.report.write_bytes(b"workbook bytes")
+        for patcher in (patch.object(frm, "SCRATCH_DIR", Path(self.tmp.name)), patch.object(frm.auth_limiter, "enforce")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _body(self):
+        return frm.SendBody(job_id="job-1", request_id="abcdef12-3456", to=["a@rdc.in"], cc=[],
+                            subject="Loans", message="Please find attached.")
+
+    def test_it_goes_from_the_system_email_not_the_persons_own(self):
+        job = {"status": "done", "result": {"output_path": str(self.report), "download_filename": "L.xlsx"}}
+        with patch.object(frm, "get_job", return_value=job), \
+                patch.object(frm.mail, "resolve_manual_sender", return_value=self.SYSTEM) as resolved, \
+                patch.object(frm.mailer_shared, "get_email_settings", return_value=SENDER) as own, \
+                patch.object(frm, "claim_job_action", return_value=("claimed", None)), \
+                patch.object(frm, "finish_job_action"), \
+                patch.object(frm.mailer_shared, "send_mail") as sent, \
+                patch.object(frm.mail, "record_manual_send"), \
+                patch.object(frm.mailer_shared, "remember_recipients"):
+            result = self.send(self._body(), USER, db=object())
+
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(resolved.call_args.args[1], "system")
+        own.assert_not_called()
+        self.assertEqual(sent.call_args.kwargs["from_email"], "no-reply@rdc.in")
+        self.assertEqual(sent.call_args.kwargs["app_password"], "sys-pw")
+
+    def test_nothing_is_sent_when_the_system_email_is_not_set_up(self):
+        missing = {"configured": False, "email": None, "app_password": None, "signature": "",
+                   "problem": "The system email is not set up yet."}
+        with patch.object(frm.mail, "resolve_manual_sender", return_value=missing), \
+                patch.object(frm.mailer_shared, "send_mail") as sent:
+            with self.assertRaises(HTTPException) as ctx:
+                self.send(self._body(), USER, db=object())
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("system email", ctx.exception.detail)
+        sent.assert_not_called()
+
+    def test_the_form_is_told_the_sender_is_fixed(self):
+        with patch.object(frm.mail, "resolve_manual_sender", return_value=self.SYSTEM), \
+                patch.object(frm.mailer_shared, "get_prefill_recipients", return_value={"to": [], "cc": []}):
+            result = self.defaults(db=object(), user=USER)
+        self.assertTrue(result["sender_fixed"])
+        self.assertEqual(result["sender_email"], "no-reply@rdc.in")
+        self.assertTrue(result["sender_configured"])
+
+    def test_an_ordinary_application_still_sends_from_the_persons_own_email(self):
+        router = frm.make_finished_report_mail_router("trial-balance", "Trial Balance")
+        with patch.object(frm.mailer_shared, "get_prefill_recipients", return_value={"to": [], "cc": []}), \
+                patch.object(frm.mailer_shared, "get_email_settings", return_value=SENDER):
+            result = _endpoint(router, "/email/defaults")(db=object(), user=USER)
+        self.assertFalse(result["sender_fixed"])
+        self.assertEqual(result["sender_email"], "me@rdc.in")
+
+
 if __name__ == "__main__":
     unittest.main()

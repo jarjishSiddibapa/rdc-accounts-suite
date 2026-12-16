@@ -7,13 +7,13 @@ import { ProgressPanel, type JobState, type JobStatus } from '@/components/Progr
 import { ApiError, apiUrl, get, post } from '@/lib/api'
 import { formatIndianDate, formatIndianNumber } from '@/lib/regional'
 
-export type ErpKind = 'unaccounted' | 'mrn' | 'po'
+export type ErpKind = 'unaccounted' | 'mrn' | 'po' | 'payables'
 
 /** What the server reads from the ERP for one report: nothing is chosen, the server works the dates out. */
 export interface ErpWindow {
-  /** How far back the ERP is read, "YYYY-MM-DD". */
-  from: string
-  /** The day the report is of (for Pending MRN: the last day an invoice may be booked on to clear a receipt). */
+  /** How far back the ERP is read, "YYYY-MM-DD"; not sent for a report that is of everything still open. */
+  from?: string
+  /** The day the report is of (for Pending MRN: the last receipt day it keeps; `to` is up to when bookings count). */
   as_of: string
   /** The last day the server reads up to (the PO program is given the day after). */
   to: string
@@ -38,6 +38,7 @@ const LABELS: Record<ErpKind, string> = {
   unaccounted: 'Unaccounted Transactions',
   mrn: 'Pending MRN',
   po: 'Uninvoiced Expense PO',
+  payables: 'RDC Payables Ageing',
 }
 
 /** What the server can fetch from the ERP; null when it cannot, and the page then works by upload only. */
@@ -179,16 +180,23 @@ export function ErpSource({
           <li key={kind}>
             <span className="font-medium text-ink">{LABELS[kind]}: </span>
             {kind === 'mrn'
-              ? `every receipt created up to today, ${formatIndianDate(options.windows[kind].to)}; an invoice clears it only if booked by the last day of last month, ${formatIndianDate(options.windows[kind].as_of)}`
+              ? `receipts up to the last day of last month, ${formatIndianDate(options.windows[kind].as_of)}, that are not booked as on today, ${formatIndianDate(options.windows[kind].to)}`
               : `as on today, ${formatIndianDate(options.windows[kind].as_of)}`}
             {kind === 'po' && ', every organization'}
+            {kind === 'payables' && ', every vendor and every open bill'}
           </li>
         ))}
       </ul>
       <p className="text-xs text-ink-faint">
-        The dates are fixed; there is nothing to choose. The ERP is read back to the first day of the quarter before the
-        one the report is of.
-        {kinds.includes('unaccounted') && ` ${REPORTING_LEVEL}`}
+        {kinds.includes('payables') ? (
+          'This takes several minutes; keep the page open. The GL cutoff month below still applies.'
+        ) : (
+          <>
+            The dates are fixed; there is nothing to choose. The ERP is read back to the first day of the quarter before
+            the one the report is of.
+            {kinds.includes('unaccounted') && ` ${REPORTING_LEVEL}`}
+          </>
+        )}
       </p>
 
       <div className="flex justify-stretch sm:justify-end">

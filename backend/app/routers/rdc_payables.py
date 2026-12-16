@@ -19,12 +19,15 @@ processor.py / mapping_store.py) onto the shared FastAPI backend:
 """
 
 import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+import oracledb
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -32,13 +35,12 @@ from sqlalchemy.orm import Session
 from app.auth import get_current_user
 from app.config import SCRATCH_DIR
 from app.database import SessionLocal, get_db
-from app.jobs import cancel_job, get_job, submit_job
+from app.jobs import JobUserError, cancel_job, get_job, submit_job
 from app.models import User
 from app.permissions import require_app_access
 from app.routers.finished_report_mail import make_finished_report_mail_router
 from app.regional import format_indian_number, now_ist
-from app.services import supplier_region
-from app.services.rdc_payables import mapping_store, processor
+from app.services.rdc_payables import erp_fetch, mapping_store, processor
 from app.uploads import save_upload
 
 router = APIRouter(
@@ -46,7 +48,7 @@ router = APIRouter(
     dependencies=[Depends(require_app_access("rdc-payables"))],
 )
 
-router.include_router(make_finished_report_mail_router("rdc-payables", "Loans & Advance, IOCL, TDS Report"))
+router.include_router(make_finished_report_mail_router("rdc-payables", "Loans & Advance, IOCL, TDS Report", from_system=True))
 
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _REPORT_FILENAME_PREFIX = "Loans and Advance, IOCL, TDS, Other"
@@ -182,11 +184,6 @@ def _run_process_job(input_path: str, output_path: str,
             progress_cb(0.40, "Applying filters and mappings...")
         cutoff_label = datetime(cutoff_year, cutoff_month, 1).strftime("%b-%Y")
         add_log("INFO", f"Including GL data through: {cutoff_label}")
-        erp_log: list = []
-        supplier_regions = supplier_region.fetch_for_job(erp_log)
-        for level, text in erp_log:
-            add_log({"ok": "OK", "warn": "WARN"}.get(level, "INFO"), text)
-        region_stats: dict = {}
         df, reporting_ref_date = processor.process_report(
             columns, rows, cutoff_year, cutoff_month, mapping,
             loc_code_map=loc_code_map,
@@ -194,16 +191,7 @@ def _run_process_job(input_path: str, output_path: str,
             invoice_overrides=invoice_overrides,
             region_incharge_map=region_incharge_map,
             txn_type_overrides=txn_type_overrides,
-            supplier_regions=supplier_regions,
-            region_stats=region_stats,
         )
-        if supplier_regions:
-            add_log("INFO", f"Region from the vendor's ERP region for {region_stats.get('from_erp', 0):,} rows "
-                             f"({region_stats.get('changed', 0):,} of them different from the site mapping); "
-                             "the rest from the Vendor Site Code mapping")
-            if region_stats.get("no_incharge"):
-                add_log("WARN", "No Accounts Incharge on file for: " + ", ".join(region_stats["no_incharge"]))
-
         add_log("OK", f"Output rows: {format_indian_number(len(df))}")
         if reporting_ref_date:
             add_log(
@@ -331,6 +319,76 @@ async def submit_process(
         owner_id=user.id,
     )
     return {"job_id": job_id}
+
+
+# -- the report read from the ERP ------------------------------------------------------------------------------
+# A fetch writes a file in the same shape as the ERP report's own export. The browser then hands it to /process
+# like a chosen file, so a report built from a fetch is processed exactly as an uploaded one.
+
+
+@router.get("/erp/options")
+def erp_options():
+    today = now_ist().date().isoformat()
+    return {"available": erp_fetch.configured(), "windows": {"payables": {"as_of": today, "to": today}}}
+
+
+def _job_erp_fetch(as_of: str, progress_cb=None, cancel_event=None) -> dict:
+    day = datetime.strptime(as_of, "%Y-%m-%d").date()
+
+    def step(fraction: float, phase: str) -> None:
+        if progress_cb:
+            progress_cb(fraction, phase)
+
+    def on_slice(done: int, total: int) -> None:
+        step(0.02 + 0.88 * done / total, f"Reading the payables from the ERP... {done} of {total} parts")
+
+    step(0.02, "Reading the payables from the ERP...")
+    try:
+        names, rows = erp_fetch.fetch(day, cancel_event, progress_cb=on_slice)
+    except oracledb.Error as exc:
+        raise JobUserError(
+            f"Could not reach the ERP ({str(exc).splitlines()[0]}). Try again, or upload the export file instead."
+        ) from exc
+    if not rows:
+        raise JobUserError(f"The ERP has no open supplier bills as on {day:%d-%b-%Y}.")
+    step(0.92, f"Saving {len(rows):,} rows...")
+    name = f"ERP Payables Ageing as on {day:%d-%b-%y}.xls"
+    path = SCRATCH_DIR / f"{uuid.uuid4()}_{name}"
+    erp_fetch.write_export(path, erp_fetch.export_rows(names, rows))
+    step(0.99, "Fetched")
+    return {"kind": "payables", "files": [{"name": name, "rows": len(rows), "output_path": str(path)}],
+            "empty_periods": []}
+
+
+class ErpFetchBody(BaseModel):
+    kind: str = "payables"
+
+
+@router.post("/erp/fetch")
+def erp_fetch_start(body: ErpFetchBody, user: User = Depends(get_current_user)):
+    """Read the RDC Payables Ageing Report from the ERP, as on today."""
+    if body.kind != "payables":
+        raise HTTPException(status_code=422, detail="Unknown report.")
+    if not erp_fetch.configured():
+        raise HTTPException(
+            status_code=400,
+            detail="The ERP connection is not set up on this server. Upload the export file instead.",
+        )
+    return {"job_id": submit_job(_job_erp_fetch, now_ist().date().isoformat(), owner_id=user.id)}
+
+
+@router.get("/erp/download/{job_id}")
+def erp_download(job_id: str, index: int = Query(0, ge=0), user: User = Depends(get_current_user)):
+    job = get_job(job_id, owner_id=user.id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job["status"] != "done":
+        raise HTTPException(status_code=409, detail="Job is not finished yet")
+    files = (job.get("result") or {}).get("files") or []
+    if index >= len(files) or not Path(files[index]["output_path"]).is_file():
+        raise HTTPException(status_code=404, detail="The fetched data is no longer there. Fetch it again.")
+    return FileResponse(path=files[index]["output_path"], filename=files[index]["name"],
+                        media_type="application/vnd.ms-excel")
 
 
 @router.get("/jobs/{job_id}")

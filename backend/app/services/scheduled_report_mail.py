@@ -112,6 +112,7 @@ SPECS: dict[str, MailSpec] = {
             "{po_note}"
         ),
         placeholders=("month", "date", "reports", "report_list", "po_note"),
+        fixed_sender=True,
         per_schedule=True,
         month=True,
         month_cutoff=True,

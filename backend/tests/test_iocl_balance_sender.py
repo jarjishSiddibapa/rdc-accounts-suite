@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models import IoclBalanceSettings, User
 from app.routers.iocl_balance import SettingsBody, TestMailBody, put_settings, send_test_mail
-from app.services.iocl_balance.monitor import _send_from_configured_sender
+from app.services.iocl_balance.monitor import _send_from_system_email
 
 
 @compiles(LONGTEXT, "sqlite")
@@ -77,7 +77,14 @@ def _settings(**overrides) -> IoclBalanceSettings:
     return IoclBalanceSettings(**values)
 
 
+SYSTEM_OK = {"configured": True, "email": "no-reply@rdc.in", "app_password": "app-pass", "problem": None}
+SYSTEM_MISSING = {"configured": False, "email": None, "app_password": None,
+                  "problem": "The system email is not set up yet. Ask an administrator to configure it."}
+
+
 class PutSettingsSenderTests(unittest.TestCase):
+    """Every IOCL balance mail goes from the system email (no-reply@rdc.in): the app has no sender of its own."""
+
     def setUp(self):
         self.engine = create_engine("sqlite:///:memory:")
         User.__table__.create(self.engine)
@@ -91,42 +98,35 @@ class PutSettingsSenderTests(unittest.TestCase):
         self.db.close()
         self.engine.dispose()
 
-    def test_admin_owned_sender_is_saved_without_a_user_owner(self):
-        with patch("app.routers.iocl_balance.security.encrypt", return_value="new-cipher"):
-            result = put_settings(
-                _settings_body(sender_app_password="new-app-password"),
-                db=self.db,
-            )
+    def test_settings_show_the_system_email_as_the_fixed_sender(self):
+        with patch("app.routers.iocl_balance._system_sender", return_value=SYSTEM_OK):
+            result = put_settings(_settings_body(check_interval_minutes=45), db=self.db)
 
-        row = self.db.query(IoclBalanceSettings).one()
-        self.assertEqual(row.sender_email, "alerts@rdc.in")
-        self.assertEqual(row.sender_app_password_encrypted, "new-cipher")
-        self.assertIsNone(row.sender_user_id)
+        self.assertEqual(result["sender_email"], "no-reply@rdc.in")
+        self.assertTrue(result["sender_fixed"])
         self.assertTrue(result["mail_configured"])
-
-    def test_saving_other_settings_keeps_the_dedicated_sender(self):
-        result = put_settings(_settings_body(check_interval_minutes=45), db=self.db)
-
-        self.assertEqual(result["sender_email"], "alerts@rdc.in")
-        self.assertTrue(result["sender_app_password_configured"])
         self.assertEqual(self.db.query(IoclBalanceSettings).one().check_interval_minutes, 45)
 
-    def test_changing_sender_email_without_password_clears_old_password(self):
-        result = put_settings(_settings_body(sender_email="new-alerts@rdc.in"), db=self.db)
+    def test_a_sender_sent_with_the_settings_is_ignored(self):
+        with patch("app.routers.iocl_balance._system_sender", return_value=SYSTEM_OK):
+            put_settings(_settings_body(sender_email="someone-else@rdc.in", sender_app_password="x"), db=self.db)
 
-        self.assertEqual(result["sender_email"], "new-alerts@rdc.in")
-        self.assertFalse(result["sender_app_password_configured"])
-        self.assertIsNone(self.db.query(IoclBalanceSettings).one().sender_app_password_encrypted)
-
-    def test_email_automation_cannot_be_enabled_without_dedicated_sender(self):
         row = self.db.query(IoclBalanceSettings).one()
-        row.sender_email = None
-        row.sender_app_password_encrypted = None
-        self.db.commit()
+        self.assertEqual(row.sender_email, "alerts@rdc.in")              # untouched, and never used
+        self.assertEqual(row.sender_app_password_encrypted, "mail-cipher")
+        self.assertIsNone(row.sender_user_id)
 
-        with self.assertRaises(HTTPException) as ctx:
-            put_settings(_settings_body(enabled=True, sender_email=None), db=self.db)
+    def test_email_automation_cannot_be_enabled_without_the_system_email(self):
+        with patch("app.routers.iocl_balance._system_sender", return_value=SYSTEM_MISSING):
+            with self.assertRaises(HTTPException) as ctx:
+                put_settings(_settings_body(enabled=True), db=self.db)
         self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("system email", ctx.exception.detail)
+
+    def test_email_automation_can_be_enabled_with_the_system_email(self):
+        with patch("app.routers.iocl_balance._system_sender", return_value=SYSTEM_OK):
+            result = put_settings(_settings_body(enabled=True), db=self.db)
+        self.assertTrue(result["enabled"])
 
 
 class SendTestMailTests(unittest.TestCase):
@@ -148,85 +148,61 @@ class SendTestMailTests(unittest.TestCase):
         ))
         self.db.commit()
         self.user = self.db.query(User).filter(User.id == 1).one()
+        self.body = TestMailBody(
+            mail_type="daily",
+            subject_template="Balance on {date}",
+            body_template="It is {balance}",
+        )
 
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
 
-    def test_test_mail_uses_dedicated_sender_and_only_admin_inbox(self):
-        body = TestMailBody(
-            mail_type="daily",
-            subject_template="Balance on {date}",
-            body_template="It is {balance}",
-        )
-        with patch("app.routers.iocl_balance.security.decrypt", return_value="app-pass"), \
+    def test_test_mail_goes_from_the_system_email_to_only_the_admin_inbox(self):
+        with patch("app.routers.iocl_balance.monitor.system_sender", return_value=SYSTEM_OK), \
              patch("app.routers.iocl_balance.send_mail") as mock_send:
-            result = send_test_mail(body, db=self.db, current_user=self.user)
+            result = send_test_mail(self.body, db=self.db, current_user=self.user)
 
         self.assertEqual(result, {"ok": True, "sent_to": "admin@rdc.in"})
         kwargs = mock_send.call_args.kwargs
-        self.assertEqual(kwargs["from_email"], "alerts@rdc.in")
+        self.assertEqual(kwargs["from_email"], "no-reply@rdc.in")
         self.assertEqual(kwargs["app_password"], "app-pass")
         self.assertEqual(kwargs["to_addresses"], ["admin@rdc.in"])
         self.assertEqual(kwargs["cc_addresses"], [])
         self.assertIn("12,45,620.60", kwargs["html_body"])
 
-    def test_requires_dedicated_sender(self):
-        row = self.db.query(IoclBalanceSettings).one()
-        row.sender_app_password_encrypted = None
-        self.db.commit()
-        body = TestMailBody(
-            mail_type="daily",
-            subject_template="Balance on {date}",
-            body_template="It is {balance}",
-        )
-
-        with self.assertRaises(HTTPException) as ctx:
-            send_test_mail(body, db=self.db, current_user=self.user)
+    def test_requires_the_system_email(self):
+        with patch("app.routers.iocl_balance.monitor.system_sender", return_value=SYSTEM_MISSING), \
+             patch("app.routers.iocl_balance.send_mail") as mock_send:
+            with self.assertRaises(HTTPException) as ctx:
+                send_test_mail(self.body, db=self.db, current_user=self.user)
         self.assertEqual(ctx.exception.status_code, 400)
+        mock_send.assert_not_called()
 
 
-class DedicatedSenderDeliveryTests(unittest.TestCase):
-    def test_sends_from_dedicated_encrypted_sender(self):
-        with patch("app.services.iocl_balance.monitor.security.decrypt", return_value="app-pass"), \
-             patch("app.services.mailer_shared.send_mail") as mock_send:
-            ok, message = _send_from_configured_sender(
-                "alerts@rdc.in",
-                "ciphertext",
-                ["ops@rdc.in"],
-                [],
-                "IOCL Balance as on 27-Aug-2026",
-                "Balance is 12,45,620.60",
+class SystemEmailDeliveryTests(unittest.TestCase):
+    def test_sends_from_the_system_email(self):
+        with patch("app.services.mailer_shared.send_mail") as mock_send:
+            ok, message = _send_from_system_email(
+                SYSTEM_OK, ["ops@rdc.in"], [], "IOCL Balance as on 27-Aug-2026", "Balance is 12,45,620.60",
             )
 
         self.assertTrue(ok)
-        self.assertIn("alerts@rdc.in", message)
-        self.assertEqual(mock_send.call_args.kwargs["from_email"], "alerts@rdc.in")
+        self.assertIn("no-reply@rdc.in", message)
+        self.assertEqual(mock_send.call_args.kwargs["from_email"], "no-reply@rdc.in")
+        self.assertEqual(mock_send.call_args.kwargs["app_password"], "app-pass")
 
-    def test_missing_sender_fails_without_falling_back(self):
-        ok, message = _send_from_configured_sender(
-            None,
-            None,
-            ["ops@rdc.in"],
-            [],
-            "subject",
-            "body",
-        )
+    def test_missing_system_email_fails_without_falling_back_to_the_old_sender(self):
+        with patch("app.services.mailer_shared.send_mail") as mock_send:
+            ok, message = _send_from_system_email(SYSTEM_MISSING, ["ops@rdc.in"], [], "subject", "body")
 
         self.assertFalse(ok)
-        self.assertIn("not configured", message)
+        self.assertIn("system email", message)
+        mock_send.assert_not_called()
 
     def test_smtp_failure_is_recorded_as_soft_failure(self):
-        with patch("app.services.iocl_balance.monitor.security.decrypt", return_value="app-pass"), \
-             patch("app.services.mailer_shared.send_mail", side_effect=RuntimeError("SMTP auth failed")):
-            ok, message = _send_from_configured_sender(
-                "alerts@rdc.in",
-                "ciphertext",
-                ["ops@rdc.in"],
-                [],
-                "subject",
-                "body",
-            )
+        with patch("app.services.mailer_shared.send_mail", side_effect=RuntimeError("SMTP auth failed")):
+            ok, message = _send_from_system_email(SYSTEM_OK, ["ops@rdc.in"], [], "subject", "body")
 
         self.assertFalse(ok)
         self.assertIn("SMTP auth failed", message)

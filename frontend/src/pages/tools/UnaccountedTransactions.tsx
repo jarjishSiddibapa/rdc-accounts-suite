@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
-  ArrowRight,
   CalendarDays,
   CheckCircle2,
   Download,
@@ -1504,7 +1502,7 @@ function MailTab({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-ink-dim">
           Generates the selected reports and, once you’ve reviewed exactly what will go out, sends
-          them from your own Settings sender identity.
+          them from the system email (no-reply@rdc.in).
         </p>
         <Button
           type="button"
@@ -1825,13 +1823,7 @@ function MailTab({
         <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
           <div className="flex flex-col gap-2 text-sm">
-            <span className="text-ink-dim">You haven’t set up your email sender yet. Go to Settings.</span>
-            <Link
-              to="/settings"
-              className="inline-flex w-fit items-center gap-1.5 text-sm font-medium text-accent transition hover:gap-2.5"
-            >
-              Go to Settings <ArrowRight className="h-4 w-4" />
-            </Link>
+            <span className="text-ink-dim">The system email is not set up yet, so nothing can be sent. Ask an administrator to set it up under Email administration.</span>
           </div>
         </div>
       )}
@@ -1951,14 +1943,8 @@ function MailTab({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
               <div className="flex flex-col gap-2 text-sm">
                 <span className="text-ink-dim">
-                  {jobResult.message ?? "You haven’t set up your email sender yet. Go to Settings."}
+                  {jobResult.message ?? "The system email is not set up yet. Ask an administrator to set it up under Email administration."}
                 </span>
-                <Link
-                  to="/settings"
-                  className="inline-flex w-fit items-center gap-1.5 text-sm font-medium text-accent transition hover:gap-2.5"
-                >
-                  Go to Settings <ArrowRight className="h-4 w-4" />
-                </Link>
               </div>
             </div>
           )}

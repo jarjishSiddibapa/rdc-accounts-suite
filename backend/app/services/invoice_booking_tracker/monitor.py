@@ -685,6 +685,14 @@ def fetch_tracker_with_retries(snapshot: dict[str, Any], mappings: list[dict[str
     raise RuntimeError(f"DMS tracker check failed after {CHECK_MAX_ATTEMPTS} attempts. Last error: {last_error}") from last_error
 
 
+def system_sender(db: Session) -> dict:
+    """The DMS tracker mail always goes from the system email (no-reply@rdc.in): {configured, email,
+    app_password, problem}."""
+    from app.services import scheduled_report_mail as mail    # imported here: that module is heavy
+
+    return mail.resolve_sender(db, None)
+
+
 def _deliver_notification(notification_id: int) -> dict[str, Any]:
     """Send the daily tracker mail. The rendered HTML table in the body is
     the sole deliverable - no Excel attachment is generated or sent."""
@@ -698,11 +706,12 @@ def _deliver_notification(notification_id: int) -> dict[str, Any]:
         notification.attempted_at = _utcnow()
         notification.error_message = None
         db.commit()
-        if not settings.sender_email or not settings.sender_app_password_encrypted:
-            raise RuntimeError("The dedicated tracker sender email and app password are not configured")
+        sender = system_sender(db)
+        if not sender["configured"]:
+            raise RuntimeError(sender["problem"] or "The system email is not set up yet")
         send_mail(
-            from_email=settings.sender_email,
-            app_password=security.decrypt(settings.sender_app_password_encrypted),
+            from_email=sender["email"],
+            app_password=sender["app_password"],
             to_addresses=parse_recipients(notification.to_recipients),
             cc_addresses=parse_recipients(notification.cc_recipients),
             subject=notification.subject,
@@ -757,8 +766,9 @@ def send_manual_mail(db: Session, check: InvoiceBookingTrackerCheck, rows: list[
     if not subject or len(subject) > MANUAL_SUBJECT_MAX or "\n" in subject or "\r" in subject:
         raise ValueError("The subject must be one line of 1 to 300 characters")
     settings = get_or_create_settings(db)
-    if not (settings.sender_email and settings.sender_app_password_encrypted):
-        raise ValueError("The dedicated tracker sender email and app password are not configured")
+    sender = system_sender(db)
+    if not sender["configured"]:
+        raise ValueError(sender["problem"] or "The system email is not set up yet")
     _, body = render_manual_mail(db, settings, check, rows)
     from app.regional import to_ist
 

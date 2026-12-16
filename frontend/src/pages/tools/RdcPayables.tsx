@@ -13,6 +13,7 @@ import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { EmailReportCard } from '@/components/EmailReportCard'
+import { ErpSource, useErpOptions } from '@/components/ErpSource'
 import { FileDropzone } from '@/components/FileDropzone'
 import { ProgressPanel, type JobState, type JobStatus } from '@/components/ProgressPanel'
 import { MappingTable, type MappingColumn, type MappingRow } from '@/components/MappingTable'
@@ -290,6 +291,9 @@ function MappingSection({ config }: { config: MappingConfig }) {
 
 export default function RdcPayables() {
   const [file, setFile] = useState<File | null>(null)
+  const erp = useErpOptions(BASE)
+  const [erpBusy, setErpBusy] = useState(false)
+  const [erpFile, setErpFile] = useState<File | null>(null)   // what the last ERP fetch gave
   const [cutoffPeriod, setCutoffPeriod] = useState(getIndianMonthInputValue)
   const [outputFilename, setOutputFilename] = useState(() =>
     getDefaultOutputFilename(getIndianMonthInputValue()),
@@ -462,10 +466,27 @@ export default function RdcPayables() {
               <p className="text-sm font-semibold text-accent">Loans and advances reporting</p>
               <h2 className="mt-1.5 font-display text-xl font-semibold tracking-[-0.025em] text-ink">Generate the consolidated report</h2>
               <p className="mt-1 text-sm leading-6 text-ink-dim">
-                Upload an Oracle ERP export, choose the GL cutoff period, and confirm the output filename.
+                Fetch the payables from the ERP or upload its export, choose the GL cutoff period, and confirm the
+                output filename.
               </p>
             </div>
           </div>
+
+          {erp && (
+            <ErpSource
+              base={BASE}
+              options={erp}
+              kinds={['payables']}
+              actionLabel="Fetch from the ERP"
+              onFiles={(_, files) => {
+                setFile(files[0] ?? null)
+                setErpFile(files[0] ?? null)
+              }}
+              onBusyChange={setErpBusy}
+              loaded={file && file === erpFile ? ['payables'] : []}
+              disabled={submitting}
+            />
+          )}
 
           <FileDropzone
             accept=".xls,.xlsx,.htm,.html"
@@ -473,6 +494,7 @@ export default function RdcPayables() {
             files={file ? [file] : []}
             onFilesSelected={(f) => setFile(f[0] ?? null)}
             onRemove={() => setFile(null)}
+            disabled={erpBusy}
           />
 
           <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:flex-wrap sm:items-end">
@@ -519,6 +541,7 @@ export default function RdcPayables() {
               loading={submitting}
               disabled={
                 !file ||
+                erpBusy ||
                 !/^\d{4}-(0[1-9]|1[0-2])$/.test(cutoffPeriod) ||
                 !outputFilename.trim()
               }

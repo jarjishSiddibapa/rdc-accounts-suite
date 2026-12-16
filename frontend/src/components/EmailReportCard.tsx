@@ -13,6 +13,8 @@ interface EmailDefaults {
   message: string
   sender_configured: boolean
   sender_email: string
+  sender_fixed?: boolean
+  sender_problem?: string | null
 }
 
 interface LogItem {
@@ -139,7 +141,9 @@ export function EmailReportCard({
       {defaults && (
         <>
           {!defaults.sender_configured && (
-            <ErrorBanner>You haven’t set up your email sender yet, so nothing can be sent from your account. Go to Settings.</ErrorBanner>
+            <ErrorBanner>{defaults.sender_fixed
+              ? (defaults.sender_problem ?? 'The system email is not set up yet, so nothing can be sent. Ask an administrator to set it up under Email administration.')
+              : 'You haven’t set up your email sender yet, so nothing can be sent from your account. Go to Settings.'}</ErrorBanner>
           )}
           <label className="flex flex-col gap-1.5">
             <span className="text-sm font-medium text-ink-dim">To</span>
@@ -193,7 +197,7 @@ export function EmailReportCard({
 
           <div className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-end">
             <span className="text-xs text-ink-faint sm:mr-auto">
-              {defaults.sender_email ? `Sends from ${defaults.sender_email}` : ''}
+              {defaults.sender_email ? `Sends from ${defaults.sender_fixed ? 'the system email, ' : ''}${defaults.sender_email}` : ''}
             </span>
             <Button variant="secondary" disabled={sending} onClick={() => { setOpen(false); setConfirming(false) }}>
               Close

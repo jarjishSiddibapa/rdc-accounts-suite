@@ -133,11 +133,22 @@ def _visible_error(value: str | None, admin: bool) -> str | None:
     return PUBLIC_ISSUE_MESSAGE
 
 
+def _system_sender() -> dict:
+    """The system email (no-reply@rdc.in) every DMS tracker mail goes from: {configured, email, problem, ...}."""
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        return monitor.system_sender(db)
+    finally:
+        db.close()
+
+
 def _status(row: InvoiceBookingTrackerSettings, admin: bool) -> dict:
     return {
         "enabled": row.enabled,
         "portal_configured": bool(row.username and row.password_encrypted),
-        "mail_configured": bool(row.sender_email and row.sender_app_password_encrypted),
+        "mail_configured": bool(_system_sender()["configured"]),
         "scheduled_email_enabled": row.scheduled_email_enabled,
         "scheduled_email_time": row.scheduled_email_time,
         "last_total_pending": row.last_total_pending,
@@ -157,8 +168,9 @@ def _settings(row: InvoiceBookingTrackerSettings) -> dict:
         "password_configured": bool(row.password_encrypted),
         "session_configured": bool(row.session_state_encrypted),
         "login_timeout_seconds": row.login_timeout_seconds,
-        "sender_email": row.sender_email or "",
-        "sender_app_password_configured": bool(row.sender_app_password_encrypted),
+        "sender_email": _system_sender()["email"] or "",
+        "sender_app_password_configured": bool(_system_sender()["configured"]),
+        "sender_fixed": True,
         "mail_to": monitor.parse_recipients(row.mail_to),
         "mail_cc": monitor.parse_recipients(row.mail_cc),
         "subject_template": row.subject_template,
@@ -267,11 +279,10 @@ def put_settings(body: SettingsBody, db: Session = Depends(get_db)):
         raise HTTPException(409, "These settings were changed in another tab. Reload before saving again.")
     if body.enabled and (not body.username or (not body.password and not row.password_encrypted)):
         raise HTTPException(400, "Configure the DMS username and password before enabling automation")
-    sender = str(body.sender_email).strip().casefold() if body.sender_email else ""
-    sender_changed = (row.sender_email or "").casefold() != sender
-    has_sender_password = bool(body.sender_app_password or (not sender_changed and row.sender_app_password_encrypted))
-    if body.enabled and body.scheduled_email_enabled and not (sender and has_sender_password):
-        raise HTTPException(400, "Configure the dedicated sender email and app password before enabling scheduled mail")
+    # the mail always goes from the system email, so there is no sender of its own to set up here
+    system = _system_sender()
+    if body.enabled and body.scheduled_email_enabled and not system["configured"]:
+        raise HTTPException(400, system["problem"] or "The system email is not set up yet. Ask an administrator to configure it.")
     if body.enabled and body.scheduled_email_enabled and not body.mail_to:
         raise HTTPException(400, "At least one scheduled-mail To recipient is required")
     try:
@@ -290,11 +301,6 @@ def put_settings(body: SettingsBody, db: Session = Depends(get_db)):
     if portal_changed:
         row.session_state_encrypted = None
     row.login_timeout_seconds = body.login_timeout_seconds
-    row.sender_email = sender or None
-    if body.sender_app_password:
-        row.sender_app_password_encrypted = security.encrypt(body.sender_app_password.get_secret_value())
-    elif sender_changed:
-        row.sender_app_password_encrypted = None
     row.scheduled_email_enabled = body.scheduled_email_enabled
     row.scheduled_email_time = body.scheduled_email_time
     row.mail_to = json.dumps([str(value) for value in body.mail_to])
@@ -349,8 +355,9 @@ def test_mail(body: TestMailBody, db: Session = Depends(get_db), user: User = De
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     settings = monitor.get_or_create_settings(db)
-    if not settings.sender_email or not settings.sender_app_password_encrypted:
-        raise HTTPException(400, "Configure the dedicated sender before sending a test mail")
+    sender = monitor.system_sender(db)
+    if not sender["configured"]:
+        raise HTTPException(400, sender["problem"] or "The system email is not set up yet. Ask an administrator to configure it.")
     _, rows = _latest_complete_check(db)
     if not rows:
         # No real check has ever succeeded yet - show placeholder numbers
@@ -361,7 +368,7 @@ def test_mail(body: TestMailBody, db: Session = Depends(get_db), user: User = De
         ]
     subject, html_body = monitor.render_templates(body.subject_template, body.body_template, rows, signature=settings.signature, previous=monitor.previous_pending(db))
     try:
-        send_mail(from_email=settings.sender_email, app_password=security.decrypt(settings.sender_app_password_encrypted), to_addresses=[user.email], cc_addresses=[], subject=f"[Test] {subject}", html_body=html_body, attachments=[])
+        send_mail(from_email=sender["email"], app_password=sender["app_password"], to_addresses=[user.email], cc_addresses=[], subject=f"[Test] {subject}", html_body=html_body, attachments=[])
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"Could not send the test mail: {exc}") from exc
     return {"ok": True, "sent_to": user.email}
@@ -373,8 +380,9 @@ def mail_defaults(db: Session = Depends(get_db)):
     recipients to start from."""
     settings = monitor.get_or_create_settings(db)
     base = {
-        "sender_email": settings.sender_email or "",
-        "sender_configured": bool(settings.sender_email and settings.sender_app_password_encrypted),
+        "sender_email": _system_sender()["email"] or "",
+        "sender_configured": bool(_system_sender()["configured"]),
+        "sender_fixed": True,
         "to": monitor.parse_recipients(settings.mail_to),
         "cc": monitor.parse_recipients(settings.mail_cc),
     }

@@ -101,12 +101,12 @@ class FetchJobTests(unittest.TestCase):
             result = routes._job_erp_fetch("po", "2026-07-01", "2026-12-16", [])
         self.assertEqual(result["files"][0]["name"], "ERP Expense PO 01-Jul-26 to 15-Dec-26.xls")
 
-    def test_mrn_job_reads_receipts_to_today_but_books_only_to_last_month_end(self):
-        with patch.object(erp_fetch, "fetch_mrn", return_value=[_mrn_row("DEC-2026", "1")]) as fetch:
-            result = routes._job_erp_fetch("mrn", "2026-07-01", "2026-12-15", [], "2026-11-30")
-        self.assertEqual(fetch.call_args.args[:2], (date(2026, 7, 1), date(2026, 12, 15)))
-        self.assertEqual(fetch.call_args.kwargs["booked_until"], date(2026, 11, 30))
-        self.assertEqual(result["files"][0]["name"], "ERP Pending MRN 01-Jul-26 to 15-Dec-26.xls")
+    def test_mrn_job_keeps_receipts_to_last_month_end_and_counts_bookings_to_today(self):
+        with patch.object(erp_fetch, "fetch_mrn", return_value=[_mrn_row("NOV-2026", "1")]) as fetch:
+            result = routes._job_erp_fetch("mrn", "2026-07-01", "2026-11-30", [], "2026-12-15")
+        self.assertEqual(fetch.call_args.args[:2], (date(2026, 7, 1), date(2026, 11, 30)))
+        self.assertEqual(fetch.call_args.kwargs["booked_until"], date(2026, 12, 15))
+        self.assertEqual(result["files"][0]["name"], "ERP Pending MRN 01-Jul-26 to 30-Nov-26.xls")
 
     def test_the_fetch_endpoint_hands_the_mrn_job_its_booking_day(self):
         with patch.object(routes, "_erp_configured", return_value=True), \
@@ -115,7 +115,7 @@ class FetchJobTests(unittest.TestCase):
             routes.erp_fetch_start(routes.ErpFetchBody(kind="mrn"), user=SimpleNamespace(id=7))
             routes.erp_fetch_start(routes.ErpFetchBody(kind="po"), user=SimpleNamespace(id=7))
         mrn, po = submit.call_args_list
-        self.assertEqual(mrn.args[1:], ("mrn", "2026-07-01", "2026-12-15", [], "2026-11-30"))
+        self.assertEqual(mrn.args[1:], ("mrn", "2026-07-01", "2026-11-30", [], "2026-12-15"))
         self.assertEqual(po.args[1:], ("po", "2026-07-01", "2026-12-16", [], None))
 
     def test_empty_unaccounted_periods_are_left_out_and_named(self):
@@ -158,9 +158,9 @@ class FetchEndpointTests(unittest.TestCase):
         self.assertEqual(answer, {"job_id": "job-1"})
         # by accounting date: from the start of the quarter before this one, to today
         self.assertEqual(submit.call_args.args[1:], ("unaccounted", "2026-07-01", "2026-12-15", [], None))
-        # receipts to today, invoices counted only if booked by the end of last month
+        # receipts to the end of last month, not booked as on today (a booking made this month counts)
         _, submit = self.start(kind="mrn")
-        self.assertEqual(submit.call_args.args[1:], ("mrn", "2026-07-01", "2026-12-15", [], "2026-11-30"))
+        self.assertEqual(submit.call_args.args[1:], ("mrn", "2026-07-01", "2026-11-30", [], "2026-12-15"))
         # the PO program takes its To date at 00:00, so tomorrow includes everything created up to the end of today
         _, submit = self.start(kind="po")
         self.assertEqual(submit.call_args.args[1:], ("po", "2026-07-01", "2026-12-16", [], None))
@@ -179,7 +179,7 @@ class FetchEndpointTests(unittest.TestCase):
             routes.erp_fetch_start(routes.ErpFetchBody(kind="mrn"), user=self.user)
         self.assertEqual(raised.exception.status_code, 400)
 
-    def test_unaccounted_and_po_are_as_on_today_and_mrn_is_booked_to_the_end_of_last_month(self):
+    def test_unaccounted_and_po_are_as_on_today_and_mrn_receipts_stop_at_the_end_of_last_month(self):
         cases = {
             # today: the last day of last month
             date(2026, 12, 15): date(2026, 11, 30),
@@ -272,8 +272,8 @@ def test_mrn_invoices_clear_a_receipt_only_up_to_the_booking_day(monkeypatch):
             return [], []
 
     monkeypatch.setattr(erp_fetch, "_Erp", Stub)
-    erp_fetch.fetch_mrn(date(2026, 7, 1), date(2026, 12, 15), booked_until=date(2026, 11, 30))
-    assert asked["P_END_DATE"] == datetime(2026, 12, 15) and asked["P_BOOKED_DATE"] == datetime(2026, 11, 30)
+    erp_fetch.fetch_mrn(date(2026, 7, 1), date(2026, 11, 30), booked_until=date(2026, 12, 15))
+    assert asked["P_END_DATE"] == datetime(2026, 11, 30) and asked["P_BOOKED_DATE"] == datetime(2026, 12, 15)
     assert "AIA.gl_date <= :P_BOOKED_DATE" in asked["sql"]
     assert "TRUNC(RCT.transaction_date) BETWEEN :P_START_DATE AND :P_END_DATE" in asked["sql"]
     erp_fetch.fetch_mrn(date(2026, 7, 1), date(2026, 12, 15))      # no booking day: the end day, as before

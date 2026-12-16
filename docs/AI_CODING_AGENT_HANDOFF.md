@@ -1224,19 +1224,22 @@ Incharge. The Unapplied Receipts Register is fetched from the ERP too
 (`app/services/unapplied_receipts/erp_register.py`; the report's three
 parameters are bound NULL; the upload is now optional).
 
-**Payables-side Location comes from the supplier's ERP region too** (Unaccounted Transactions, Pending MRN,
-Uninvoiced Expense POs, and Loans & Advance / IOCL / TDS): `app/services/supplier_region.py` reads each supplier's
-region from the ERP (`ap_suppliers.segment1` -> `party_id` -> `hz_parties.attribute5` -> `xxrdc_region_details`;
-about 6 % of suppliers have one) once per job (`fetch_for_job`; a failed lookup only logs a warning and the site
-mapping decides every row). Order per row: the supplier's ERP region, else the Supplier Site / Vendor Site Code
-mapping, else the "mapping not found" popup; explicit vendor / invoice overrides in Loans & Advance still win. The
-supplier number is matched through `customer_region.normalise_account` (the export's "Supplier Number" /
-"Vendor Number" column). These reports have always carried their own labels (`NCR + Delhi`, `SAMBHAJI NAGAR`,
-`CAPEX`), not the ERP's, so a region is turned into that label by `LABEL_FOR_REGION` (taken from how the site
-mapping already places each region's suppliers) before it is used - the two spellings land on one pivot row and the
-Accounts Incharge kept against the label applies. A region that has no label keeps its ERP spelling and is warned
-about if it has no incharge. The tests' `tests/conftest.py` stubs the lookup so no unit test opens a live Oracle
-connection.
+**Payables-side Location comes from the supplier SITE mapping alone** (Unaccounted Transactions, Pending MRN,
+Uninvoiced Expense POs, and Loans & Advance / IOCL / TDS), from the shared `rdc_vendor_site_mapping`; the Accounts
+Incharge from `rdc_region_incharge_map`. The supplier's ERP region is not used: one supplier serves several places,
+so its one region put rows in the wrong place (Unaccounted 15 Dec 2026, Loans & Advance 16 Dec 2026, when
+`services/supplier_region.py` was removed). An unmapped site goes to the "mapping not found" popup. Where the site
+names no place: Unaccounted's HOME / OFFICE / TDS rows follow Created By; Loans & Advance takes HOME / OFFICE /
+MUMBAI from the Distribution Account through the Location Code Map (its export has no Created By), and its vendor /
+invoice overrides still win.
+
+**Loans & Advance reads the RDC Payables Ageing Report from the ERP too** (16 Dec 2026):
+`app/services/rdc_payables/erp_fetch.py` runs the ERP's own query as on today in invoice-id slices on 8 read-only
+connections (one run is killed with ORA-00028; sliced it takes about 5 minutes for 1,45,000 rows) and writes a file
+with the export's own 23 headings and cell text (buckets by days past due, line breaks in values left out). The page
+(`POST /api/tools/rdc-payables/erp/fetch`) picks that file up like a chosen upload, so `/process` is unchanged.
+Checked against a real export of the same day: the report built both ways differs only by bills posted or paid in
+between.
 
 ERP speed: the ageing query is fetched as `ORACLE_FETCH_PARALLELISM` (4) slices
 on separate connections, by `MOD(apsa.payment_schedule_id, n)`, and re-sorted by
