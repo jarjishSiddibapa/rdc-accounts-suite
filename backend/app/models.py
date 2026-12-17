@@ -74,6 +74,7 @@ class Application(Base):
     label = Column(String(255), nullable=False)
     company = Column(String(32), nullable=False)  # 'RDC' or 'Ultrafine'
     collaborator = Column(String(255), nullable=True)  # footer: "Made by Jarjish & {names}" (heart only when alone), comma separated
+    is_active = Column(Boolean, default=True, nullable=False)  # False: switched off for everyone (app_switch.py)
     is_deleted = Column(Boolean, default=False, nullable=False)
 
 
@@ -481,6 +482,8 @@ class MailSchedule(Base):
     ageing     = Column(Boolean, default=True, nullable=False)      # the ageing with the GST invoice numbers
     unapplied  = Column(Boolean, default=True, nullable=False)      # the Unapplied Receipts report
     untagged   = Column(Boolean, default=True, nullable=False)      # the Untagged Invoices report (with Below 1k)
+    report_4   = Column(Boolean, default=True, nullable=False)      # a fourth and fifth report, where an application
+    report_5   = Column(Boolean, default=True, nullable=False)      # has that many (the Creditors Reports)
     # who gets it (JSON lists of addresses)
     to_list    = Column(Text, nullable=True)
     cc_list    = Column(Text, nullable=True)

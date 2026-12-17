@@ -18,6 +18,8 @@ import { cn } from '@/utils/cn'
 import { ApiError, del, get, post, put } from '@/lib/api'
 import { getUserDisplayName, getUserFullName } from '@/lib/user'
 import { HoldToConfirmButton } from '@/components/HoldToConfirmButton'
+import { Switch } from '@/components/Switch'
+import { useAuth } from '@/lib/auth-context'
 
 interface AdminUser {
   id: number
@@ -36,6 +38,7 @@ interface AppInfo {
   label: string
   company: 'RDC' | 'Ultrafine'
   collaborator: string | null
+  is_active: boolean
 }
 
 type CompanyFilter = 'all' | AppInfo['company']
@@ -43,6 +46,7 @@ type UserRoleFilter = 'all' | AdminUser['role']
 type UserScopeFilter = 'current' | 'active' | 'inactive' | 'archived' | 'all'
 
 export default function Users() {
+  const { recheck } = useAuth()
   const [users, setUsers] = useState<AdminUser[]>([])
   const [userTotal, setUserTotal] = useState(0)
   const [userPage, setUserPage] = useState(1)
@@ -82,6 +86,7 @@ export default function Users() {
   const [catalogCompany, setCatalogCompany] = useState<CompanyFilter>('all')
   const [companySavingKey, setCompanySavingKey] = useState<string | null>(null)
   const [collaboratorSavingKey, setCollaboratorSavingKey] = useState<string | null>(null)
+  const [activeSavingKey, setActiveSavingKey] = useState<string | null>(null)
 
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null)
   const [busy, setBusy] = useState(false)
@@ -244,6 +249,20 @@ export default function Users() {
       setError(err instanceof ApiError ? err.message : 'Could not update application collaborator.')
     } finally {
       setCollaboratorSavingKey(null)
+    }
+  }
+
+  async function handleActiveChange(appKey: string, isActive: boolean) {
+    setActiveSavingKey(appKey)
+    setError(null)
+    try {
+      const updated = await put<AppInfo>(`/admin/apps/${appKey}/active`, { is_active: isActive })
+      setApps((current) => current.map((app) => (app.key === updated.key ? updated : app)))
+      await recheck() // the left panel follows at once
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not switch the application on or off.')
+    } finally {
+      setActiveSavingKey(null)
     }
   }
 
@@ -848,6 +867,11 @@ export default function Users() {
                         <span className="block truncate text-sm font-medium text-ink">{app.label}</span>
                         <span className="mt-0.5 block truncate text-xs text-ink-faint">{app.key}</span>
                       </span>
+                      {app.is_active === false && (
+                        <span className="shrink-0 rounded-full bg-red-500/10 px-2.5 py-1 text-xs font-bold tracking-wide text-red-600 uppercase dark:text-red-300">
+                          Inactive
+                        </span>
+                      )}
                       <span
                         className={cn(
                           'shrink-0 rounded-full px-2.5 py-1 text-xs font-bold tracking-wide uppercase',
@@ -894,6 +918,10 @@ export default function Users() {
                   Type first and last name, with a comma between people. Changes save immediately and are available
                   only to administrators.
                 </p>
+                <p className="mt-2 text-xs leading-5 text-ink-dim">
+                  <b className="text-ink">Inactive</b> switches an application off for everyone, you included: it leaves the
+                  left panel, cannot be opened, and its automatic mails and checks do not run. Nothing is deleted.
+                </p>
               </div>
             </div>
           </div>
@@ -919,7 +947,9 @@ export default function Users() {
 
           <p className="text-xs text-ink-faint">
             Showing {formatIndianNumber(visibleCatalogApps.length)} of {formatIndianNumber(apps.length)} applications
+            {apps.some((app) => app.is_active === false) && ` · ${formatIndianNumber(apps.filter((app) => app.is_active === false).length)} inactive`}
           </p>
+          {error && <ErrorBanner>{error}</ErrorBanner>}
 
           <div className="max-h-[48vh] overflow-y-auto rounded-2xl border border-border bg-surface/45">
             {visibleCatalogApps.length === 0 ? (
@@ -930,14 +960,27 @@ export default function Users() {
               <div className="divide-y divide-border/80">
                 {visibleCatalogApps.map((app) => (
                   <div key={app.key} className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center">
-                    <div className="min-w-0 sm:basis-full">
-                      <p className="text-sm font-semibold text-ink">{app.label}</p>
-                      <p className="mt-0.5 truncate text-xs text-ink-faint">{app.key}</p>
-                      {collaboratorNames(app.collaborator).length > 0 && (
-                        <p className="mt-1 text-xs text-ink-dim">
-                          <CreditLine collaborator={app.collaborator} />
-                        </p>
-                      )}
+                    <div className="flex min-w-0 items-start justify-between gap-3 sm:basis-full">
+                      <div className={cn('min-w-0', app.is_active === false && 'opacity-55')}>
+                        <p className="text-sm font-semibold text-ink">{app.label}</p>
+                        <p className="mt-0.5 truncate text-xs text-ink-faint">{app.key}</p>
+                        {collaboratorNames(app.collaborator).length > 0 && (
+                          <p className="mt-1 text-xs text-ink-dim">
+                            <CreditLine collaborator={app.collaborator} />
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 text-xs text-ink-dim">
+                        <span className={cn('w-14 text-right font-semibold', app.is_active === false ? 'text-red-600 dark:text-red-300' : 'text-ink')}>
+                          {app.is_active === false ? 'Inactive' : 'Active'}
+                        </span>
+                        <Switch
+                          on={app.is_active !== false}
+                          label={`${app.label} is active`}
+                          disabled={activeSavingKey === app.key}
+                          onChange={(next) => void handleActiveChange(app.key, next)}
+                        />
+                      </div>
                     </div>
                     <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-ink-dim">
                       <span>Collaborators</span>

@@ -37,7 +37,8 @@ MAX_ITEM_CHARS = 200
 # the applications whose scheduled mail can find a value with no mapping
 APPS: dict[str, str] = {
     key: APP_LABELS[key]
-    for key in ("debtors-reports-auto-mailer", "untagged-invoices-report", "ultrafine-cashflow", "unaccounted")
+    for key in ("debtors-reports-auto-mailer", "untagged-invoices-report", "ultrafine-cashflow", "unaccounted",
+                "rdc-payables", "creditors-reports-auto-mailer")
 }
 
 # where an application's page is, when its address is not its key
@@ -48,6 +49,8 @@ _WHERE: dict[str, str] = {
     "untagged-invoices-report": "the Mappings of the Untagged Invoices Report",
     "ultrafine-cashflow": "Mappings, or Review lines, in the Ultrafine Cashflow Generator",
     "unaccounted": "the Mappings tab of Unaccounted Transactions",
+    "rdc-payables": "the Mapping tables of the Loans & Advance, IOCL, TDS Report Generator",
+    "creditors-reports-auto-mailer": "the Mapping tables at the bottom of the Creditors Reports Auto Mailer",
 }
 
 
@@ -217,6 +220,8 @@ def _outcome_line(app_key: str, status: str, error: str | None) -> str:
                     "in the workbook.")
         if app_key == "unaccounted":
             return "The report mail was sent. Rows with these values show a blank Location or Accounts Incharge."
+        if app_key == "rdc-payables":
+            return "The report mail was sent. Rows with these values show a blank Region or Accounts Incharge."
         return "The report mail was sent, with these values shown as \"-\"."
     if status == "held":
         return ("The report mail has NOT been sent. After adding the mappings, open the schedule and use Send now "

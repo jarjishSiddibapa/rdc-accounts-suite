@@ -3,9 +3,10 @@
 Ports the desktop app's flow (see the sibling source repo's main.py /
 processor.py / mapping_store.py) onto the shared FastAPI backend:
 
-  1. POST /process          – upload an Oracle ERP HTML/XLS export + a GL
-                               cutoff month/year, run the parse -> transform
-                               -> pivot pipeline as a background job.
+  1. POST /process          – upload an Oracle ERP HTML/XLS export, run the
+                               parse -> transform -> pivot pipeline as a
+                               background job. The GL cut-off month is always
+                               last month and the file name is fixed.
   2. GET  /jobs/{job_id}     – poll job status/progress.
   3. GET  /download/{job_id} – download the finished .xlsx once done.
   4. POST /mappings/fix      – the REST equivalent of the desktop app's
@@ -18,7 +19,6 @@ processor.py / mapping_store.py) onto the shared FastAPI backend:
      (see models.py), not an xlsx file.
 """
 
-import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -39,8 +39,10 @@ from app.jobs import JobUserError, cancel_job, get_job, submit_job
 from app.models import User
 from app.permissions import require_app_access
 from app.routers.finished_report_mail import make_finished_report_mail_router
+from app.routers.report_mail_routes import make_report_mail_router
+from app.routers.schedule_routes import make_schedules_router
 from app.regional import format_indian_number, now_ist
-from app.services.rdc_payables import erp_fetch, mapping_store, processor
+from app.services.rdc_payables import auto_mail, erp_fetch, mapping_store, processor, report
 from app.uploads import save_upload
 
 router = APIRouter(
@@ -51,34 +53,6 @@ router = APIRouter(
 router.include_router(make_finished_report_mail_router("rdc-payables", "Loans & Advance, IOCL, TDS Report", from_system=True))
 
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-_REPORT_FILENAME_PREFIX = "Loans and Advance, IOCL, TDS, Other"
-_INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_MAX_FILENAME_STEM_LENGTH = 180
-
-
-def _default_download_filename(
-    cutoff_year: int,
-    cutoff_month: int,
-    current_time: datetime | None = None,
-) -> str:
-    """Build the business filename using the selected month and today's IST date."""
-    cutoff_label = datetime(cutoff_year, cutoff_month, 1).strftime("%b-%y")
-    as_on_label = (current_time or now_ist()).strftime("%d.%m.%Y")
-    return f"{_REPORT_FILENAME_PREFIX} till {cutoff_label} as on {as_on_label}.xlsx"
-
-
-def _normalize_download_filename(value: str) -> str:
-    """Return a safe xlsx filename suitable for Content-Disposition on Windows."""
-    candidate = value.strip()
-    if candidate.lower().endswith(".xlsx"):
-        candidate = candidate[:-5].strip()
-    if not candidate:
-        raise ValueError("Enter a filename before generating or downloading the report.")
-    if len(candidate) > _MAX_FILENAME_STEM_LENGTH:
-        raise ValueError(f"Filename must be {_MAX_FILENAME_STEM_LENGTH} characters or fewer.")
-    if candidate.endswith(".") or _INVALID_FILENAME_CHARACTERS.search(candidate):
-        raise ValueError('Filename cannot contain < > : " / \\ | ? * or control characters.')
-    return f"{candidate}.xlsx"
 
 # Uploaded report files are bounded centrally by app.uploads.save_upload.
 # ── composite-key helpers (Row Exclusions / Invoice Overrides / Transaction
@@ -203,17 +177,7 @@ def _run_process_job(input_path: str, output_path: str,
 
         if progress_cb:
             progress_cb(0.75, "Checking mappings and report totals...")
-        missing_codes: list = []
-        if "Region" in df.columns and "Vendor Site Code" in df.columns:
-            unmapped_df = df[df["Region"] == ""]
-            if not unmapped_df.empty:
-                missing_codes = unmapped_df["Vendor Site Code"].dropna().unique().tolist()
-        # a row that has a Region but no Accounts Incharge for it would go out with a blank incharge
-        regions_without_incharge: list = []
-        if "Region" in df.columns and "Accounts Incharge" in df.columns:
-            region_col = df["Region"].fillna("").astype(str).str.strip()
-            incharge_col = df["Accounts Incharge"].fillna("").astype(str).str.strip()
-            regions_without_incharge = sorted(region_col[(region_col != "") & (incharge_col == "")].unique().tolist())
+        missing_codes, regions_without_incharge = report.missing_mappings(df)
         if missing_codes:
             add_log("WARN", f"Unmapped site codes: {format_indian_number(len(missing_codes))}")
         if regions_without_incharge:
@@ -257,7 +221,7 @@ def _run_process_job(input_path: str, output_path: str,
     finally:
         Path(input_path).unlink(missing_ok=True)
 
-    filename = output_filename or _default_download_filename(cutoff_year, cutoff_month)
+    filename = output_filename or report.filename(cutoff_year, cutoff_month, now_ist().date())
     add_log("OK", f"Done - {filename} ({format_indian_number(len(xlsx_bytes) // 1024)} KB)")
     if progress_cb:
         progress_cb(1.0, "Report ready")
@@ -279,31 +243,27 @@ def _run_process_job(input_path: str, output_path: str,
     }
 
 
+@router.get("/report-info")
+def report_info():
+    """What the next report will be: its cut-off month and file name. Neither can be chosen."""
+    today = now_ist().date()
+    year, month = report.last_month(today)
+    return {"cutoff_month": f"{year}-{month:02d}", "cutoff_label": f"{datetime(year, month, 1):%B %Y}",
+            "filename": report.filename(year, month, today)}
+
+
 @router.post("/process")
 async def submit_process(
     file: UploadFile = File(...),
-    cutoff_year: int = Form(...),
-    cutoff_month: int = Form(...),
-    output_filename: str | None = Form(None),
     allow_unmapped: bool = Form(False),
     user: User = Depends(get_current_user),
 ):
-    """Real signature behind this: processor.parse_html_report(file_path)
-    and processor.process_report(columns, data_rows, cutoff_year,
-    cutoff_month, mapping, loc_code_map=, exclusions=, invoice_overrides=,
-    region_incharge_map=, txn_type_overrides=) — cutoff_year/cutoff_month
-    are the two form fields the frontend must supply (int GL year, int GL
-    month 1-12); the mapping tables are loaded server-side from MySQL, not
-    supplied by the client."""
-    if not (1 <= cutoff_month <= 12):
-        raise HTTPException(status_code=400, detail="cutoff_month must be between 1 and 12")
-
-    try:
-        download_filename = _normalize_download_filename(
-            output_filename or _default_download_filename(cutoff_year, cutoff_month)
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    """Build the report from an uploaded (or just fetched) export. The GL
+    cut-off month is always last month and the file name follows from it (see
+    app.services.rdc_payables.report); the mapping tables are loaded from
+    MySQL."""
+    today = now_ist().date()
+    cutoff_year, cutoff_month = report.last_month(today)
 
     input_path = await save_upload(file, SCRATCH_DIR)
     output_path = SCRATCH_DIR / f"{input_path.stem}_Payables_Report.xlsx"
@@ -314,7 +274,7 @@ async def submit_process(
         str(output_path),
         cutoff_year,
         cutoff_month,
-        download_filename,
+        report.filename(cutoff_year, cutoff_month, today),
         allow_unmapped=allow_unmapped,
         owner_id=user.id,
     )
@@ -408,11 +368,7 @@ def cancel(job_id: str, user: User = Depends(get_current_user)):
 
 
 @router.get("/download/{job_id}")
-def download_report(
-    job_id: str,
-    filename: str | None = None,
-    user: User = Depends(get_current_user),
-):
+def download_report(job_id: str, user: User = Depends(get_current_user)):
     job = get_job(job_id, owner_id=user.id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -423,16 +379,9 @@ def download_report(
     output_path = Path(result.get("output_path", ""))
     if not output_path.is_file():
         raise HTTPException(status_code=404, detail="Output file not found")
-
-    try:
-        download_filename = _normalize_download_filename(
-            filename or result.get("download_filename") or "Loans and Advance, IOCL, TDS, Other"
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return FileResponse(
         path=str(output_path),
-        filename=download_filename,
+        filename=result.get("download_filename") or f"{report.FILENAME_PREFIX}.xlsx",
         media_type=_XLSX_MEDIA_TYPE,
     )
 
@@ -764,3 +713,44 @@ def delete_txn_type_override(key: str, db: Session = Depends(get_db),
     if not mapping_store.delete_txn_type_override(db, vn.upper(), inv.upper()):
         raise HTTPException(status_code=404, detail="Transaction type override not found")
     return {"ok": True}
+
+
+# ── report mail: by hand, or by itself on schedules ─────────────────────────
+
+class SiteRegionBody(BaseModel):
+    vendor_site_code: str
+    region: str
+
+
+def _add_mail_mapping_routes(one: APIRouter) -> None:
+    """The mappings a mail preview can find missing, under the address of that preview (the application's, or a
+    schedule's), so each is fixed right under the warning."""
+    @one.get("/mappings/site-region")
+    def known_regions(db: Session = Depends(get_db)):
+        mapping, _, _, _, region_incharge_map, _ = mapping_store.load_all(db)
+        names = {entry.get("Region", "") for entry in mapping.values()} | set(region_incharge_map)
+        return [{"region": name} for name in sorted(name for name in names if name)]
+
+    @one.post("/mappings/site-region")
+    def fix_site_region(body: SiteRegionBody, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+        return fix_mapping(MappingFixRequest(vendor_site_code=body.vendor_site_code, region=body.region),
+                           db=db, user=user)
+
+    @one.get("/mappings/region-owner")
+    def known_incharges(db: Session = Depends(get_db)):
+        *_, region_incharge_map, _ = mapping_store.load_all(db)
+        return [{"accounts_incharge": name} for name in sorted(set(region_incharge_map.values())) if name]
+
+    @one.post("/mappings/region-owner")
+    def fix_region_owner(body: RegionInchargeBody, db: Session = Depends(get_db),
+                         user: User = Depends(get_current_user)):
+        if not body.accounts_incharge.strip():
+            raise HTTPException(status_code=400, detail="accounts_incharge is required")
+        return add_region_incharge(body, db=db, user=user)
+
+
+_add_mail_mapping_routes(router)
+router.include_router(make_report_mail_router("rdc-payables", auto_mail.run_preview_job, sender_choice=True))
+router.include_router(make_schedules_router(
+    "rdc-payables", auto_mail.run_preview_job, admin_only=True, sender_choice=True,
+    add_schedule_routes=_add_mail_mapping_routes))

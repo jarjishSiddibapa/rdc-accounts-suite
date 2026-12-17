@@ -19,31 +19,42 @@ import { ProgressPanel, type JobState, type JobStatus } from '@/components/Progr
 import { MappingTable, type MappingColumn, type MappingRow } from '@/components/MappingTable'
 import { CreatableCombobox } from '@/components/CreatableCombobox'
 import { Pagination } from '@/components/Pagination'
-import { MonthYearPicker } from '@/components/TemporalPicker'
 import { LoadingNotice } from '@/components/LoadingNotice'
+import { ReportMail } from '@/components/ReportMail'
+import type { MappingFix } from '@/components/ReportMailPanel'
 import { usePagination } from '@/hooks/usePagination'
 import { ApiError, apiUrl, del, get, post, postForm, put } from '@/lib/api'
-import {
-  formatFilenameDate,
-  formatIndianDate,
-  formatIndianNumber,
-  formatReportMonth,
-  getIndianDateInputValue,
-  getIndianMonthInputValue,
-} from '@/lib/regional'
+import { formatIndianDate, formatIndianNumber } from '@/lib/regional'
 import { segmentClass } from '@/utils/segment'
 
 const BASE = '/tools/rdc-payables'
 const APP_NAME = 'Loans & Advance, IOCL, TDS Report Generator'
-const FILENAME_PREFIX = 'Loans and Advance, IOCL, TDS, Other'
-const INVALID_FILENAME_CHARACTERS = /[<>:"/\\|?*\u0000-\u001f]/
-
-function getDefaultOutputFilename(cutoffPeriod: string): string {
-  return `${FILENAME_PREFIX} till ${formatReportMonth(cutoffPeriod)} as on ${formatFilenameDate(getIndianDateInputValue())}`
+/** What the next report will be. The server decides both: the cut-off is always last month. */
+interface ReportInfo {
+  cutoff_label: string
+  filename: string
 }
 
-function withXlsxExtension(value: string): string {
-  return value.toLowerCase().endsWith('.xlsx') ? value : `${value}.xlsx`
+// the values a mail preview can find missing, each mapped right under the warning
+const MAIL_MAPPING_FIXES: Record<string, MappingFix> = {
+  'Vendor sites with no Region': {
+    fieldLabel: 'Region',
+    mappingKey: 'site-region',
+    suggestionKey: 'region',
+    buildBody: (item, value) => ({ vendor_site_code: item, region: value }),
+  },
+  'Regions with no Accounts Incharge': {
+    fieldLabel: 'Accounts Incharge',
+    mappingKey: 'region-owner',
+    suggestionKey: 'accounts_incharge',
+    buildBody: (item, value) => ({ region: item, accounts_incharge: value }),
+  },
+}
+
+const MAIL_UNMAPPED_TEXT = {
+  label: 'If a vendor site or region has no mapping',
+  send: 'Send anyway (those rows have a blank Region or Accounts Incharge)',
+  hold: 'Hold the mail until they are mapped',
 }
 
 // ── report generation ────────────────────────────────────────────────────
@@ -294,11 +305,7 @@ export default function RdcPayables() {
   const erp = useErpOptions(BASE)
   const [erpBusy, setErpBusy] = useState(false)
   const [erpFile, setErpFile] = useState<File | null>(null)   // what the last ERP fetch gave
-  const [cutoffPeriod, setCutoffPeriod] = useState(getIndianMonthInputValue)
-  const [outputFilename, setOutputFilename] = useState(() =>
-    getDefaultOutputFilename(getIndianMonthInputValue()),
-  )
-  const [filenameEdited, setFilenameEdited] = useState(false)
+  const [reportInfo, setReportInfo] = useState<ReportInfo | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [jobId, setJobId] = useState<string | null>(null)
   const [result, setResult] = useState<ProcessResult | null>(null)
@@ -318,6 +325,18 @@ export default function RdcPayables() {
   const [regionIncharge, setRegionIncharge] = useState<Record<string, string>>({})
 
   const [activeMappingTab, setActiveMappingTab] = useState(0)
+
+  const loadReportInfo = useCallback(() => {
+    void get<ReportInfo>(`${BASE}/report-info`)
+      .then(setReportInfo)
+      .catch(() => {
+        // Non-critical: only what is shown; the server applies the same rules either way.
+      })
+  }, [])
+
+  useEffect(() => {
+    loadReportInfo()
+  }, [loadReportInfo])
 
   useEffect(() => {
     void Promise.all([
@@ -341,24 +360,7 @@ export default function RdcPayables() {
 
   async function handleGenerate(allowUnmapped = false) {
     if (!file) return
-    const [cutoffYear, cutoffMonth] = cutoffPeriod.split('-').map(Number)
-    if (!cutoffYear || cutoffMonth < 1 || cutoffMonth > 12) {
-      setProcessError('Choose a valid cutoff month and year.')
-      return
-    }
-    const currentFilename = (
-      filenameEdited ? outputFilename : getDefaultOutputFilename(cutoffPeriod)
-    ).trim()
-    if (
-      !currentFilename ||
-      currentFilename.length > 180 ||
-      currentFilename.endsWith('.') ||
-      INVALID_FILENAME_CHARACTERS.test(currentFilename)
-    ) {
-      setProcessError('Enter a valid filename of 180 characters or fewer. Do not use < > : " / \\ | ? *.')
-      return
-    }
-    setOutputFilename(currentFilename)
+    loadReportInfo() // the month and the date in the name move on with the calendar
     autoDownload.current = allowUnmapped
     setSubmitting(true)
     setProcessError(null)
@@ -372,9 +374,6 @@ export default function RdcPayables() {
     try {
       const formData = new FormData()
       formData.append('file', file)
-      formData.append('cutoff_year', String(cutoffYear))
-      formData.append('cutoff_month', String(cutoffMonth))
-      formData.append('output_filename', currentFilename)
       if (allowUnmapped) formData.append('allow_unmapped', 'true')
       const res = await postForm<{ job_id: string }>(`${BASE}/process`, formData)
       setJobId(res.job_id)
@@ -391,20 +390,9 @@ export default function RdcPayables() {
 
   function handleDownloadReport() {
     if (!jobId) return
-    const currentFilename = outputFilename.trim()
-    if (
-      !currentFilename ||
-      currentFilename.length > 180 ||
-      currentFilename.endsWith('.') ||
-      INVALID_FILENAME_CHARACTERS.test(currentFilename)
-    ) {
-      setProcessError('Enter a valid filename of 180 characters or fewer. Do not use < > : " / \\ | ? *.')
-      return
-    }
     const a = document.createElement('a')
-    const query = new URLSearchParams({ filename: currentFilename })
-    a.href = apiUrl(`${BASE}/download/${jobId}?${query.toString()}`)
-    a.download = withXlsxExtension(currentFilename)
+    a.href = apiUrl(`${BASE}/download/${jobId}`)
+    a.download = '' // the server names the file
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -466,8 +454,8 @@ export default function RdcPayables() {
               <p className="text-sm font-semibold text-accent">Loans and advances reporting</p>
               <h2 className="mt-1.5 font-display text-xl font-semibold tracking-[-0.025em] text-ink">Generate the consolidated report</h2>
               <p className="mt-1 text-sm leading-6 text-ink-dim">
-                Fetch the payables from the ERP or upload its export, choose the GL cutoff period, and confirm the
-                output filename.
+                Fetch the payables from the ERP or upload its export, then generate. The GL cutoff is always last
+                month.
               </p>
             </div>
           </div>
@@ -497,54 +485,24 @@ export default function RdcPayables() {
             disabled={erpBusy}
           />
 
-          <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:flex-wrap sm:items-end">
-            <label className="flex w-full flex-col gap-1.5 text-sm sm:w-64">
-              <span className="font-medium text-ink-dim">GL cutoff month and year</span>
-              <MonthYearPicker
-                value={cutoffPeriod}
-                onValueChange={(value) => {
-                  setCutoffPeriod(value)
-                  if (!filenameEdited) setOutputFilename(getDefaultOutputFilename(value))
-                }}
-                aria-label="GL cutoff month and year"
-              />
-              {/* Matches the Output filename field's helper-text line so both
-                  controls sit level - without it, sm:items-end bottom-aligns
-                  this shorter field's whole block, pushing its label/picker
-                  down relative to the filename field's label/input. */}
-              <span aria-hidden="true" className="invisible text-xs leading-5">
-                Based on the selected month and today’s date. You can edit it; .xlsx is added automatically.
-              </span>
-            </label>
-            <label className="flex min-w-0 flex-1 flex-col gap-1.5 text-sm sm:min-w-80">
-              <span className="font-medium text-ink-dim">Output filename</span>
-              <input
-                className="field-control w-full"
-                type="text"
-                value={outputFilename}
-                maxLength={180}
-                onChange={(event) => {
-                  setOutputFilename(event.target.value)
-                  setFilenameEdited(true)
-                }}
-                aria-describedby="rdc-payables-filename-help"
-              />
-              <span id="rdc-payables-filename-help" className="text-xs leading-5 text-ink-faint">
-                Based on the selected month and today’s date. You can edit it; .xlsx is added automatically.
-              </span>
-            </label>
-          </div>
+          {reportInfo && (
+            <dl className="subpanel flex flex-col gap-3 p-4 text-sm sm:flex-row sm:flex-wrap sm:gap-x-10">
+              <div>
+                <dt className="font-medium text-ink-faint">GL cutoff month (always last month)</dt>
+                <dd className="mt-0.5 font-semibold text-ink">{reportInfo.cutoff_label}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="font-medium text-ink-faint">File name</dt>
+                <dd className="mt-0.5 font-semibold break-words text-ink">{reportInfo.filename}</dd>
+              </div>
+            </dl>
+          )}
 
           <div className="flex justify-stretch sm:justify-end">
             <Button
               onClick={() => void handleGenerate()}
               loading={submitting}
-              disabled={
-                !file ||
-                erpBusy ||
-                !/^\d{4}-(0[1-9]|1[0-2])$/.test(cutoffPeriod) ||
-                !outputFilename.trim()
-              }
+              disabled={!file || erpBusy}
             >
               Generate report
             </Button>
@@ -801,6 +759,16 @@ export default function RdcPayables() {
         {jobId && result && !result.needs_mapping_fix && (
           <EmailReportCard baseUrl={BASE} jobId={jobId} reportName="Loans & Advance, IOCL, TDS Report" />
         )}
+
+        {/* ── Mail: by hand, or by itself on a schedule ──────────────── */}
+        <ReportMail
+          base={BASE}
+          reportName="the Loans & Advance, IOCL, TDS Report"
+          showUnmapped
+          unmappedText={MAIL_UNMAPPED_TEXT}
+          mappingFixes={MAIL_MAPPING_FIXES}
+          unmappedHint="Map each value above and preview again, or preview anyway - those rows have a blank Region or Accounts Incharge."
+        />
 
         {/* ── Mapping tables ─────────────────────────────────────────── */}
         <GlassCard padding="lg" className="flex flex-col gap-5">

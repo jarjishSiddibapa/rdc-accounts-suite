@@ -6,6 +6,7 @@ import { AppShell } from '@/components/AppShell'
 import { DotField } from '@/components/DotField'
 import { Reveal, RevealGroup } from '@/components/Reveal'
 import { useAuth } from '@/lib/auth-context'
+import { canOpenApp } from '@/lib/app-access'
 import { formatIndianNumber, getIndianHour } from '@/lib/regional'
 import { getUserGreetingName } from '@/lib/user'
 import { preloadPage } from '@/lib/page-loaders'
@@ -74,13 +75,7 @@ export default function Dashboard() {
   const { user } = useAuth()
   const [companyFilter, setCompanyFilter] = useState<'All' | Company>('All')
 
-  const accessibleTools = useMemo(
-    () =>
-      tools.filter(
-        (tool) => user?.allowed_apps == null || user.allowed_apps.includes(tool.appKey),
-      ),
-    [user],
-  )
+  const accessibleTools = useMemo(() => tools.filter((tool) => canOpenApp(user, tool.appKey)), [user])
   const [query, setQuery] = useState('')
   const navigate = useNavigate()
   const visibleTools = useMemo(

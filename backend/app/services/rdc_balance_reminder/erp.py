@@ -91,6 +91,17 @@ GROUP BY apsa.customer_trx_id
 """
 
 
+ADDRESS_SQL = """
+SELECT cas.cust_account_id, su.primary_flag, su.status, cas.status,
+       loc.address1, loc.address2, loc.address3, loc.address4, loc.city, loc.state, loc.postal_code
+  FROM apps.hz_cust_acct_sites_all cas
+  JOIN apps.hz_cust_site_uses_all su ON su.cust_acct_site_id = cas.cust_acct_site_id AND su.site_use_code = 'BILL_TO'
+  JOIN apps.hz_party_sites ps ON ps.party_site_id = cas.party_site_id
+  JOIN apps.hz_locations loc ON loc.location_id = ps.location_id
+ WHERE cas.cust_account_id IN ({ids})
+"""
+
+
 def _chunks(values: list, size: int = _CHUNK) -> list[list]:
     return [values[i:i + size] for i in range(0, len(values), size)]
 
@@ -146,6 +157,31 @@ def _query(sql_template: str, values: list, extra_binds: dict | None = None):
         return _fetch_rows(cfg, sql, stop, binds=binds)[1]
 
     return task
+
+
+def address_text(parts) -> str:
+    """One line from the ERP's address columns, without the empty ones, repeats or stray commas."""
+    kept = []
+    for part in parts:
+        text = " ".join(str(part or "").split()).strip(" ,")
+        if text and text.casefold() not in (k.casefold() for k in kept):
+            kept.append(text)
+    return ", ".join(kept)
+
+
+def fetch_addresses(account_ids: list[int], cancel_event=None) -> dict[int, str]:
+    """account_id -> its billing address: the primary bill-to site that is active, else the next best."""
+    account_ids = sorted({int(a) for a in account_ids})
+    if not account_ids:
+        return {}
+    results = _run_parallel([_query(ADDRESS_SQL, chunk) for chunk in _chunks(account_ids)], cancel_event)
+    best: dict[int, tuple] = {}
+    for account, primary, use_status, site_status, *parts in (row for part in results for row in part):
+        text = address_text(parts)
+        key = (use_status == "A" and site_status == "A", primary == "Y", bool(text), text)
+        if int(account) not in best or key > best[int(account)][0]:
+            best[int(account)] = (key, text)
+    return {account: text for account, (_, text) in best.items()}
 
 
 ITEM_COLUMNS = ["payment_schedule_id", "account_id", "customer_trx_id", "class", "trx_number", "trx_date", "amount"]

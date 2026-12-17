@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import config, jobs, memory
 from app.database import Base
-from app.models import BackgroundJob, BackgroundResourceSlot
+from app.models import Application, BackgroundJob, BackgroundResourceSlot
 
 
 @compiles(LONGTEXT, "sqlite")
@@ -96,7 +96,7 @@ class ClaimTests(unittest.TestCase):
 
     def setUp(self):
         engine = create_engine("sqlite:///:memory:")
-        Base.metadata.create_all(engine, tables=[BackgroundJob.__table__, BackgroundResourceSlot.__table__])
+        Base.metadata.create_all(engine, tables=[BackgroundJob.__table__, BackgroundResourceSlot.__table__, Application.__table__])
         factory = sessionmaker(bind=engine)
         self.db = factory()
         self.addCleanup(self.db.close)

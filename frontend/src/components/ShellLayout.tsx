@@ -88,7 +88,7 @@ function PageLoading() {
  */
 export function ShellLayout() {
   const location = useLocation()
-  const { user } = useAuth()
+  const { user, recheck } = useAuth()
   const [finderOpen, setFinderOpen] = useState(false)
   const [title, setTitle] = useState('')
   const [navigationOpen, setNavigationOpen] = useState(false)
@@ -110,6 +110,10 @@ export function ShellLayout() {
       // Storage can be disabled by browser privacy settings; the resize still works for this page.
     }
   }, [sidebarWidth])
+
+  useEffect(() => {
+    void recheck()
+  }, [location.pathname, recheck])
 
   useEffect(() => {
     setNavigationOpen(false)

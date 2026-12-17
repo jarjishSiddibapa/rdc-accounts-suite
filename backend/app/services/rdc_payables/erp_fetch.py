@@ -312,6 +312,38 @@ def export_rows(names: list[str], rows: list[tuple]) -> list[list[str]]:
     return out
 
 
+def typed_rows(names: list[str], rows: list[tuple]) -> list[list]:
+    """The export's cells as values, in the order of ``EXPORT_HEADERS``: dates, numbers and text, None where empty.
+    For the workbook the Creditors Reports mail attaches; the same rows and columns as ``export_rows``."""
+    index: dict[str, int] = {}
+    for position, name in enumerate(names):
+        index.setdefault(name.upper(), position)
+    text_at = {i: index[n] for i, n in (
+        (0, "VENDOR_NAME"), (1, "MSME_REG_NUM"), (2, "MSME_TYPE"), (3, "SUPPLIER_NUMBER"), (4, "EMPLOYEE_NUMBER"),
+        (5, "INVOICE_NUM"), (9, "CURRENCY_CODE"), (10, "C_INVOICE_TYPE"), (11, "VENDOR_SITE_CODE"),
+        (12, "LIABILITY_ACC"), (13, "DISTRIBUTION_ACCOUNT"))}
+    date, gl_date, due = index["DATE"], index["GL_DATE"], index["DUE_DATE"]
+    invoiced, outstanding, days_due = index["ACCOUNTED_INV_AMOUNT"], index["OUTSTANDING"], index["C_DAYS_PAST_DUE1"]
+
+    def number(value):
+        return None if value is None else round(float(value), 2)
+
+    out = []
+    for row in rows:
+        cells = [None] * len(EXPORT_HEADERS)
+        for column, position in text_at.items():
+            cells[column] = _text(row[position]) or None
+        cells[6], cells[7], cells[16] = row[date] or None, row[gl_date] or None, row[due] or None
+        cells[14], cells[15] = number(row[invoiced]), number(row[outstanding])
+        days = row[days_due]
+        if days is not None:
+            cells[17] = int(days)
+            cells[18:23] = [0.0] * 5
+            cells[18 + sum(days > limit for limit in _BUCKET_LIMITS)] = cells[15]
+        out.append(cells)
+    return out
+
+
 def write_export(path, rows: list[list[str]]) -> None:
     """Save ``export_rows`` the way the ERP report's .xls holds them: an HTML table whose heading row has the blue
     background the report's parser looks for."""

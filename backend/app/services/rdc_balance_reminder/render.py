@@ -15,6 +15,7 @@ import html
 from pathlib import Path
 
 from app.config import DATA_DIR
+from app.services.rdc_balance_reminder import letter
 from app.services.rdc_balance_reminder.build import BUCKETS, BUCKET_KEYS
 
 COMPANY = "RDC Concrete (India) Limited"
@@ -79,8 +80,20 @@ def nice_date(iso_or_date) -> str:
     return d.strftime("%d %b %Y").lstrip("0")
 
 
-def subject_for(group: dict, as_on: _dt.date) -> str:
+# what goes with a reminder; runs made before the choice existed had the statement and the ledger
+DEFAULT_OPTIONS = {"ageing": True, "ledger": True, "letter": False}
+
+
+def subject_for(group: dict, as_on: _dt.date, options: dict = DEFAULT_OPTIONS) -> str:
     t = group["totals"]
+    if not options["ageing"]:
+        balance, date = t["balance"], as_on.strftime("%d-%m-%Y")
+        if balance > 0.005:
+            lead = "Payment Reminder and Balance Confirmation" if options["letter"] else "Payment Reminder"
+            return f"{lead} - {group['name']} - Total Outstanding Rs.{subject_amount(balance)} as on {date}"
+        lead = "Balance Confirmation" if options["letter"] else "Statement of Account"
+        money = f"Credit Balance Rs.{subject_amount(-balance)}" if balance < -0.005 else "Nil Balance"
+        return f"{lead} - {group['name']} - {money} as on {date}"
     return SUBJECT.format(name=group["name"], net=subject_amount(t["net_os"]), overdue=subject_amount(t["overdue"]),
                           date=as_on.strftime("%d-%m-%Y"))
 
@@ -96,10 +109,105 @@ _TH = (f"padding:9px 8px;background:{DEEP};color:#ffffff;font-size:12px;font-wei
        "text-align:center;white-space:nowrap;")
 
 
-def mail_html(group: dict, as_on: _dt.date, signature: str = "") -> str:
+def _ledger_from(as_on: _dt.date) -> str:
+    return nice_date(_dt.date(as_on.year if as_on.month >= 4 else as_on.year - 1, 4, 1))
+
+
+def _letters_word(group: dict) -> str:
+    """"", "letter" or "letters": what the mail calls the confirmations it carries."""
+    count = len(letter.customers_of(group))
+    return "" if not count else "letter" if count == 1 else "letters"
+
+
+def _confirm_text(word: str) -> str:
+    one = word == "letter"
+    return (f"Kindly sign the attached balance confirmation {word} and return {'it' if one else 'them'} to us. If the "
+            "balance does not agree with your books, please send us your account statement. If we do not receive a "
+            "reply within 15 days of the letter date, the balance shown will be taken as correct.")
+
+
+def _shell(body: str, signature: str) -> str:
+    sig = "<br>".join(_e(line) for line in (signature or "").strip().splitlines())
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:0;background:#ffffff;">
+<div style="font-family:Segoe UI,Calibri,Arial,sans-serif;max-width:1180px;padding:4px 2px;color:{INK};">
+<div style="height:4px;background:{GREEN};border-radius:2px;margin-bottom:18px;"></div>
+{body}
+<div style="margin-top:22px;font-size:14px;line-height:1.55;color:{INK};">{sig}</div>
+</div></body></html>"""
+
+
+_P = f'style="margin:0 0 12px;font-size:14px;line-height:1.6;color:{INK};"'
+
+
+def _balances_table(group: dict) -> str:
+    """Each customer's balance, for a group's mail without the ageing."""
+    rows = [c for c in group["customers"] if letter.needs_letter(c)]
+    if len(group["customers"]) < 2 or not rows:
+        return ""
+    cell = f"padding:7px 12px;border:1px solid {LINE};font-size:13px;color:{INK};"
+    head = f"padding:8px 12px;border:1px solid {DEEP};background:{DEEP};color:#ffffff;font-size:12px;font-weight:600;"
+    total = f"{cell}background:{TINT};font-weight:700;color:{DEEP};border-top:2px solid {GREEN};"
+    side = lambda v: "Dr" if v >= 0 else "Cr"       # noqa: E731
+    body = "".join(
+        f'<tr><td style="{cell}">{_e(c["code"])}</td><td style="{cell}">{_e(c["name"])}</td>'
+        f'<td style="{cell}text-align:right;white-space:nowrap;">{inr(abs(c["balance"]))}</td>'
+        f'<td style="{cell}text-align:center;">{side(c["balance"])}</td></tr>' for c in rows)
+    balance = group["totals"]["balance"]
+    return (
+        '<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:2px 0 18px;'
+        f'font-family:Segoe UI,Calibri,Arial,sans-serif;"><tr><th style="{head}">Customer Code</th>'
+        f'<th style="{head}text-align:left;">Customer Name</th><th style="{head}text-align:right;">Balance (&#8377;)</th>'
+        f'<th style="{head}">Dr / Cr</th></tr>{body}<tr><td colspan="2" style="{total}">TOTAL</td>'
+        f'<td style="{total}text-align:right;white-space:nowrap;">{inr(abs(balance), blank_zero=False)}</td>'
+        f'<td style="{total}text-align:center;">{side(balance)}</td></tr></table>')
+
+
+def _plain_mail(group: dict, as_on: _dt.date, signature: str, options: dict) -> str:
+    """The mail without the ageing: the balance, what is attached and what the customer is asked to do."""
+    balance = group["totals"]["balance"]
+    when = nice_date(as_on)
+    word = _letters_word(group) if options["letter"] else ""
+    attached = []
+    if options["ledger"]:
+        attached.append(f"your customer ledger (GL) from {_ledger_from(as_on)} to {when} (Excel)")
+    if word:
+        attached.append(f"the balance confirmation {word} (PDF)")
+    parts = [f"<p {_P}>Dear Sir/Madam,</p>",
+             f'<p {_P}><strong style="color:{GREEN};">Greetings from {COMPANY}!</strong></p>']
+    if attached:
+        parts.append(f'<p {_P}>Please find attached {" and ".join(attached)} for <strong>{_e(group["name"])}</strong>.</p>')
+    else:
+        parts.append(f'<p {_P}>This is regarding the account of <strong>{_e(group["name"])}</strong>.</p>')
+    if abs(balance) < 0.005:
+        parts.append(f"<p {_P}>As per our books, the account shows a <strong>nil balance</strong> as on "
+                     f"<strong>{when}</strong>.</p>")
+    else:
+        kind = "debit" if balance > 0 else "credit"
+        parts.append(f"<p {_P}>As per our books, the account shows a {kind} balance of "
+                     f"<strong>Rs.{inr(abs(balance))}</strong> as on <strong>{when}</strong>.</p>")
+    parts.append(_balances_table(group))
+    if balance > 0.005:
+        parts.append(f"<p {_P}>We request you to kindly arrange for the release of the due amount at the earliest.</p>")
+    if word:
+        parts.append(f"<p {_P}>{_confirm_text(word)}</p>")
+    if balance > 0.005:
+        parts.append(f"<p {_P}>In case the payment has already been processed, please share the payment details for "
+                     "our reference.</p>")
+    parts.append(f"<p {_P}>Thank you for your cooperation.</p>")
+    return _shell("\n".join(p for p in parts if p), signature)
+
+
+def mail_html(group: dict, as_on: _dt.date, signature: str = "", options: dict = DEFAULT_OPTIONS) -> str:
+    if not options["ageing"]:
+        return _plain_mail(group, as_on, signature, options)
     t = group["totals"]
     when = nice_date(as_on)
-    ledger_from = nice_date(_dt.date(as_on.year if as_on.month >= 4 else as_on.year - 1, 4, 1))
+    attached = "The attached PDF statement lists every open invoice and receipt"
+    if options["ledger"]:
+        attached += (f", and the attached customer ledger (Excel) every entry of the account from {_ledger_from(as_on)} "
+                     f"to {when}")
+    word = _letters_word(group) if options["letter"] else ""
     head = ["Customer<br>Code", "Customer Name", "Pay<br>Term", "Net O/S<br>Amt", "Unapplied<br>Amt",
             "O/S<br>Amount"] + [label for _, label, _, _ in BUCKETS] + ["Overdue<br>Amt"]
     rows = []
@@ -153,28 +261,29 @@ def mail_html(group: dict, as_on: _dt.date, signature: str = "") -> str:
                "received, not yet adjusted")
         + "</tr></table>"
     )
-    sig = "<br>".join(_e(line) for line in (signature or "").strip().splitlines())
-    p = f'style="margin:0 0 12px;font-size:14px;line-height:1.6;color:{INK};"'
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head>
-<body style="margin:0;padding:0;background:#ffffff;">
-<div style="font-family:Segoe UI,Calibri,Arial,sans-serif;max-width:1180px;padding:4px 2px;color:{INK};">
-<div style="height:4px;background:{GREEN};border-radius:2px;margin-bottom:18px;"></div>
-<p {p}>Dear Sir/Madam,</p>
-<p {p}><strong style="color:{GREEN};">Greetings from {COMPANY}!</strong></p>
-<p {p}>Please find below the outstanding statement for <strong>{_e(group["name"])}</strong>.</p>
-<p {p}>As on date, the total outstanding amount is <strong>Rs.{inr(t["net_os"], blank_zero=False)}</strong>,
+    confirm = ""
+    if word:
+        confirm = f"<p {_P}>{_confirm_text(word)}"
+        if abs(t["balance"] - t["net_os"]) >= 1:
+            kind = "debit" if t["balance"] >= 0 else "credit"
+            confirm += (f" The {word} {'shows' if word == 'letter' else 'show'} the balance as per our ledger, a {kind} "
+                        f"balance of Rs.{inr(abs(t['balance']), blank_zero=False)}.")
+        confirm += "</p>"
+    return _shell(f"""<p {_P}>Dear Sir/Madam,</p>
+<p {_P}><strong style="color:{GREEN};">Greetings from {COMPANY}!</strong></p>
+<p {_P}>Please find below the outstanding statement for <strong>{_e(group["name"])}</strong>.</p>
+<p {_P}>As on date, the total outstanding amount is <strong>Rs.{inr(t["net_os"], blank_zero=False)}</strong>,
 out of which <strong style="color:{RED};">Rs.{inr(t["overdue"], blank_zero=False)}</strong> is overdue as on
 <strong>{when}</strong>. We request you to kindly arrange for the release of the due amount at the earliest.</p>
 {tiles}
 <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:{DEEP};">Ageing Details</p>
 {table}
 <p style="margin:10px 0 18px;font-size:12px;color:{MUTED};">Amounts in &#8377;. Net O/S is the outstanding less the
-unapplied receipts. The attached PDF statement lists every open invoice and receipt, and the attached customer ledger (Excel) every entry of the account from {ledger_from} to {when}.</p>
-<p {p}>In case the payment has already been processed, please share the payment details for our reference.</p>
-<p {p}>Your prompt support in closing the above dues will be highly appreciated.</p>
-<p {p}>Thank you for your cooperation.</p>
-<div style="margin-top:22px;font-size:14px;line-height:1.55;color:{INK};">{sig}</div>
-</div></body></html>"""
+unapplied receipts. {attached}.</p>
+{confirm}
+<p {_P}>In case the payment has already been processed, please share the payment details for our reference.</p>
+<p {_P}>Your prompt support in closing the above dues will be highly appreciated.</p>
+<p {_P}>Thank you for your cooperation.</p>""", signature)
 
 
 # ── the PDF statement ────────────────────────────────────────────────────────────────────────────────────────────
@@ -438,8 +547,8 @@ async def _launch(pw):
         return await pw.chromium.launch(headless=True)
 
 
-def render_pdfs(jobs: list[tuple[str, Path, str]], progress=None, concurrency: int = 4) -> None:
-    """Draw each (html, path, as-on text) to its PDF with one Chromium, on up to ``concurrency`` pages at once.
+def render_pdfs(jobs: list[tuple[str, Path, str | None]], progress=None, concurrency: int = 4) -> None:
+    """Draw each (html, path, as-on text; None for a confirmation letter) to its PDF with one Chromium, on up to ``concurrency`` pages at once.
 
     A page is opened once and used for one statement after another. The largest statements start first, so a big one
     is not left running alone at the end."""
@@ -463,12 +572,15 @@ def render_pdfs(jobs: list[tuple[str, Path, str]], progress=None, concurrency: i
                         await page.set_content(markup, wait_until="load", timeout=300_000)
                         # written under another name first, so a half-drawn statement is never picked up
                         part = path.with_name(path.stem + ".part")
-                        await page.pdf(
-                            path=str(part), format="A4", landscape=True, print_background=True,
-                            display_header_footer=True, header_template="<span></span>",
-                            footer_template=_FOOTER.replace("{when}", html.escape(when)),
-                            margin={"top": "12mm", "bottom": "14mm", "left": "11mm", "right": "11mm"},
-                        )
+                        if when is None:        # the letter sets its own A4 portrait page and margins
+                            await page.pdf(path=str(part), print_background=True, prefer_css_page_size=True)
+                        else:
+                            await page.pdf(
+                                path=str(part), format="A4", landscape=True, print_background=True,
+                                display_header_footer=True, header_template="<span></span>",
+                                footer_template=_FOOTER.replace("{when}", html.escape(when)),
+                                margin={"top": "12mm", "bottom": "14mm", "left": "11mm", "right": "11mm"},
+                            )
                         part.replace(path)
                         done += 1
                         if progress:

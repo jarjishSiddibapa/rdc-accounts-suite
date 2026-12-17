@@ -34,7 +34,7 @@ from typing import Any, Callable
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from app import config, memory
+from app import app_switch, config, memory
 from app.client_context import current_tab_id, normalize_tab_id
 from app.database import SessionLocal
 from app.models import BackgroundJob, BackgroundJobAction, BackgroundResourceSlot
@@ -83,6 +83,10 @@ _ALLOWED_TASKS = frozenset(
         "app.services.unidentified_entries.auto_mail:run_preview_job",
         "app.services.unaccounted.auto_mail:run_auto_mail_job",
         "app.services.unaccounted.auto_mail:run_preview_job",
+        "app.services.rdc_payables.auto_mail:run_auto_mail_job",
+        "app.services.rdc_payables.auto_mail:run_preview_job",
+        "app.services.creditors_mailer.auto_mail:run_auto_mail_job",
+        "app.services.creditors_mailer.auto_mail:run_preview_job",
         "app.routers.ultrafine_balance_confirmation:_job_preview",
         "app.routers.ultrafine_balance_confirmation:_job_send",
         "app.routers.ultrafine_payment_reminder:_job_preview",
@@ -97,10 +101,12 @@ _ALLOWED_TASKS = frozenset(
         "app.routers.lc_stamper:_run_job",
         "app.routers.sales_invoices:_run_job",
         "app.routers.hundi_separator:_run_job",
+        "app.routers.iocl_reco:_run_job",
         "app.routers.bank_reco:_run_job",
         "app.routers.rdc_balance_reminder:_job_preview",
         "app.routers.rdc_balance_reminder:_job_statement",
         "app.routers.rdc_balance_reminder:_job_ledger",
+        "app.routers.rdc_balance_reminder:_job_letter",
         "app.routers.rdc_balance_reminder:_job_zip",
         "app.routers.rdc_balance_reminder:_job_send",
         "app.services.sales_invoices.customers:refresh_job",
@@ -114,6 +120,12 @@ _RESOURCE_BY_TASK = {
     "app.routers.unaccounted_txn:_job_erp_fetch": "oracle-gst",
     "app.services.unaccounted.auto_mail:run_auto_mail_job": "oracle-gst",
     "app.services.unaccounted.auto_mail:run_preview_job": "oracle-gst",
+    # the payables ageing is read on several connections at once: one at a time with the other big reads
+    "app.services.rdc_payables.auto_mail:run_auto_mail_job": "oracle-gst",
+    "app.services.rdc_payables.auto_mail:run_preview_job": "oracle-gst",
+    # the Unaccounted / MRN / PO and payables reads together
+    "app.services.creditors_mailer.auto_mail:run_auto_mail_job": "oracle-gst",
+    "app.services.creditors_mailer.auto_mail:run_preview_job": "oracle-gst",
     "app.services.gst_invoice_adder.auto_mail:run_auto_mail_job": "oracle-gst",
     "app.services.gst_invoice_adder.auto_mail:run_preview_job": "oracle-gst",
     # builds the GST report too, on the same connection allowance
@@ -825,6 +837,35 @@ def _recover_stale_jobs(db, now: datetime) -> None:
             job.not_before = now + timedelta(seconds=2)
 
 
+def _cancel_switched_off(job: BackgroundJob, now: datetime) -> None:
+    job.status = "cancelled"
+    job.phase = "Cancelled: the application is switched off"
+    job.cancel_requested = True
+    job.finished_at = now
+    job.updated_at = now
+
+
+def cancel_queued_jobs_of(app_key: str) -> int:
+    """Cancel an application's waiting jobs as it is switched off. A job already running is left to finish, so a
+    batch of mails is never cut off half way."""
+    now = _utcnow()
+    db = SessionLocal()
+    try:
+        waiting = (
+            db.query(BackgroundJob)
+            .filter(BackgroundJob.status == "queued", BackgroundJob.is_deleted.is_(False))
+            .with_for_update(skip_locked=True)
+            .all()
+        )
+        mine = [job for job in waiting if app_switch.app_of_task(job.task_name) == app_key]
+        for job in mine:
+            _cancel_switched_off(job, now)
+        db.commit()
+        return len(mine)
+    finally:
+        db.close()
+
+
 def _claim_next_job_once(worker_id: str) -> str | None:
     now = _utcnow()
     db = SessionLocal()
@@ -845,6 +886,11 @@ def _claim_next_job_once(worker_id: str) -> str | None:
             .first()
         )
         if job is None:
+            db.commit()
+            return None
+
+        if not app_switch.is_active(db, app_switch.app_of_task(job.task_name)):
+            _cancel_switched_off(job, now)
             db.commit()
             return None
 

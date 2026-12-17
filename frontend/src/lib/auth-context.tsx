@@ -37,6 +37,8 @@ export interface AuthUser {
   // Regular users receive only explicit grants (an empty list means no app
   // access). Null is reserved for admins, who always have full access.
   allowed_apps: string[] | null
+  // Applications an administrator switched off: hidden from everyone, admins included.
+  inactive_apps?: string[]
   // True while an administrator chose the password: the person must pick their own before the app opens.
   must_change_password?: boolean
 }
@@ -47,6 +49,7 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
   refresh: () => Promise<void>
+  recheck: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
@@ -156,6 +159,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     )
   }, [user])
 
+  // Picks up what an administrator changed meanwhile (an application switched off, access given) without
+  // disturbing the page: nothing happens when nothing changed or the check fails.
+  const recheck = useCallback(async () => {
+    try {
+      const me = await get<AuthUser>('/auth/me')
+      setUser((current) => (current && JSON.stringify(current) !== JSON.stringify(me) ? me : current))
+    } catch {
+      // The next request of the page itself reports a real problem.
+    }
+  }, [])
+
   const login = useCallback(async (email: string, password: string) => {
     await openingCheck.current
     const me = await post<AuthUser>('/auth/login', { email, password })
@@ -176,8 +190,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo(
-    () => ({ user, loading, login, logout, refresh }),
-    [user, loading, login, logout, refresh],
+    () => ({ user, loading, login, logout, refresh, recheck }),
+    [user, loading, login, logout, refresh, recheck],
   )
 
   return (

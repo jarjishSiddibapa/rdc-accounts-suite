@@ -32,6 +32,7 @@ const CreditorsAgeing = lazy(PAGE_LOADERS['/tools/creditors-ageing'])
 const TrialBalanceFormatter = lazy(PAGE_LOADERS['/tools/trial-balance-formatter'])
 const UntaggedInvoicesReport = lazy(PAGE_LOADERS['/tools/untagged-invoices-report'])
 const DebtorsReportsAutoMailer = lazy(PAGE_LOADERS['/tools/debtors-reports-auto-mailer'])
+const CreditorsReportsAutoMailer = lazy(PAGE_LOADERS['/tools/creditors-reports-auto-mailer'])
 const RdcSalesRegisterReport = lazy(PAGE_LOADERS['/tools/rdc-sales-register-report'])
 const UnidentifiedEntries = lazy(PAGE_LOADERS['/tools/unidentified-entries'])
 const LcStamper = lazy(PAGE_LOADERS['/tools/lc-stamper'])
@@ -41,6 +42,7 @@ const DmsDownloader = lazy(PAGE_LOADERS['/tools/dms-invoice-downloader'])
 const HundiSeparator = lazy(PAGE_LOADERS['/tools/hundi-party-separator'])
 const BankReco = lazy(PAGE_LOADERS['/tools/bank-reco'])
 const RdcBalanceReminder = lazy(PAGE_LOADERS['/tools/rdc-balance-reminder'])
+const IoclReco = lazy(PAGE_LOADERS['/tools/iocl-reco'])
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -269,6 +271,12 @@ export default function App() {
             }
           />
           <Route
+            path="/tools/creditors-reports-auto-mailer"
+            element={
+              protectedPage(<AppGuard appKey="creditors-reports-auto-mailer"><CreditorsReportsAutoMailer /></AppGuard>)
+            }
+          />
+          <Route
             path="/tools/rdc-sales-register-report"
             element={
               protectedPage(<AppGuard appKey="rdc-sales-register-report"><RdcSalesRegisterReport /></AppGuard>)
@@ -308,6 +316,12 @@ export default function App() {
             path="/tools/hundi-party-separator"
             element={
               protectedPage(<AppGuard appKey="hundi-party-separator"><HundiSeparator /></AppGuard>)
+            }
+          />
+          <Route
+            path="/tools/iocl-reco"
+            element={
+              protectedPage(<AppGuard appKey="ultrafine-iocl-reco"><IoclReco /></AppGuard>)
             }
           />
           <Route

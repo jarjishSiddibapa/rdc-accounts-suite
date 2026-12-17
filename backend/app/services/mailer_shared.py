@@ -330,7 +330,7 @@ def _plain_to_html(text: str) -> str:
 
 # ── Excel-sheet → HTML table (reads actual cell formatting from file) ─────────
 def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, class_prefix: str = "t",
-                  skip_rows: tuple = ()) -> str:
+                  skip_rows: tuple = (), as_shown: bool = False) -> str:
     """Open the saved Excel file and convert the pivot sheet to an HTML table
     that exactly mirrors the formatting in the report: fill colors, bold,
     font size, font name, text alignment — all read directly from the cells.
@@ -348,6 +348,9 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
     becomes a ``.<class_prefix>N`` rule appended to the list, which the caller
     must place in the mail's <head>; use a different ``class_prefix`` for each
     table in the same mail.
+
+    ``as_shown``: merged cells span their columns and rows, and a number whose cell format has no decimals is shown
+    without them, so a pivot with grouped headings looks like its sheet.
     """
     from openpyxl.cell.cell import MergedCell as _MergedCell
 
@@ -553,7 +556,7 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
             f"font-size:{font_size}pt",
             f"text-align:{align}",
             "border:1px solid #000000",
-            "padding:5px 10px",
+            "padding:4px 6px" if as_shown else "padding:5px 10px",
             "white-space:nowrap",
         ]
         if bold:
@@ -588,6 +591,11 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
         'font-size:11pt;margin:4px 0 18px 0;">'
     ]
 
+    spans = {
+        (merged.min_row, merged.min_col): (merged.max_row - merged.min_row + 1, merged.max_col - merged.min_col + 1)
+        for merged in ws.merged_cells.ranges
+    } if as_shown else {}
+
     for row in ws.iter_rows():
         if row and row[0].row in skip_rows:
             continue
@@ -602,15 +610,21 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
         lines.append("<tr>")
         for cell, display_value in zip(row, display_row):
             if isinstance(cell, _MergedCell):
-                # continuation cell of a merge — render empty, no extra border
-                lines.append('<td style="border:none;padding:0;"></td>')
+                # continuation cell of a merge — covered by the first cell's span, else empty with no extra border
+                if not as_shown:
+                    lines.append('<td style="border:none;padding:0;"></td>')
                 continue
             css = _cell_css(cell)
-            val = _fmt_val(display_value)
+            shown = display_value
+            if as_shown and isinstance(shown, (int, float)) and "." not in str(cell.number_format):
+                shown = int(round(shown))
+            val = _fmt_val(shown)
             # a number format with an empty zero part ("...;;@") shows zero as blank in Excel: the mail does too
             if display_value == 0 and str(cell.number_format).endswith(";;@") and str(cell.value).startswith("=ROUND("):
                 val = ""
-            lines.append(f'<td {_cell_attr(css)}>{val}</td>')
+            rowspan, colspan = spans.get((cell.row, cell.column), (1, 1))
+            span = (f' rowspan="{rowspan}"' if rowspan > 1 else "") + (f' colspan="{colspan}"' if colspan > 1 else "")
+            lines.append(f'<td {_cell_attr(css)}{span}>{val}</td>')
         lines.append("</tr>")
 
     lines.append("</table>")
@@ -619,19 +633,25 @@ def sheet_to_html(path: str, sheet_name: str, css_sink: list | None = None, clas
 
 
 # ── Email composition ─────────────────────────────────────────────────────────
+def report_table_list(unaccounted_path: str | None, mrn_path: str | None, po_path: str | None,
+                      css_sink: list | None = None) -> list[tuple[str, str]]:
+    """(title, table) of each of the Unaccounted / Pending MRN / Uninvoiced Expense workbooks there is, in that order,
+    for a mail that numbers its own headings. ``css_sink``: compact tables (see ``sheet_to_html``), for a mail that
+    carries so many of them that Gmail would otherwise clip it."""
+    return [(title, sheet_to_html(path, sheet, css_sink, prefix)) for title, path, sheet, prefix in (
+        ("Unaccounted Transactions", unaccounted_path, "Main", "a"),
+        ("Pending MRN", mrn_path, "Locationwise Pivot", "m"),
+        ("Uninvoiced Expenses", po_path, "Main", "p"),
+    ) if path]
+
+
 def report_tables(unaccounted_path: str | None, mrn_path: str | None, po_path: str | None) -> list[str]:
     """The tables of the Unaccounted / Pending MRN / Uninvoiced Expense mail, read from the built workbooks, in
     that order; numbered headings when there is more than one."""
-    included = [
-        (title, path, sheet) for title, path, sheet in (
-            ("Unaccounted Transactions", unaccounted_path, "Main"),
-            ("Pending MRN", mrn_path, "Locationwise Pivot"),
-            ("Uninvoiced Expenses", po_path, "Main"),
-        ) if path
-    ]
+    included = report_table_list(unaccounted_path, mrn_path, po_path)
     return [
-        ("" if len(included) == 1 else f'<p><b>{number}. {title}:</b></p>\n') + sheet_to_html(path, sheet)
-        for number, (title, path, sheet) in enumerate(included, 1)
+        ("" if len(included) == 1 else f'<p><b>{number}. {title}:</b></p>\n') + table
+        for number, (title, table) in enumerate(included, 1)
     ]
 
 

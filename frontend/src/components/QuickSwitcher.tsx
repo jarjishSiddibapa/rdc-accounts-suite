@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { CornerDownLeft, LayoutDashboard, Search, Settings } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { useAuth } from '@/lib/auth-context'
+import { canOpenApp } from '@/lib/app-access'
 import { preloadPage } from '@/lib/page-loaders'
 import { recentTools } from '@/lib/recent-tools'
 import { searchTools } from '@/lib/tool-search'
@@ -25,7 +26,7 @@ export function QuickSwitcher({ open, onClose }: { open: boolean; onClose: () =>
 
   const results = useMemo(() => {
     if (!open) return []
-    const mine = TOOLS_CATALOG.filter((tool) => user?.allowed_apps == null || user.allowed_apps.includes(tool.appKey))
+    const mine = TOOLS_CATALOG.filter((tool) => canOpenApp(user, tool.appKey))
     if (query.trim()) return searchTools([...mine, ...OTHER_PAGES], query)
     const recent = user ? recentTools(user.email) : []
     const first = recent.map((path) => mine.find((tool) => tool.to === path)).filter((tool): tool is ToolCatalogEntry => !!tool)

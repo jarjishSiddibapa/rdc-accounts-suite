@@ -208,11 +208,14 @@ def refresh_job() -> dict:
 def enqueue_due_refresh(owner_id: int = 0) -> str | None:
     """Called by the scheduler every few seconds: queue a refresh when the list is older than a day. A failed
     attempt is retried after half an hour, not at once."""
+    from app import app_switch
     from app.database import SessionLocal
     from app.jobs import submit_job
 
     db = SessionLocal()
     try:
+        if not app_switch.is_active(db, "sales-invoices"):
+            return None
         row = sync_row(db)
         now = datetime.utcnow()
         running = bool(row.running_since and now - row.running_since < RUNNING_LOCK)

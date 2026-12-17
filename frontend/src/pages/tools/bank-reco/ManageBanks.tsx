@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Pencil, Plus, RefreshCw } from 'lucide-react'
+import { Switch } from '@/components/Switch'
 import { Button } from '@/components/Button'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { GlassCard } from '@/components/GlassCard'
 import { SearchBox } from '@/components/SearchBox'
 import { get, post, put } from '@/lib/api'
 import { formatIndianNumber } from '@/lib/regional'
-import { cn } from '@/utils/cn'
 import { Field, message } from '../hsbc/parts'
 import type { Bank, Layout } from './types'
 
@@ -18,16 +18,6 @@ interface Draft { name: string; gl_code: string; erp_account: string; layout: st
 const toDraft = (b: Bank): Draft => ({ name: b.name, gl_code: b.gl_code, erp_account: b.erp_account, layout: b.layout, is_active: b.is_active, notes: b.notes })
 const EMPTY: Draft = { name: '', gl_code: '', erp_account: '', layout: 'generic', is_active: true, notes: '' }
 const erpName = (r: ErpBank) => (r.bank || r.name || r.num).trim()
-
-/** An on/off switch that saves at once. */
-function Switch({ on, label, disabled, onChange }: { on: boolean; label: string; disabled?: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
-      className={cn('relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50', on ? 'bg-accent' : 'bg-border')}>
-      <span className={cn('absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all', on ? 'left-[22px]' : 'left-0.5')} />
-    </button>
-  )
-}
 
 /** Admin only: every bank in one list. Switch a bank on to put it in the reports; ERP bank accounts not added yet are listed too. */
 export function ManageBanks({ banks, layouts, onChanged }: { banks: Bank[]; layouts: Layout[]; onChanged: () => void }) {

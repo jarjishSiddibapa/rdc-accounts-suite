@@ -22,7 +22,7 @@ from app.database import Base
 from app.jobs import JobUserError
 from app.permissions import APP_KEYS, APP_LABELS
 from app.routers import rdc_balance_reminder as router
-from app.services.rdc_balance_reminder import directory, erp, ledger, render, runner
+from app.services.rdc_balance_reminder import directory, erp, ledger, letter, render, runner
 from app.services.rdc_balance_reminder.models import BalanceReminderList
 
 AS_ON = dt.date(2026, 11, 30)
@@ -90,6 +90,7 @@ class _Run(unittest.TestCase):
         self._patch(directory, "ensure_loaded")
         self._patch(erp, "fetch", side_effect=_erp_data)
         self.ledger_fetch = self._patch(ledger, "fetch", side_effect=_ledger_data)
+        self.addresses = self._patch(erp, "fetch_addresses", return_value={1: "1 Made-up Road, Testville, 400001"})
 
     def _patch(self, target, name, **kwargs):
         patcher = mock.patch.object(target, name, **kwargs)
@@ -350,11 +351,96 @@ class RouterTest(_Run):
         self.assertEqual(router.save_list(body, db, self.user)["id"], saved["id"])     # the name comes back
 
 
+WITHOUT_AGEING = {"include_ageing": False, "include_ledger": True, "include_letter": True}
+
+
+class IncludeOptionsTest(_Run):
+    """The three switches: ageing, customer GL and balance confirmation letter."""
+
+    def sent(self, **options):
+        self.prepare(**options)
+        self.data = runner.load(self.folder)
+        self.group = next(g for g in self.data["groups"] if g["name"] == "Sample Group")
+        report = runner.send(self.folder, self.data, [{"id": self.group["id"]}], SENDER)
+        self.assertEqual([r["status"] for r in report], ["sent"], report)
+        _, _, _, _, subject, body, attachments = self.mail.call_args.args
+        return subject, body, [Path(a).name for a in attachments]
+
+    def test_without_the_ageing_only_the_ledger_and_the_letter_go(self):
+        subject, body, files = self.sent(**WITHOUT_AGEING)
+        self.assertEqual(self.group["totals"]["balance"], 1100.50)     # the ledgers' closing balances
+        self.assertIn("Payment Reminder and Balance Confirmation - Sample Group", subject)
+        self.assertNotIn("Overdue", subject)
+        self.assertEqual(len(files), 2)
+        self.assertTrue(files[0].endswith(".xlsx"))
+        self.assertIn("Balance Confirmation as on 30-11-2026.pdf", files[1])
+        for words in ("Ageing", "overdue", "statement lists", "181-365"):
+            self.assertNotIn(words, body)
+        for words in ("customer ledger (GL) from 1 Apr 2026", "balance confirmation letters", "1,100.50", "1,150.50"):
+            self.assertIn(words, body)
+
+    def test_the_letter_page_of_each_customer(self):
+        self.prepare(**WITHOUT_AGEING)
+        data = runner.load(self.folder)
+        group = next(g for g in data["groups"] if g["name"] == "Sample Group")
+        markup = letter.letters_html(group, AS_ON, dt.date(2026, 12, 1))
+        self.assertEqual(markup.count('class="letter"'), 2)
+        for words in ("1 Made-up Road", "debit Balance of Rs: 1,150.50", "credit Balance of Rs: 50.00",
+                      "Rupees One Thousand One Hundred Fifty and Fifty Paise Only", "01-Dec-2026", "30-Nov-2026",
+                      "Authorised Signatory"):
+            self.assertIn(words, markup)
+
+    def test_the_ledger_alone(self):
+        subject, body, files = self.sent(include_ageing=False, include_ledger=True, include_letter=False)
+        self.assertTrue(subject.startswith("Payment Reminder - Sample Group"), subject)
+        self.assertEqual([f.rsplit(".", 1)[1] for f in files], ["xlsx"])
+        self.assertNotIn("confirmation", body.lower())
+        self.addresses.assert_not_called()
+
+    def test_the_letter_alone(self):
+        subject, body, files = self.sent(include_ageing=False, include_ledger=False, include_letter=True)
+        self.assertEqual([f.rsplit(".", 1)[1] for f in files], ["pdf"])
+        self.assertNotIn("ledger (GL)", body)
+        self.assertEqual(self.ledger_fetch.call_count, 1)          # still read, for the balance
+
+    def test_the_ageing_with_the_letter_says_when_the_balances_differ(self):
+        subject, body, files = self.sent(include_ageing=True, include_ledger=True, include_letter=True)
+        self.assertIn("Total Overdue", subject)
+        self.assertEqual(len(files), 5)        # three statements, the ledger and the letters
+        self.assertIn("Ageing Details", body)
+        self.assertIn("balance as per our ledger", body)
+        self.assertTrue(any("differs from the open items" in w for w in self.group["warnings"]))
+
+    def test_nothing_switched_on_is_refused(self):
+        off = {"include_ageing": False, "include_ledger": False, "include_letter": False}
+        with self.assertRaises(JobUserError):
+            self.prepare(**off)
+        with self.assertRaises(HTTPException) as refused:
+            router.preview(router.PreviewBody(selection=[{"kind": "customer", "code": "1001"}],
+                                              as_on="2026-11-30", **off), mock.Mock(id=7))
+        self.assertEqual(refused.exception.status_code, 400)
+
+    def test_the_page_starts_with_the_ageing_off(self):
+        body = router.PreviewBody(selection=[{"kind": "customer", "code": "1001"}], as_on="2026-11-30")
+        self.assertEqual((body.include_ageing, body.include_ledger, body.include_letter), (False, True, True))
+
+
+class LetterTextTest(unittest.TestCase):
+    def test_amounts_in_words(self):
+        for value, words in ((1, "One"), (100000, "One Lakh"), (12345678, "One Crore Twenty Three Lakh Forty Five "
+                             "Thousand Six Hundred Seventy Eight"), (-50.25, "Fifty and Twenty Five Paise")):
+            self.assertEqual(letter.amount_in_words(value), words)
+
+    def test_an_address_is_joined_without_gaps_or_repeats(self):
+        self.assertEqual(erp.address_text(["1 Road,", None, "  ", "Testville", "testville", "400001"]),
+                         "1 Road, Testville, 400001")
+
+
 class RegisteredTest(unittest.TestCase):
     def test_the_app_and_its_jobs_are_registered(self):
         self.assertIn("rdc-balance-reminder", APP_KEYS)
         self.assertEqual(APP_LABELS["rdc-balance-reminder"], "RDC Customer Balance Reminder")
-        for name in ("_job_preview", "_job_statement", "_job_ledger", "_job_zip", "_job_send"):
+        for name in ("_job_preview", "_job_statement", "_job_ledger", "_job_letter", "_job_zip", "_job_send"):
             self.assertIn(f"app.routers.rdc_balance_reminder:{name}", jobs._ALLOWED_TASKS)
         send = "app.routers.rdc_balance_reminder:_job_send"
         self.assertIn(send, jobs._DETACHED_TASKS)

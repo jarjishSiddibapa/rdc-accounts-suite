@@ -20,7 +20,7 @@ from app.jobs import JobUserError, cancel_job, claim_job_action, finish_job_acti
 from app.permissions import require_app_access
 from app.regional import today_ist
 from app.services import mailer_shared, send_history
-from app.services.rdc_balance_reminder import directory, render, runner
+from app.services.rdc_balance_reminder import directory, letter, render, runner
 from app.services.rdc_balance_reminder.models import BalanceReminderList
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,24 @@ def _job_statement(run_name: str, group_id: int, progress_cb=None) -> dict:
         if progress_cb:
             progress_cb(0.05 + 0.9 * done / total, "Drawing the statement...")
 
-    path = runner.statements(folder, data, [group], False, drawn)[group_id][0]
+    files = runner.statements(folder, data, [group], False, drawn, letters=False)[group_id]
+    if not files:
+        raise JobUserError("This preview was built without the ageing, so it has no statement PDF.")
+    return {"status": "file", "run": run_name, "file": files[0].relative_to(folder).as_posix()}
+
+
+def _job_letter(run_name: str, group_id: int, progress_cb=None) -> dict:
+    folder = runner.run_dir(run_name)
+    data = runner.load(folder)
+    group = next((g for g in data["groups"] if g["id"] == group_id), None)
+    if group is None:
+        raise JobUserError("The list has changed. Build the preview again.")
+    if not runner.options_of(data)["letter"] or not letter.customers_of(group):
+        raise JobUserError("There is no confirmation letter for this reminder.")
+    if progress_cb:
+        progress_cb(0.3, "Drawing the confirmation letter...")
+    runner.statements(folder, {**data, "options": {**runner.options_of(data), "ageing": False}}, [group], False)
+    path = runner.letter_file(folder, group, runner.as_on_of(data))
     return {"status": "file", "run": run_name, "file": path.relative_to(folder).as_posix()}
 
 
@@ -163,6 +180,9 @@ class PreviewBody(BaseModel):
     fixed_cc: str = Field("", max_length=2000)
     split: Literal["group", "customer"] = "group"
     attach: Literal["both", "group"] = "both"
+    include_ageing: bool = False
+    include_ledger: bool = True
+    include_letter: bool = True
 
 
 @router.post("/preview")
@@ -173,6 +193,9 @@ def preview(body: PreviewBody, user=Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="Pick a valid as-on date.") from exc
     if as_on > today_ist():
         raise HTTPException(status_code=400, detail="The as-on date cannot be in the future.")
+    if not (body.include_ageing or body.include_ledger or body.include_letter):
+        raise HTTPException(status_code=400,
+                            detail="Switch on at least one of Ageing, Customer GL or Balance confirmation.")
     return {"job_id": submit_job(_job_preview, body.model_dump(), user.id, owner_id=user.id)}
 
 
@@ -213,18 +236,26 @@ def mail_preview(job_id: str, group_id: int, user=Depends(get_current_user)):
     if group is None:
         raise HTTPException(status_code=404, detail="Build the preview again.")
     return {"subject": group["subject"],
-            "html": render.mail_html(group, runner.as_on_of(data), data.get("signature", ""))}
+            "html": render.mail_html(group, runner.as_on_of(data), data.get("signature", ""), runner.options_of(data))}
 
 
 @router.get("/runs/{job_id}/page/{group_id}")
 def statement_page(job_id: str, group_id: int, full: bool = False, user=Depends(get_current_user)):
-    """The group's statement to look at on the screen: its first page, or all of it. Same layout as the PDF."""
+    """The group's PDF to look at on the screen (the statement with the ageing, else the confirmation letter): its
+    first page, or all of it. Same layout as the PDF."""
     _, folder = _preview_of(job_id, user.id)
     data = runner.load(folder)
     group = next((g for g in data["groups"] if g["id"] == group_id), None)
     if group is None:
         raise HTTPException(status_code=404, detail="Build the preview again.")
-    return {"html": render.statement_screen_html(group, runner.as_on_of(data), render.logo_data_uri(), not full)}
+    as_on, options, logo = runner.as_on_of(data), runner.options_of(data), render.logo_data_uri()
+    if options["ageing"]:
+        return {"kind": "statement", "html": render.statement_screen_html(group, as_on, logo, not full)}
+    if not options["letter"] or not letter.customers_of(group):
+        raise HTTPException(status_code=404, detail="No PDF goes with this mail.")
+    sent_on = datetime.strptime(data["letter_date"], "%Y-%m-%d").date()
+    return {"kind": "letter",
+            "html": letter.letters_html(group, as_on, sent_on, logo, screen=True, first_page=not full)}
 
 
 @router.get("/runs/{job_id}/excel")
@@ -244,6 +275,13 @@ class StatementBody(BaseModel):
 def statement(job_id: str, body: StatementBody, user=Depends(get_current_user)):
     result, _ = _preview_of(job_id, user.id)
     return {"job_id": submit_job(_job_statement, result["run"], body.group_id, owner_id=user.id)}
+
+
+@router.post("/runs/{job_id}/letter")
+def confirmation_letter(job_id: str, body: StatementBody, user=Depends(get_current_user)):
+    """The balance confirmation letter (PDF) that goes with a reminder."""
+    result, _ = _preview_of(job_id, user.id)
+    return {"job_id": submit_job(_job_letter, result["run"], body.group_id, owner_id=user.id)}
 
 
 @router.post("/runs/{job_id}/ledger")

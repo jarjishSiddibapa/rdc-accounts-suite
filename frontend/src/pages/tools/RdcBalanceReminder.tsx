@@ -30,6 +30,14 @@ const TEST_TO_KEY = 'rdc-balance-reminder.test-to'
 const TEST_CC_KEY = 'rdc-balance-reminder.test-cc'
 const MAX_TEST_MAILS = 10   // the server's limit too
 
+type Include = 'ageing' | 'ledger' | 'letter'
+type Includes = Record<Include, boolean>
+const INCLUDES: { key: Include; label: string; hint: string }[] = [
+  { key: 'ageing', label: 'Include Ageing', hint: 'Ageing table and overdue amount in the mail, and the statement PDF.' },
+  { key: 'ledger', label: 'Include Customer GL', hint: 'Customer ledger (Excel) from 1 April of the financial year to the as-on date.' },
+  { key: 'letter', label: 'Include Balance Confirmation Letter', hint: 'Letter (PDF) for the customer to sign and return, one page per customer.' },
+]
+
 const stored = (key: string) => {
   try { return window.localStorage.getItem(key) ?? '' } catch { return '' }
 }
@@ -85,6 +93,8 @@ interface Group {
   unapplied: number
   net_os: number
   overdue: number
+  /** The ledger's closing balance, debit positive; null when the run did not read the ledgers. */
+  balance: number | null
   invoices: number
   receipts: number
   oldest_overdue_days: number
@@ -99,6 +109,7 @@ interface Preview {
   status: 'preview'
   as_on: string
   attach: 'both' | 'group'
+  options: Includes
   from_email: string
   groups: Group[]
   no_dues: { code: string; name: string; group: string }[]
@@ -178,6 +189,9 @@ export default function RdcBalanceReminder() {
   const [fixedCc, setFixedCc] = useState(() => stored(FIXED_CC_KEY))
   const [split, setSplit] = useState<'group' | 'customer'>('group')
   const [attach, setAttach] = useState<'both' | 'group'>('both')
+  // ageing is off unless asked for; the ledger and the confirmation letter go by default
+  const [include, setInclude] = useState<Includes>({ ageing: false, ledger: true, letter: true })
+  const nothingIncluded = !include.ageing && !include.ledger && !include.letter
 
   // ── preview ──
   const [previewJob, setPreviewJob] = useState<string | null>(null)
@@ -274,7 +288,8 @@ export default function RdcBalanceReminder() {
   // what a preview is built from; a preview made from something else is out of date and cannot be sent
   const request = useMemo(() => ({
     selection: picks, as_on: asOn, fixed_cc: fixedCc.trim(), split, attach,
-  }), [picks, asOn, fixedCc, split, attach])
+    include_ageing: include.ageing, include_ledger: include.ledger, include_letter: include.letter,
+  }), [picks, asOn, fixedCc, split, attach, include])
   const requestKey = JSON.stringify(request)
   const stale = preview !== null && preview.request !== requestKey
   const fixedCcBad = badEmails(fixedCc)
@@ -301,6 +316,11 @@ export default function RdcBalanceReminder() {
     setBuilding(false)
     setPreviewJob(null)
     if (!result || !jobId) return
+    if (!result.options) {
+      // a server started before the switches existed ignores them: never let it send something else than shown
+      setError('The server is still running the old version. Restart the suite (start_all.bat), then build the preview again.')
+      return
+    }
     setPreview({ ...result, jobId, request: requestKey })
     setTicked(new Set(result.groups.filter((g) => g.selected).map((g) => g.id)))
     setEdits({})
@@ -576,18 +596,37 @@ export default function RdcBalanceReminder() {
                 {split === 'group' ? 'A group gets one mail covering all its customers.' : 'Every customer gets their own mail, even inside a group.'}
               </span>
             </div>
-            <div className="flex flex-col gap-1.5 text-sm font-semibold text-ink">
-              PDF attachments
+            {include.ageing && <div className="flex flex-col gap-1.5 text-sm font-semibold text-ink">
+              Statement PDFs
               <div className="segmented-control flex flex-col gap-1 sm:flex-row">
                 <button type="button" disabled={busy} className={segmentClass(attach === 'both', 'sm')} onClick={() => setAttach('both')}>Group and each customer</button>
                 <button type="button" disabled={busy} className={segmentClass(attach === 'group', 'sm')} onClick={() => setAttach('group')}>One statement only</button>
               </div>
-              <span className="text-xs font-normal text-ink-faint">The customer ledger (Excel, from 1 April of the financial year to the as-on date) goes with every mail. A mail that would be too big for Gmail keeps the combined statement and the ledger.</span>
-            </div>
+              <span className="text-xs font-normal text-ink-faint">A mail that would be too big for Gmail keeps the combined statement only.</span>
+            </div>}
           </div>
+          <div className="grid gap-3 lg:grid-cols-3" role="group" aria-label="What goes with each mail">
+            {INCLUDES.map(({ key, label, hint }) => (
+              <button key={key} type="button" role="switch" aria-checked={include[key]} disabled={busy}
+                onClick={() => setInclude((current) => ({ ...current, [key]: !current[key] }))}
+                className={cn('flex items-start gap-3 rounded-xl border p-3 text-left transition disabled:opacity-60',
+                  include[key] ? 'border-accent bg-accent/10' : 'border-border/60 hover:bg-bg-soft')}>
+                <span aria-hidden className={cn('relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition',
+                  include[key] ? 'bg-accent' : 'bg-ink-faint/40')}>
+                  <span className={cn('absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all',
+                    include[key] ? 'left-[18px]' : 'left-0.5')} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-ink">{label}</span>
+                  <span className="block text-xs text-ink-faint">{hint}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          {nothingIncluded && <p className="text-sm text-red-500">Switch on at least one of the three.</p>}
           <div className="flex flex-wrap items-center gap-3">
             <Button icon={<Eye className="h-4 w-4" />} loading={building} onClick={() => void build()}
-              disabled={busy || !picks.length || fixedCcBad.length > 0 || picks.some((p) => badEmails(p.cc).length > 0)}>
+              disabled={busy || !picks.length || nothingIncluded || fixedCcBad.length > 0 || picks.some((p) => badEmails(p.cc).length > 0)}>
               Build preview
             </Button>
             <span className="text-xs text-ink-faint">Nothing is mailed by this step.</span>
@@ -618,14 +657,16 @@ export default function RdcBalanceReminder() {
                 The picks or options have changed since this preview. Build the preview again before sending.
               </div>
             )}
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className={cn('grid grid-cols-2 gap-3', preview.options.ageing ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
               {([
                 ['Mails', formatIndianNumber(preview.totals.mails)],
                 ['Outstanding', `₹${money(preview.totals.os)}`],
                 ['Unapplied', `₹${money(preview.totals.unapplied)}`],
-                ['Net outstanding', `₹${money(preview.totals.net_os)}`],
-                ['Overdue', `₹${money(preview.totals.overdue)}`],
-              ] as const).map(([label, value]) => (
+                // without the ageing the customer sees the ledger balance (credits netted off), so show that
+                ...(preview.options.ageing
+                  ? [['Net outstanding', `₹${money(preview.totals.net_os)}`], ['Overdue', `₹${money(preview.totals.overdue)}`]]
+                  : [['Ledger balance', `₹${money(preview.groups.reduce((sum, g) => sum + (g.balance ?? 0), 0))}`]]),
+              ]).map(([label, value]) => (
                 <div key={label} className="subpanel min-w-0 p-3">
                   <p className="text-xs text-ink-faint">{label}</p>
                   <p className="truncate font-mono text-sm font-semibold tabular-nums text-ink" title={value}>{value}</p>
@@ -690,7 +731,7 @@ export default function RdcBalanceReminder() {
                     onClick={() => download(`/runs/${preview.jobId}/excel`)}>Excel</Button>
                   <Button variant="secondary" icon={<FileArchive className="h-4 w-4" />} disabled={sending || fileJob !== null}
                     onClick={() => void startFile(`/runs/${preview.jobId}/zip`, { group_ids: ticked.size === preview.groups.length ? [] : [...ticked] }, 'Preparing the statements...')}>
-                    Statements &amp; ledgers (zip){ticked.size && ticked.size < preview.groups.length ? `: ${ticked.size} ticked` : ''}
+                    All attachments (zip){ticked.size && ticked.size < preview.groups.length ? `: ${ticked.size} ticked` : ''}
                   </Button>
                   <Button icon={<Send className="h-4 w-4" />} loading={sending}
                     disabled={!emailReady || stale || sending || !toSend.length
@@ -792,8 +833,10 @@ export default function RdcBalanceReminder() {
                             )}
                           </button>
                           <span className="shrink-0 text-right font-mono text-xs tabular-nums">
-                            <span className="block font-semibold text-ink">₹{money(group.net_os)}</span>
-                            <span className="block text-red-500">overdue ₹{money(group.overdue)}</span>
+                            {preview.options.ageing && <span className="block font-semibold text-ink">₹{money(group.net_os)}</span>}
+                            {preview.options.ageing
+                              ? <span className="block text-red-500">overdue ₹{money(group.overdue)}</span>
+                              : <span className="block text-ink-faint">{(group.balance ?? 0) < 0 ? 'credit' : 'debit'} balance ₹{money(Math.abs(group.balance ?? 0))}</span>}
                           </span>
                         </div>
                         {isOpen && (
@@ -811,27 +854,50 @@ export default function RdcBalanceReminder() {
                             ))}
                             <div className="flex flex-wrap gap-2">
                               <Button variant="secondary" icon={<Eye className="h-4 w-4" />} onClick={() => void viewMail(group)}>See the mail</Button>
-                              <Button variant="secondary" icon={<FileText className="h-4 w-4" />} disabled={fileJob !== null || sending}
-                                onClick={() => void startFile(`/runs/${preview.jobId}/statement`, { group_id: group.id }, `Drawing the statement of ${group.name}...`)}>
-                                Statement PDF
-                              </Button>
-                              <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} disabled={fileJob !== null || sending}
-                                onClick={() => void startFile(`/runs/${preview.jobId}/ledger`, { group_id: group.id }, `Writing the customer ledger of ${group.name}...`)}>
-                                Ledger (Excel)
-                              </Button>
+                              {preview.options.ageing && (
+                                <Button variant="secondary" icon={<FileText className="h-4 w-4" />} disabled={fileJob !== null || sending}
+                                  onClick={() => void startFile(`/runs/${preview.jobId}/statement`, { group_id: group.id }, `Drawing the statement of ${group.name}...`)}>
+                                  Statement PDF
+                                </Button>
+                              )}
+                              {preview.options.ledger && (
+                                <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} disabled={fileJob !== null || sending}
+                                  onClick={() => void startFile(`/runs/${preview.jobId}/ledger`, { group_id: group.id }, `Writing the customer ledger of ${group.name}...`)}>
+                                  Ledger (Excel)
+                                </Button>
+                              )}
+                              {preview.options.letter && Math.abs(group.balance ?? 0) >= 0.005 && (
+                                <Button variant="secondary" icon={<FileText className="h-4 w-4" />} disabled={fileJob !== null || sending}
+                                  onClick={() => void startFile(`/runs/${preview.jobId}/letter`, { group_id: group.id }, `Drawing the confirmation letter of ${group.name}...`)}>
+                                  Confirmation letter
+                                </Button>
+                              )}
                               <Button variant="ghost" icon={<FlaskConical className="h-4 w-4" />}
                                 disabled={!emailReady || stale || sending || (testMode && testBad.length > 0)}
                                 title={`Sends this reminder to ${testMode ? testRecipients.to.join(', ') : fromEmail} only, marked [TEST]`}
                                 onClick={() => void send(group)}>{testMode ? 'Test this one' : 'Test to me'}</Button>
                             </div>
                           </div>
-                          <StatementPage
-                            path={`${BASE}/runs/${preview.jobId}/page/${group.id}`}
-                            name={group.name}
-                            others={preview.attach === 'both' && group.customers > 1 ? group.customers : 0}
-                            downloading={fileJob !== null || sending}
-                            onDownload={() => void startFile(`/runs/${preview.jobId}/statement`, { group_id: group.id }, `Drawing the statement of ${group.name}...`)}
-                          />
+                          {preview.options.ageing ? (
+                            <StatementPage
+                              path={`${BASE}/runs/${preview.jobId}/page/${group.id}`}
+                              name={group.name}
+                              others={preview.attach === 'both' && group.customers > 1 ? group.customers : 0}
+                              downloading={fileJob !== null || sending}
+                              onDownload={() => void startFile(`/runs/${preview.jobId}/statement`, { group_id: group.id }, `Drawing the statement of ${group.name}...`)}
+                            />
+                          ) : preview.options.letter && Math.abs(group.balance ?? 0) >= 0.005 ? (
+                            <StatementPage
+                              letter
+                              path={`${BASE}/runs/${preview.jobId}/page/${group.id}`}
+                              name={group.name}
+                              others={0}
+                              downloading={fileJob !== null || sending}
+                              onDownload={() => void startFile(`/runs/${preview.jobId}/letter`, { group_id: group.id }, `Drawing the confirmation letter of ${group.name}...`)}
+                            />
+                          ) : (
+                            <p className="text-xs text-ink-faint">No PDF goes with this mail{preview.options.ledger ? ', only the customer ledger (Excel)' : ''}.</p>
+                          )}
                           </div>
                         )}
                       </li>

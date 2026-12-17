@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 
-from app import auth, config, system_mailer
+from app import app_switch, auth, config, system_mailer
 from app.database import get_db
 from app.models import User
 from app.permissions import parse_allowed_apps
@@ -92,8 +92,10 @@ class ResetPasswordBody(BaseModel):
         return validate_password(value)
 
 
-def _me_dict(user: User) -> dict:
+def _me_dict(user: User, db: Session | None = None) -> dict:
     return {
+        # Switched off by an administrator: hidden and refused for everyone, administrators included.
+        "inactive_apps": [] if db is None else app_switch.inactive_app_keys(db),
         "email": user.email,
         "first_name": user.first_name,
         "last_name": user.last_name,
@@ -128,7 +130,7 @@ def login(body: LoginBody, request: Request, response: Response, db: Session = D
         )
 
     auth.create_session(response, user)
-    return _me_dict(user)
+    return _me_dict(user, db)
 
 
 @router.post("/logout")
@@ -145,8 +147,8 @@ def activity(response: Response, user: User = Depends(auth.get_user_who_may_stil
 
 
 @router.get("/me")
-def me(user: User = Depends(auth.get_user_who_may_still_change_password)):
-    return _me_dict(user)
+def me(user: User = Depends(auth.get_user_who_may_still_change_password), db: Session = Depends(get_db)):
+    return _me_dict(user, db)
 
 
 @router.post("/forgot-password")

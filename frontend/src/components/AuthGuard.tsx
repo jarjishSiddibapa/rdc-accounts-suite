@@ -1,6 +1,7 @@
 import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '@/lib/auth-context'
+import { canOpenApp } from '@/lib/app-access'
 import { LoadingNotice } from '@/components/LoadingNotice'
 
 const ChoosePassword = lazy(() => import('@/pages/ChoosePassword'))
@@ -73,9 +74,7 @@ export function AdminGuard({ children }: { children: ReactNode }) {
 
 export function AppGuard({ appKey, children }: { appKey: string; children: ReactNode }) {
   const { user } = useAuth()
-  const allowed = user?.role === 'admin' || Boolean(user?.allowed_apps?.includes(appKey))
-
-  if (!allowed) {
+  if (!canOpenApp(user, appKey)) {
     return <Navigate to="/" replace />
   }
 

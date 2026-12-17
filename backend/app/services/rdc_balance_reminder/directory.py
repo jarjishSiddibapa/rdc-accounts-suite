@@ -22,11 +22,13 @@ logger = logging.getLogger(__name__)
 _TTL = 15 * 60          # seconds a read of the directory is used before it is read again (in the background)
 _BALANCE_TTL = 10 * 60
 
+# hp.party_name, not the view's customer_name, which is cut off at 50 characters
 DIRECTORY_SQL = """
-SELECT hca.cust_account_id, hca.account_number, arc.customer_name, hca.global_attribute2 customer_group,
+SELECT hca.cust_account_id, hca.account_number, hp.party_name, hca.global_attribute2 customer_group,
        hca.global_attribute1 customer_email, hca.attribute10 salesperson, hca.status
-FROM apps.hz_cust_accounts hca, apps.ar_customers arc
+FROM apps.hz_cust_accounts hca, apps.ar_customers arc, apps.hz_parties hp
 WHERE arc.customer_id = hca.cust_account_id
+  AND hp.party_id = hca.party_id
 """
 
 OPEN_BALANCE_SQL = """

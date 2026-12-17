@@ -47,7 +47,7 @@ EARLIEST = date(2000, 1, 1)
 
 # the columns a copy of a schedule starts with
 _COPIED = ("ageing", "unapplied", "untagged", "as_on_mode", "as_on_date", "period_mode", "period_from", "period_to",
-           "month_mode", "month_value", "erp_from", "po_organization",
+           "report_4", "report_5", "month_mode", "month_value", "erp_from", "po_organization",
            "to_list", "cc_list", "sender_user_id",
            "send_mode", "send_days", "send_month_days", "send_time", "send_times", "send_times_enabled",
            "send_every_hours", "send_every_start", "subject_template", "intro_template", "signature",
@@ -344,8 +344,9 @@ def _checked_erp_source(data: dict, today: date) -> dict:
 
 # ── the choices a schedule makes about its content ──────────────────────────
 
-# a schedule's report ticks, in the order of its application's report_choices (three at most)
-_REPORT_COLUMNS = ("ageing", "unapplied", "untagged")
+# a schedule's report ticks, in the order of its application's report_choices (five at most). The columns are named
+# after the Debtors Reports' three; another application's reports take them by position.
+_REPORT_COLUMNS = ("ageing", "unapplied", "untagged", "report_4", "report_5")
 
 
 def reports_selected(row: MailSchedule) -> tuple[str, ...]:
@@ -565,7 +566,8 @@ def blank_row(app_key: str) -> MailSchedule:
     """What a mail sent by hand, with no schedule behind it, starts from: every choice at its plain value (as the
     ERP is now, the automatic days, every report). It is never saved."""
     return MailSchedule(app_key=app_key, name=BY_HAND, as_on_mode=AS_ON_TODAY, period_mode=PERIOD_AUTO,
-                        month_mode=MONTH_CURRENT, ageing=True, unapplied=True, untagged=True)
+                        month_mode=MONTH_CURRENT, ageing=True, unapplied=True, untagged=True,
+                        report_4=True, report_5=True)
 
 
 def choices_view(app_key: str) -> dict:

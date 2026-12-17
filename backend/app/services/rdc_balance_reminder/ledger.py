@@ -155,7 +155,8 @@ def fetch(account_ids: list[int], start: _dt.date, end: _dt.date, cancel_event=N
 
 # ── the workbook ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-_NAVY = "#1F3864"
+# the logo's green and black; links in a darker green so they stay readable on white
+_GREEN, _BLACK, _LINK = "#00B51A", "#1A1A1A", "#00700F"
 _NUM = "#,##0.00;[Red]-#,##0.00"
 _DATE = "dd-mmm-yyyy"
 _OPEN_ROW, _FIRST_ENTRY_ROW = 6, 7          # Excel rows of a customer sheet
@@ -182,13 +183,13 @@ def write(path: Path, customers: list[dict], start: _dt.date, end: _dt.date) -> 
     def fmt(**kw):
         return book.add_format({"font_name": "Calibri", "font_size": 10, **kw})
 
-    title, label, bold, text = fmt(bold=True, font_size=13, font_color=_NAVY), fmt(bold=True, font_color="#555555"), fmt(bold=True), fmt()
-    head = fmt(bold=True, font_color="#FFFFFF", bg_color=_NAVY, border=1, align="center", valign="vcenter", text_wrap=True)
-    link = fmt(underline=1, font_color="#0000FF")
+    title, label, bold, text = fmt(bold=True, font_size=13, font_color=_BLACK), fmt(bold=True, font_color="#555555"), fmt(bold=True), fmt()
+    head = fmt(bold=True, font_color=_BLACK, bg_color=_GREEN, border=1, align="center", valign="vcenter", text_wrap=True)
+    link = fmt(underline=1, font_color=_LINK)
     note = fmt(italic=True, font_color="#555555")
     money, date = fmt(num_format=_NUM), fmt(num_format=_DATE, align="left")
     bands = {kind: (fmt(bold=True, bg_color=fill, border=1), fmt(bold=True, bg_color=fill, border=1, num_format=_NUM))
-             for kind, fill in (("open", "#FFF2CC"), ("total", "#DDEBF7"), ("close", "#E2EFDA"))}
+             for kind, fill in (("open", "#E3F7E6"), ("total", "#E8E8E8"), ("close", "#B8EAC0"))}
     period = f"{_fmt(start)} to {_fmt(end)}"
 
     summary = book.add_worksheet("Summary")

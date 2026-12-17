@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app import audit_middleware, dev_mode, security
+from app import app_switch, audit_middleware, dev_mode, security
 from app.database import SessionLocal
 from app.models import IoclBalanceCheck, IoclBalanceNotification, IoclBalanceSettings
 from app.regional import format_indian_number, now_ist
@@ -1055,6 +1055,8 @@ def enqueue_due_check() -> str | None:
     """Called by the one supervised scheduler. Durable time state is in MySQL."""
     db = SessionLocal()
     try:
+        if not app_switch.is_active(db, "iocl-balance-monitor"):
+            return None
         settings = db.query(IoclBalanceSettings).filter(
             IoclBalanceSettings.id == 1,
             IoclBalanceSettings.is_deleted.is_(False),

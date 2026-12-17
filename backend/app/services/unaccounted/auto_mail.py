@@ -122,7 +122,8 @@ def _fetch(selected, first: date, periods: list[str], today: date, organization:
     return files
 
 
-def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPayload:
+def build(snapshot: dict, progress_cb=None, cancel_event=None, titled: bool = False) -> mail.MailPayload:
+    """``titled``: the sections are (title, table) without numbers, for a mail that has other reports too."""
     today = today_ist()
     selected = [key for key in ALL_REPORTS if key in (snapshot.get("reports") or ALL_REPORTS)]
     cutoff = snapshot.get("month") or f"{today:%Y-%m}"
@@ -191,9 +192,9 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
             return payload
 
     paths = [Path(path) for path in (built.ua_out, built.mrn_out, built.po_out) if path]
-    payload.sections = [
-        ("", table) for table in mailer_shared.report_tables(built.ua_out, built.mrn_out, built.po_out)
-    ]
+    outputs = (built.ua_out, built.mrn_out, built.po_out)
+    payload.sections = (mailer_shared.report_table_list(*outputs, css_sink=payload.css) if titled
+                        else [("", table) for table in mailer_shared.report_tables(*outputs)])
     groups, how, finals = attachment_fit.fit_together(paths, progress_cb)
     payload.attachment_groups = groups
     payload.detail["attachment"] = how

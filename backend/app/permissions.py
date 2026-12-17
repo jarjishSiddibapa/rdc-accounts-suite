@@ -10,9 +10,11 @@ import json
 
 from fastapi import Depends, HTTPException
 
+from app import app_switch
 from app.auth import get_current_user
 from sqlalchemy.orm import Session
 
+from app.database import get_db
 from app.models import Application, User
 
 APP_KEYS = [
@@ -22,8 +24,10 @@ APP_KEYS = [
     "gst-invoice-adder", "closing-period-report",
     "iocl-balance-monitor", "invoice-booking-tracker", "creditors-ageing-report", "trial-balance-formatter",
     "untagged-invoices-report", "debtors-reports-auto-mailer", "rdc-sales-register-report",
+    "creditors-reports-auto-mailer",
     "unidentified-entries", "lc-stamper", "hsbc-tradepay", "sales-invoices", "dms-invoice-downloader",
     "hundi-party-separator", "bank-reco", "rdc-balance-reminder",
+    "ultrafine-iocl-reco",
 ]
 # "meeting-debtors-reports-auto-mailer" was folded into the Debtors Reports Auto Mailer (a mail plan with its own
 # as-on date does what it did)
@@ -48,6 +52,7 @@ APP_LABELS = {
     "trial-balance-formatter": "Ultrafine Trial Balance Formatter",
     "untagged-invoices-report": "Untagged Invoices Report Generator",
     "debtors-reports-auto-mailer": "Debtors Reports Auto Mailer",
+    "creditors-reports-auto-mailer": "Creditors Reports Auto Mailer",
     "rdc-sales-register-report": "RDC Sales Register Report",
     "unidentified-entries": "Unidentified Receipt Entries Report",
     "lc-stamper": "RDC LC Stamper Application",
@@ -57,6 +62,7 @@ APP_LABELS = {
     "hundi-party-separator": "RDC HUNDI number & Party Name Separator",
     "bank-reco": "RDC Bank Reco Application",
     "rdc-balance-reminder": "RDC Customer Balance Reminder",
+    "ultrafine-iocl-reco": "Ultrafine IOCL Reco",
 }
 
 APP_COMPANIES = ("RDC", "Ultrafine")
@@ -73,6 +79,7 @@ _ULTRAFINE_APP_KEYS = {
     "creditors-ageing-report",
     "trial-balance-formatter",
     "gstr2b-combinator",
+    "ultrafine-iocl-reco",
 }
 
 # An app that was renamed because it belongs to a company: (the old label, the company). Applied once, on the
@@ -161,7 +168,9 @@ def require_app_access(app_key: str):
     `APIRouter(..., dependencies=[Depends(require_app_access("rdc-payables"))])`
     to gate every route in a tool's router behind that app's permission."""
 
-    def _dependency(user: User = Depends(get_current_user)) -> User:
+    def _dependency(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> User:
+        if not app_switch.is_active(db, app_key):
+            raise HTTPException(status_code=403, detail=app_switch.OFF_MESSAGE)
         if not user_has_app_access(user, app_key):
             raise HTTPException(
                 status_code=403,

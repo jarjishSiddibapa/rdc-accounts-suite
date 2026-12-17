@@ -33,7 +33,7 @@ from string import Formatter
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import audit_middleware, dev_mode, security
+from app import app_switch, audit_middleware, dev_mode, security
 from app.database import SessionLocal
 from app.jobs import JobCancelled, JobUserError
 from app.models import EmailSettings, MailSchedule, ScheduledReportMail, ScheduledReportMailLog, User
@@ -193,6 +193,40 @@ SPECS: dict[str, MailSpec] = {
         per_schedule=True,
         month=True,
         send_unmapped_default=False,     # figures that leave bank lines out are not mailed on their own
+    ),
+    "rdc-payables": MailSpec(
+        app_key="rdc-payables",
+        label="Loans & Advance, IOCL, TDS Report",
+        default_subject="Loans & Advance, IOCL, TDS Report till {month} as on {date}",
+        default_intro=(
+            "Dear Team,\n\n"
+            "Please find below the Loans & Advance, IOCL, TDS and Other summary till {month} as on {date}. "
+            "The detailed report is attached.\n\n"
+            "Kindly review and clear the same on priority basis."
+        ),
+        placeholders=("month", "date", "rows"),
+        fixed_sender=True,
+        per_schedule=True,
+    ),
+    "creditors-reports-auto-mailer": MailSpec(
+        app_key="creditors-reports-auto-mailer",
+        label="Creditors Reports",
+        default_subject="{reports} as on {date}",
+        default_intro=(
+            "Dear Team,\n\n"
+            "Please find below:\n\n"
+            "{report_list}\n\n"
+            "The detailed reports are attached. Kindly clear the same on priority basis and confirm.\n\n"
+            "{po_note}"
+        ),
+        placeholders=("date", "month", "reports", "report_list", "po_note"),
+        fixed_sender=True,
+        per_schedule=True,
+        month=True,
+        month_cutoff=True,
+        report_choices=(("unaccounted", "Unaccounted Transactions"), ("mrn", "Pending MRN"),
+                        ("po", "Uninvoiced Expense POs"), ("loans", "Loans & Advance, IOCL, TDS Report"),
+                        ("ageing", "Payables Ageing Report")),
     ),
 }
 
@@ -1182,6 +1216,10 @@ def _job_for(app_key: str):
         from app.services.ultrafine_cashflow.auto_mail import run_auto_mail_job
     elif app_key == "unaccounted":
         from app.services.unaccounted.auto_mail import run_auto_mail_job
+    elif app_key == "rdc-payables":
+        from app.services.rdc_payables.auto_mail import run_auto_mail_job
+    elif app_key == "creditors-reports-auto-mailer":
+        from app.services.creditors_mailer.auto_mail import run_auto_mail_job
     else:
         from app.services.gst_invoice_adder.auto_mail import run_auto_mail_job
     return run_auto_mail_job
@@ -1233,6 +1271,24 @@ def _start_if_due(row, now: datetime) -> bool:
     return True
 
 
+def skip_missed_runs(app_key: str) -> None:
+    """Count the slots that are due now as done, without sending: switching an application on again must not send
+    the mails it missed while it was off."""
+    db = SessionLocal()
+    try:
+        rows = [
+            *db.query(ScheduledReportMail).filter(ScheduledReportMail.app_key == app_key).with_for_update().all(),
+            *db.query(MailSchedule).filter(
+                MailSchedule.app_key == app_key, MailSchedule.is_deleted.is_(False)).with_for_update().all(),
+        ]
+        now = now_ist()
+        for row in rows:
+            _start_if_due(row, now)
+        db.commit()
+    finally:
+        db.close()
+
+
 def enqueue_due_checks() -> list[str]:
     """Called by the scheduler loop. Starts the background job for every
     application - and every mail schedule of an application that has them - whose mail is due, once per scheduled
@@ -1240,8 +1296,13 @@ def enqueue_due_checks() -> list[str]:
     from app.jobs import submit_job
 
     started: list[str] = []
+    db = SessionLocal()
+    try:
+        switched_off = set(app_switch.inactive_app_keys(db))
+    finally:
+        db.close()
     for app_key, spec in SPECS.items():
-        if not spec.scheduled:
+        if not spec.scheduled or app_key in switched_off:
             continue
         if spec.per_schedule:
             started.extend(_enqueue_due_schedules(app_key, submit_job))

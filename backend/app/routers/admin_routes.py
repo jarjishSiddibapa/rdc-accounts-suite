@@ -11,8 +11,8 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import auth, security, system_mailer
-from app.services import mapping_alerts
+from app import auth, jobs, security, system_mailer
+from app.services import mapping_alerts, scheduled_report_mail
 from app.database import get_db
 from app.models import Application, SystemEmailSettings, User
 from app.permissions import (
@@ -180,6 +180,7 @@ def _application_dict(application: Application) -> dict:
         "label": application.label,
         "company": application.company,
         "collaborator": application.collaborator,
+        "is_active": application.is_active is not False,
     }
 
 
@@ -234,6 +235,32 @@ def set_application_collaborator(
         raise HTTPException(status_code=404, detail="Application not found")
     application.collaborator = body.collaborator
     db.commit()
+    db.refresh(application)
+    return _application_dict(application)
+
+
+@router.put("/apps/{app_key}/active", dependencies=[Depends(auth.require_admin)])
+def set_application_active(
+    app_key: str,
+    body: ActiveBody,
+    db: Session = Depends(get_db),
+):
+    """Switch an application off (or on again) for everyone (admin only)."""
+    application = (
+        db.query(Application)
+        .filter(Application.key == app_key, Application.is_deleted == False)  # noqa: E712
+        .with_for_update()
+        .first()
+    )
+    if application is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    was_active = application.is_active is not False
+    application.is_active = body.is_active
+    db.commit()
+    if was_active and not body.is_active:
+        jobs.cancel_queued_jobs_of(app_key)
+    elif body.is_active and not was_active:
+        scheduled_report_mail.skip_missed_runs(app_key)
     db.refresh(application)
     return _application_dict(application)
 

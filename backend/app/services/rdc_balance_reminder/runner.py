@@ -22,7 +22,7 @@ from pathlib import Path
 from app.config import SCRATCH_DIR
 from app.jobs import JobUserError
 from app.services import mailer_shared
-from app.services.rdc_balance_reminder import build, directory, erp, ledger, render, workbook
+from app.services.rdc_balance_reminder import build, directory, erp, ledger, letter, render, workbook
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,12 @@ def as_on_of(data: dict) -> _dt.date:
     return _dt.date.fromisoformat(data["as_on"])
 
 
+def options_of(data: dict) -> dict:
+    """What goes with each reminder of this run: the ageing (statement PDF and mail table), the customer ledger and
+    the balance confirmation letter."""
+    return {**render.DEFAULT_OPTIONS, **(data.get("options") or {})}
+
+
 def excel_name(as_on: _dt.date) -> str:
     return f"Customer Balance Reminder {as_on:%d-%m-%Y}.xlsx"
 
@@ -72,8 +78,37 @@ def _summary(group: dict) -> dict:
         "os": t["os"], "unapplied": t["unapplied"], "net_os": t["net_os"], "overdue": t["overdue"],
         "invoices": t["invoices"], "receipts": t["receipts"], "oldest_overdue_days": t["oldest_overdue_days"],
         "to": group["to"], "cc": group["cc"], "warnings": group["warnings"], "owes": group["owes"],
-        "selected": group["selected"],
+        "selected": group["selected"], "balance": t.get("balance"),
     }
+
+
+def _closing(item: dict | None) -> float:
+    """The ledger's closing balance on the as-on date (debit is positive)."""
+    if not item:
+        return 0.0
+    return round(item["opening"] + sum(entry[-1] for entry in item["entries"]), 2) + 0.0
+
+
+def _add_balances(groups: list[dict], by_code: dict, addresses: dict, options: dict) -> None:
+    """Give each customer its ledger balance and address. Without the ageing the balance also decides what is owed."""
+    for group in groups:
+        for customer in group["customers"]:
+            customer["balance"] = _closing(by_code.get(customer["code"]))
+            customer["address"] = addresses.get(customer["code"], "")
+        totals = group["totals"]
+        totals["balance"] = round(sum(c["balance"] for c in group["customers"]), 2) + 0.0
+        difference = totals["balance"] - (totals["os"] - totals["unapplied"])
+        if options["ageing"]:
+            if options["letter"] and abs(difference) >= 1:
+                group["warnings"].append(
+                    f"The ledger balance (Rs.{render.inr(totals['balance'], blank_zero=False)}), which the confirmation "
+                    f"letter shows, differs from the open items by Rs.{render.inr(difference)}.")
+            continue
+        owes = totals["balance"] > 0.005
+        group["warnings"] = [w for w in group["warnings"] if not w.startswith("Nothing to collect")]
+        if not owes:
+            group["warnings"].append("The ledger shows nothing owed: not ticked to send.")
+        group["owes"], group["selected"] = owes, owes and bool(group["to"])
 
 
 def prepare(request: dict, folder: Path, signature: str, today: _dt.date, progress=None, cancel_event=None) -> dict:
@@ -85,6 +120,9 @@ def prepare(request: dict, folder: Path, signature: str, today: _dt.date, progre
     as_on = _dt.date.fromisoformat(request["as_on"])
     if as_on > today:
         raise JobUserError("The as-on date cannot be in the future.")
+    options = {key: bool(request.get(f"include_{key}", default)) for key, default in render.DEFAULT_OPTIONS.items()}
+    if not any(options.values()):
+        raise JobUserError("Switch on at least one of Ageing, Customer GL or Balance confirmation.")
     step(0.02, "Reading the ERP customer list...")
     directory.ensure_loaded()
     chosen, problems = build.resolve_selection(request["selection"], directory.customer, directory.group_members)
@@ -99,20 +137,31 @@ def prepare(request: dict, folder: Path, signature: str, today: _dt.date, progre
     step(0.66, "Working out the ageing...")
     result = build.build_groups(chosen, data, as_on, build.split_emails(request.get("fixed_cc", "")),
                                 per_customer_mail=request.get("split") == "customer")
+    mailed = {c["code"] for g in result["groups"] for c in g["customers"]}
+    accounts = [c.customer.account_id for c in chosen if c.customer.code in mailed]
+    start = ledger.period_for(as_on)[0]
+    by_code = {}
+    # the ledger is read when it is sent, and also when its closing balance is what the mail or the letter shows
+    if options["ledger"] or options["letter"] or not options["ageing"]:
+        step(0.7, "Reading the customer ledgers from the ERP...")
+        read = ledger.fetch(accounts, start, as_on, cancel_event,
+                            lambda done, total: step(0.7 + 0.1 * done / max(total, 1),
+                                                     "Reading the customer ledgers from the ERP..."))
+        by_code = {c.customer.code: read.get(c.customer.account_id) for c in chosen if c.customer.code in mailed}
+        addresses = {}
+        if options["letter"]:
+            step(0.8, "Reading the customers' addresses from the ERP...")
+            found = erp.fetch_addresses(accounts, cancel_event)
+            addresses = {c.customer.code: found.get(c.customer.account_id, "") for c in chosen}
+        _add_balances(result["groups"], by_code, addresses, options)
     for group in result["groups"]:
-        group["subject"] = render.subject_for(group, as_on)
+        group["subject"] = render.subject_for(group, as_on, options)
 
     stored = {"as_on": as_on.isoformat(), "attach": request.get("attach") or "both", "signature": signature,
+              "options": options, "letter_date": today.isoformat(),
               "groups": result["groups"], "no_dues": result["no_dues"]}
     with gzip.open(folder / "run.json.gz", "wt", encoding="utf-8", compresslevel=3) as handle:
         json.dump(stored, handle)
-    step(0.7, "Reading the customer ledgers from the ERP...")
-    start = ledger.period_for(as_on)[0]
-    mailed = {c["code"] for g in result["groups"] for c in g["customers"]}
-    read = ledger.fetch([c.customer.account_id for c in chosen if c.customer.code in mailed], start, as_on,
-                        cancel_event, lambda done, total: step(0.7 + 0.1 * done / max(total, 1),
-                                                                "Reading the customer ledgers from the ERP..."))
-    by_code = {c.customer.code: read.get(c.customer.account_id) for c in chosen if c.customer.code in mailed}
     with gzip.open(folder / LEDGER_FILE, "wt", encoding="utf-8", compresslevel=3) as handle:
         json.dump({"start": start.isoformat(), "end": as_on.isoformat(),
                    "customers": {code: item for code, item in by_code.items() if item}}, handle)
@@ -123,6 +172,7 @@ def prepare(request: dict, folder: Path, signature: str, today: _dt.date, progre
     groups = result["groups"]
     return {
         "status": "preview", "run": folder.name, "as_on": as_on.isoformat(), "attach": stored["attach"],
+        "options": options,
         "groups": [_summary(g) for g in groups],
         "no_dues": result["no_dues"], "problems": problems, "fixed_cc_rejected": result["fixed_cc_rejected"],
         "excel": excel_name(as_on),
@@ -180,35 +230,74 @@ def ledger_file(folder: Path, group: dict, as_on: _dt.date) -> Path | None:
     return path
 
 
-def statements(folder: Path, data: dict, groups: list[dict], per_customer: bool, progress=None) -> dict[int, list[Path]]:
-    """The PDFs of these groups (the group statement first, then one per customer when asked and the group has
-    more than one). A statement already drawn for this run is used again."""
+def letter_file(folder: Path, group: dict, as_on: _dt.date) -> Path:
+    name = group["name"] if len(group["customers"]) > 1 else (
+        f"{safe_name(group['customers'][0]['code'], 20)} - {safe_name(group['name'], 60)}")
+    return folder / "letters" / str(group["id"]) / f"{safe_name(name)} - Balance Confirmation as on {as_on:%d-%m-%Y}.pdf"
+
+
+def statements(folder: Path, data: dict, groups: list[dict], per_customer: bool, progress=None,
+               letters: bool = True) -> dict[int, list[Path]]:
+    """Draw what these groups' reminders need: the statement PDFs when the run includes the ageing (the group
+    statement first, then one per customer when asked and the group has more than one), which are returned, and
+    the confirmation letters (see letter_file) when the run includes them. A file already drawn is used again."""
     as_on = as_on_of(data)
+    options = options_of(data)
     logo = render.logo_data_uri()
     when = render.nice_date(as_on)
     files: dict[int, list[Path]] = {}
     jobs = []
     for group in groups:
-        wanted = [(group, _group_file(folder, group, as_on))]
-        if per_customer and len(group["customers"]) > 1:
-            for customer in group["customers"]:
-                one = {**group, "name": customer["name"], "customers": [customer],
-                       "totals": build._totals([customer])}
-                wanted.append((one, _customer_file(folder, group, customer, as_on)))
+        wanted = []
+        if options["ageing"]:
+            wanted.append((group, _group_file(folder, group, as_on)))
+            if per_customer and len(group["customers"]) > 1:
+                for customer in group["customers"]:
+                    one = {**group, "name": customer["name"], "customers": [customer],
+                           "totals": build._totals([customer])}
+                    wanted.append((one, _customer_file(folder, group, customer, as_on)))
         files[group["id"]] = [path for _, path in wanted]
         for view, path in wanted:
             if not path.is_file():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 jobs.append((render.statement_html(view, as_on, logo), path, when))
+        if letters and options["letter"] and letter.customers_of(group):
+            path = letter_file(folder, group, as_on)
+            if not path.is_file():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                sent_on = _dt.date.fromisoformat(data["letter_date"])
+                jobs.append((letter.letters_html(group, as_on, sent_on, logo), path, None))
     render.render_pdfs(jobs, progress)
     return files
 
 
-def attachments_for(paths: list[Path], limit: int = MAIL_LIMIT_BYTES, ledger_path: Path | None = None) -> tuple[list[Path], str]:
+def documents(folder: Path, data: dict, group: dict, statement_files: list[Path]) -> tuple[list[Path], Path | None, Path | None]:
+    """(statements, ledger workbook, confirmation letters) that go with this reminder, as the run's options say."""
+    as_on = as_on_of(data)
+    options = options_of(data)
+    book = ledger_file(folder, group, as_on) if options["ledger"] else None
+    letters = letter_file(folder, group, as_on) if options["letter"] else None
+    return statement_files, book, letters if letters is not None and letters.is_file() else None
+
+
+def attachments_for(paths: list[Path], limit: int = MAIL_LIMIT_BYTES, ledger_path: Path | None = None,
+                    letters: Path | None = None) -> tuple[list[Path], str]:
     """What one mail can carry of these statements (the group statement is first) and the customer ledger:
     everything; else the group statement and the ledger; else the group statement alone (it holds every item);
     else that statement zipped. The ledger is dropped only when even the statement and it cannot go together
-    (it is zipped first). Returns (files, note)."""
+    (it is zipped first). The confirmation letters are small and always go. Returns (files, note)."""
+    if letters:
+        files, note = attachments_for(paths, limit - letters.stat().st_size, ledger_path)
+        return files + [letters], note
+    if not paths:                       # no ageing statement in this run
+        if ledger_path is None or ledger_path.stat().st_size <= limit:
+            return ([ledger_path] if ledger_path else []), ""
+        packed = ledger_path.with_suffix(".zip")
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            archive.write(ledger_path, ledger_path.name)
+        if packed.stat().st_size <= limit:
+            return [packed], "The ledger is large, so it was attached zipped."
+        raise JobUserError(f"{ledger_path.stem} is too big to e-mail. Send this group as one mail per customer.")
     extra = [ledger_path] if ledger_path else []
     if sum(p.stat().st_size for p in paths + extra) <= limit:
         return paths + extra, ""
@@ -242,7 +331,7 @@ def bundle(folder: Path, data: dict, group_ids: list[int], progress=None) -> str
 
     def drawn(done: int, total: int) -> None:
         if progress:
-            progress(0.05 + 0.85 * done / total, f"Drawn {done} of {total} statements...")
+            progress(0.05 + 0.85 * done / total, f"Drawn {done} of {total} PDFs...")
 
     files = statements(folder, data, groups, data["attach"] == "both", drawn)
     if progress:
@@ -253,10 +342,10 @@ def bundle(folder: Path, data: dict, group_ids: list[int], progress=None) -> str
         if excel.is_file() and not group_ids:
             archive.write(excel, excel.name)
         for group in groups:
-            paths = files[group["id"]]
-            book = ledger_file(folder, group, as_on)
-            prefix = f"{safe_name(group['name'], 60)}/" if len(paths) + (book is not None) > 1 else ""
-            for path in paths + ([book] if book else []):
+            paths, book, letters = documents(folder, data, group, files[group["id"]])
+            every = paths + [p for p in (book, letters) if p]
+            prefix = f"{safe_name(group['name'], 60)}/" if len(every) > 1 else ""
+            for path in every:
                 archive.write(path, prefix + path.name)
     return target.name
 
@@ -320,7 +409,7 @@ def send(folder: Path, data: dict, selections: list[dict], sender: dict, progres
 
     def drawn(done: int, total: int) -> None:
         if progress:
-            progress(0.02 + 0.5 * done / total, f"Drawn {done} of {total} statements...")
+            progress(0.02 + 0.5 * done / total, f"Drawn {done} of {total} PDFs...")
 
     # every statement is drawn before the first mail goes, so a drawing problem stops the run with nothing sent
     files = statements(folder, data, [w["group"] for w in wanted], data["attach"] == "both", drawn)
@@ -336,10 +425,14 @@ def send(folder: Path, data: dict, selections: list[dict], sender: dict, progres
             row["detail"] = "Not tried: the mail server refused the sign-in."
             return row
         try:
-            attach, note = attachments_for(files[group["id"]], ledger_path=ledger_file(folder, group, as_on))
+            paths, book, letters = documents(folder, data, group, files[group["id"]])
+            attach, note = attachments_for(paths, ledger_path=book, letters=letters)
+            if not attach:
+                row["detail"] = "Nothing to attach: the balance is nil, so there is no confirmation letter."
+                return row
             subject = ("[TEST] " if testing else "") + group["subject"]
             mailer_shared.send_mail(sender["email"], sender["app_password"], to, cc, subject,
-                                    render.mail_html(group, as_on, data.get("signature", "")),
+                                    render.mail_html(group, as_on, data.get("signature", ""), options_of(data)),
                                     [str(p) for p in attach])
             row.update(status="sent", detail=note or "Sent", attachments=len(attach))
         except smtplib.SMTPAuthenticationError:

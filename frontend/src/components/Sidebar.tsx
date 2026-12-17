@@ -28,6 +28,7 @@ import {
   FolderDown,
   IndianRupee,
   Split,
+  Fuel,
   PanelLeftClose,
   PanelLeftOpen,
   X,
@@ -41,6 +42,7 @@ import {
 import { cn } from '@/utils/cn'
 import { LogoMark } from '@/components/Logo'
 import { useAuth } from '@/lib/auth-context'
+import { canOpenApp } from '@/lib/app-access'
 import { preloadPage } from '@/lib/page-loaders'
 
 interface NavItem {
@@ -90,11 +92,13 @@ const mainNav: NavItem[] = [
   { to: '/tools/gst-invoice-adder', label: 'GST Invoice Number Adder', icon: FileCheck2, appKey: 'gst-invoice-adder' },
   { to: '/tools/closing-period-report', label: 'Closing Period Report Generator', icon: PackageCheck, appKey: 'closing-period-report' },
   { to: '/tools/iocl-balance', label: 'Ultrafine IOCL Balance Monitor', icon: WalletCards, appKey: 'iocl-balance-monitor' },
+  { to: '/tools/iocl-reco', label: 'Ultrafine IOCL Reco', icon: Fuel, appKey: 'ultrafine-iocl-reco' },
   { to: '/tools/invoice-booking-tracker', label: 'Ultrafine Invoice Booking Tracker', icon: ClipboardCheck, appKey: 'invoice-booking-tracker' },
   { to: '/tools/creditors-ageing', label: 'Ultrafine Creditors Ageing Report Generator', icon: ChartNoAxesCombined, appKey: 'creditors-ageing-report' },
   { to: '/tools/trial-balance-formatter', label: 'Ultrafine Trial Balance Formatter', icon: FileSpreadsheet, appKey: 'trial-balance-formatter' },
   { to: '/tools/untagged-invoices-report', label: 'Untagged Invoices Report Generator', icon: Tags, appKey: 'untagged-invoices-report' },
   { to: '/tools/debtors-reports-auto-mailer', label: 'Debtors Reports Auto Mailer', icon: MailCheck, appKey: 'debtors-reports-auto-mailer' },
+  { to: '/tools/creditors-reports-auto-mailer', label: 'Creditors Reports Auto Mailer', icon: MailCheck, appKey: 'creditors-reports-auto-mailer' },
   { to: '/tools/rdc-sales-register-report', label: 'RDC Sales Register Report', icon: ReceiptText, appKey: 'rdc-sales-register-report' },
   { to: '/tools/unidentified-entries', label: 'Unidentified Receipt Entries Report', icon: UserRoundSearch, appKey: 'unidentified-entries' },
   { to: '/tools/lc-stamper', label: 'RDC LC Stamper Application', icon: Stamp, appKey: 'lc-stamper' },
@@ -181,11 +185,8 @@ export function Sidebar({
     }
   }, [resizing, onWidthChange])
 
-  // null allowed_apps = unrestricted (show everything); a list = only show
-  // the tools that list includes. Items with no appKey (Dashboard) always show.
-  const visibleNav = mainNav.filter(
-    (item) => !item.appKey || user?.allowed_apps == null || user.allowed_apps.includes(item.appKey),
-  )
+  // Only the tools that are switched on and this person has. Items with no appKey (Dashboard) always show.
+  const visibleNav = mainNav.filter((item) => !item.appKey || canOpenApp(user, item.appKey))
 
   return (
     <motion.aside

@@ -18,6 +18,7 @@ from app.routers import (
     auth_routes,
     closing_period,
     creditors_ageing,
+    creditors_mailer,
     debtors_mailer,
     erp_converter,
     gst_invoice_adder,
@@ -28,6 +29,7 @@ from app.routers import (
     sales_invoices,
     dms_downloader,
     hundi_separator,
+    iocl_reco,
     bank_reco,
     rdc_balance_reminder,
     lc_stamper,
@@ -173,6 +175,7 @@ app.include_router(creditors_ageing.router)
 app.include_router(trial_balance_formatter.router)
 app.include_router(untagged_invoices_report.router)
 app.include_router(debtors_mailer.router)
+app.include_router(creditors_mailer.router)
 app.include_router(rdc_sales_register.router)
 app.include_router(unidentified_entries.router)
 app.include_router(lc_stamper.router)
@@ -180,6 +183,7 @@ app.include_router(hsbc_tradepay.router)
 app.include_router(sales_invoices.router)
 app.include_router(dms_downloader.router)
 app.include_router(hundi_separator.router)
+app.include_router(iocl_reco.router)
 app.include_router(bank_reco.router)
 app.include_router(rdc_balance_reminder.router)
 

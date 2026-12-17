@@ -26,6 +26,7 @@ export const PAGE_LOADERS = {
   '/tools/trial-balance-formatter': () => import('@/pages/tools/TrialBalanceFormatter'),
   '/tools/untagged-invoices-report': () => import('@/pages/tools/UntaggedInvoicesReport'),
   '/tools/debtors-reports-auto-mailer': () => import('@/pages/tools/DebtorsReportsAutoMailer'),
+  '/tools/creditors-reports-auto-mailer': () => import('@/pages/tools/CreditorsReportsAutoMailer'),
   '/tools/rdc-sales-register-report': () => import('@/pages/tools/RdcSalesRegisterReport'),
   '/tools/unidentified-entries': () => import('@/pages/tools/UnidentifiedEntries'),
   '/tools/lc-stamper': () => import('@/pages/tools/LcStamper'),
@@ -33,6 +34,7 @@ export const PAGE_LOADERS = {
   '/tools/sales-invoices': () => import('@/pages/tools/SalesInvoices'),
   '/tools/dms-invoice-downloader': () => import('@/pages/tools/DmsDownloader'),
   '/tools/hundi-party-separator': () => import('@/pages/tools/HundiSeparator'),
+  '/tools/iocl-reco': () => import('@/pages/tools/IoclReco'),
   '/tools/bank-reco': () => import('@/pages/tools/BankReco'),
   '/tools/rdc-balance-reminder': () => import('@/pages/tools/RdcBalanceReminder'),
 }

@@ -189,7 +189,7 @@ export function ErpSource({
       </ul>
       <p className="text-xs text-ink-faint">
         {kinds.includes('payables') ? (
-          'This takes several minutes; keep the page open. The GL cutoff month below still applies.'
+          'This takes several minutes; keep the page open. The GL cutoff is still last month.'
         ) : (
           <>
             The dates are fixed; there is nothing to choose. The ERP is read back to the first day of the quarter before

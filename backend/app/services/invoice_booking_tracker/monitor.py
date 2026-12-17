@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from sqlalchemy.orm import Session
 
-from app import audit_middleware, dev_mode, security
+from app import app_switch, audit_middleware, dev_mode, security
 from app.database import SessionLocal
 from app.models import (
     InvoiceBookingTrackerCheck,
@@ -956,6 +956,8 @@ def run_check_job(trigger: str = "scheduled", progress_cb=None) -> dict[str, Any
 def enqueue_due_check() -> str | None:
     db = SessionLocal()
     try:
+        if not app_switch.is_active(db, "invoice-booking-tracker"):
+            return None
         settings = db.query(InvoiceBookingTrackerSettings).filter(InvoiceBookingTrackerSettings.id == 1, InvoiceBookingTrackerSettings.is_deleted.is_(False)).with_for_update().first()
         if settings is None or not settings.enabled or not settings.scheduled_email_enabled or not settings.username or not settings.password_encrypted:
             return None

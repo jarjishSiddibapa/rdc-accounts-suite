@@ -23,19 +23,22 @@
 
 The suite replaces a collection of Windows utilities with one responsive,
 role-aware workspace. Users receive only the tools granted to them; administrators
-control access, mappings, email defaults, automation, audit history, and recovery.
+control access, mappings, email defaults, automation, audit history, and recovery. An administrator can
+also mark an application inactive, which hides and blocks it for everyone and stops its automatic work.
 
 ## Application catalogue
 
 | Application | Outcome | Integration |
 | --- | --- | --- |
 | ERP to Excel Converter | Converts raw ERP exports into clean, formatted workbooks | Excel files |
-| Loans & Advance, IOCL, TDS Report Generator | Produces the mapped loans, advances, IOCL, TDS, and other report with an editable download name | Excel files |
+| Loans & Advance, IOCL, TDS Report Generator | Produces the mapped loans, advances, IOCL, TDS, and other report up to last month, and mails it by hand or on schedules | Excel files or the ERP |
 | Unaccounted Transactions, Pending MRN & Uninvoiced Expense POs | Detects periods, generates three exception reports, previews email, and sends the selected package | Excel + SMTP |
+| Creditors Reports Auto Mailer | Mails Unaccounted Transactions, Pending MRN, Uninvoiced Expense POs, the Loans & Advance, IOCL, TDS Report and the Payables Ageing in one mail, by hand with a preview or on any number of schedules | Oracle ERP + Excel + SMTP |
 | Trial Balance Location Wise | Converts and reviews trial-balance data by location | Excel files |
 | Ultrafine GSTR-2B Report Generator | Validates and combines GSTR-2B exports | Excel files |
 | Unapplied Receipts Report Generator | Enriches receipts with live location and comment data | Oracle ERP |
-| RDC Customer Balance Reminder | Search customers or groups in the ERP, pick the date, check each reminder, its figures and statement PDFs, then mail customers with their sales persons in Cc | Oracle ERP + PDF + Excel + SMTP |
+| RDC Customer Balance Reminder | Search customers or groups in the ERP, pick the date and what goes with each mail (ageing, customer GL, balance confirmation letter), check each reminder, then mail customers with their sales persons in Cc | Oracle ERP + PDF + Excel + SMTP |
+| Ultrafine IOCL Reco | Upload the IOCL fuel card statement; the Sale rows get vendor, location and vehicle type from the card mapping, and the workbook shows the opening and closing balance over the amounts by location and vendor, with a real PivotTable | CSV + Excel |
 | Ultrafine Balance Confirmation | Prepares and sends customer balance confirmations | Excel + SMTP |
 | Ultrafine Payment Reminder | Prepares and sends controlled payment reminders | Excel + SMTP |
 | GST Invoice Number Adder | Enriches GST workbooks with invoice numbers | Oracle ERP |
@@ -76,8 +79,8 @@ only synthetic `example.invalid` users, recipients, and credentials.
   where email previews or Protected View need immediately visible values.
 - Pending MRN and Uninvoiced Expense PO period detection is a mandatory gate;
   neither the UI nor API accepts incomplete or stale selections.
-- The loans/advances report proposes a business-ready filename from the selected
-  cutoff month and current IST date, while allowing a user to edit it before download.
+- The loans/advances report always cuts off at last month and names its file from that
+  month and the current IST date; neither can be chosen.
 
 ### Centralized reference data
 

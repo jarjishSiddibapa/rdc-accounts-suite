@@ -142,6 +142,11 @@ def _apply_additive_schema_updates() -> None:
                 connection.execute(
                     text("ALTER TABLE `applications` ADD COLUMN `collaborator` VARCHAR(255) NULL")
                 )
+        if "is_active" not in application_columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("ALTER TABLE `applications` ADD COLUMN `is_active` BOOLEAN NOT NULL DEFAULT TRUE")
+                )
 
     # The formatter was briefly exercised on development before subgroup
     # classification became an explicit centralized mapping field.  Keep the
@@ -294,6 +299,9 @@ def _apply_additive_schema_updates() -> None:
             # what the Unaccounted / MRN / PO mail reads from the ERP
             ("erp_from", "DATE NULL"),
             ("po_organization", "VARCHAR(240) NULL"),
+            # the fourth and fifth report ticks (the Creditors Reports)
+            ("report_4", "BOOLEAN NOT NULL DEFAULT TRUE"),
+            ("report_5", "BOOLEAN NOT NULL DEFAULT TRUE"),
         ):
             if column not in schedule_columns:
                 with engine.begin() as connection:
@@ -452,6 +460,7 @@ def _init_db_unlocked():
     from app.services.unaccounted import models as _unaccounted_models  # noqa: F401
     from app.services.trial_balance import models as _trial_balance_models  # noqa: F401
     from app.services.gstr2b import models as _gstr2b_models  # noqa: F401
+    from app.services.iocl_reco import models as _iocl_reco_models  # noqa: F401
     from app.services.unapplied_receipts import models as _unapplied_receipts_models  # noqa: F401
     from app.services.ultrafine_balance_confirmation import models as _ultrafine_bc_models  # noqa: F401
     from app.services.ultrafine_payment_reminder import models as _ultrafine_pr_models  # noqa: F401

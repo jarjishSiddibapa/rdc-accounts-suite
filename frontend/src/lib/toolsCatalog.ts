@@ -24,6 +24,7 @@ import {
   FolderDown,
   IndianRupee,
   Split,
+  Fuel,
 } from 'lucide-react'
 
 export type Company = 'RDC' | 'Ultrafine'
@@ -208,6 +209,15 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     company: 'RDC',
   },
   {
+    to: '/tools/creditors-reports-auto-mailer',
+    title: 'Creditors Reports Auto Mailer',
+    description: 'Mail Unaccounted Transactions, Pending MRN, Uninvoiced Expense POs, the Loans & Advance, IOCL, TDS Report and the Payables Ageing in one mail, in as many mail schedules as you need.',
+    icon: MailCheck,
+    appKey: 'creditors-reports-auto-mailer',
+    category: 'AP reporting',
+    company: 'RDC',
+  },
+  {
     to: '/tools/rdc-sales-register-report',
     title: 'RDC Sales Register Report',
     description: 'The Accounts Sales Register exactly as it is in the ERP, mailed as an Excel file per month, by hand or on a schedule.',
@@ -269,6 +279,15 @@ export const TOOLS_CATALOG: ToolCatalogEntry[] = [
     appKey: 'hundi-party-separator',
     category: 'Bank reconciliation',
     company: 'RDC',
+  },
+  {
+    to: '/tools/iocl-reco',
+    title: 'Ultrafine IOCL Reco',
+    description: 'Upload the IOCL fuel card statement; the sales get their vendor and location from the card number, with the opening and closing balance and the amounts by location and vendor.',
+    icon: Fuel,
+    appKey: 'ultrafine-iocl-reco',
+    category: 'Ultrafine fuel reconciliation',
+    company: 'Ultrafine',
   },
   {
     to: '/tools/bank-reco',
