@@ -161,7 +161,7 @@ class BuildGstReportPureWriterTests(unittest.TestCase):
 
         wb = load_workbook(self.output_path)
         ws = wb.active
-        date_cell = ws.cell(row=2, column=4)  # Invoice/ Receipt Date column
+        date_cell = ws.cell(row=2, column=4)  # Transaction / Receipt Date column
         self.assertEqual(date_cell.number_format, "DD-MMM-YYYY")
 
 

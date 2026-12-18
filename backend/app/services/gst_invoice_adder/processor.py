@@ -72,6 +72,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 from app.jobs import JobCancelled, JobUserError
 from app.oracle_runtime import initialize_oracle_client
 from app.services import fast_xlsx, tabular_input
+from app.services.gst_invoice_adder import customer_summary
 from app.services.report_dash import DASH, FMT_DEC, FMT_INT, is_blank
 from app.services.xlsx_autofit import autofit_xlsx
 
@@ -108,8 +109,17 @@ def init_oracle_client(instant_client_dir: str) -> None:
 # ── Constants (verbatim from the original) ───────────────────────────────────
 
 SKIP_ROWS = 13
-COL_INV_NO = "Invoice No/ Receipt No"
-COL_INV_DATE = "Invoice/ Receipt Date"
+COL_INV_NO = "Transaction No / Receipt No"
+COL_INV_DATE = "Transaction / Receipt Date"
+# the names the AR Ageing export / ERP frame carried before they were renamed (old files still read)
+LEGACY_NAMES = {"Invoice No/ Receipt No": COL_INV_NO, "Invoice/ Receipt Date": COL_INV_DATE}
+
+
+def with_current_names(df):
+    """``df`` with the two renamed columns under their current names (a frame already current is returned as is)."""
+    old = {k: v for k, v in LEGACY_NAMES.items() if k in df.columns and v not in df.columns}
+    return df.rename(columns=old) if old else df
+
 COL_GST_NEW = "GST Invoice Number"
 
 THREAD_WORKERS = 8
@@ -320,6 +330,13 @@ def _extract_pairs_vectorized(df, inv_no_col, inv_date_col) -> list:
     return list(pairs)
 
 
+def _valid_invoice_rows(df, inv_no_col: str):
+    """The rows of ``df`` that are written to the report: those with an invoice / receipt number."""
+    raw = df[inv_no_col]
+    numbers = raw.astype(str).str.strip().str.replace(r'\.0$', '', regex=True)
+    return (raw.notna() & ~numbers.str.lower().isin(_INVALID_INV)).to_numpy()
+
+
 def gst_for_rows(df, gst_map: dict) -> list:
     """The GST number of every row of an ageing frame, in row order ("" where there is none: no invoice number,
     or the ERP holds none). The row's key is built exactly as _extract_pairs_vectorized builds it."""
@@ -450,10 +467,17 @@ def build_gst_report_pure_python(
     log_q,
     progress_cb=None,
     look: str = "default",
+    customer_sheet: str = "formulas",
+    summary_df=None,
 ) -> tuple[int, int, int]:
     """Build the enriched output workbook directly from the already-read
     .xlsb data, with no Excel/COM/LibreOffice involved at all. Returns
-    (total, found, blank), same contract as insert_gst_column()."""
+    (total, found, blank), same contract as insert_gst_column().
+
+    Next to the invoice-wise "Invoice Wise Ageing" sheet it writes the customer-wise "Customer Wise Ageing" sheet (see
+    customer_summary): ``customer_sheet`` "formulas" (every amount a SUMIFS over the invoice-wise sheet), "values"
+    (the same figures as plain numbers, from ``summary_df`` - the whole ageing - when this is only a part of it) or
+    "none". An ageing without the customer / type / amount columns has no such sheet."""
     log_q.put(("info", "Building output workbook (pure Python, no Excel required)..."))
 
     orig_cols = list(df.columns)
@@ -501,7 +525,11 @@ def build_gst_report_pure_python(
     # xlsxwriter in constant-memory mode streams rows straight to disk and is
     # several times faster than openpyxl's write-only cells at 200k+ rows.
     wb = xlsxwriter.Workbook(output_path, {"constant_memory": True})
-    ws = wb.add_worksheet("GST Enriched")
+    ws = wb.add_worksheet(customer_summary.INVOICE_SHEET)
+    summary_source = df if summary_df is None else summary_df
+    with_summary = (customer_sheet != "none" and len(valid_positions) > 0
+                    and customer_summary.is_possible(summary_source) and customer_summary.is_possible(df))
+    summary_ws = wb.add_worksheet(customer_summary.SHEET) if with_summary else None
 
     # look="accounts": the Unaccounted / MRN / PO reports' look (Calibri 11,
     # black thin borders, light-blue header, centred dates)
@@ -602,6 +630,16 @@ def build_gst_report_pure_python(
                 0.92 + (0.07 * out_row / max(total, 1)),
                 f"Writing {out_row:,} / {total:,} output rows",
             )
+
+    if summary_ws is not None:
+        # the customers of the rows written above (a part of a split workbook: of the whole ageing)
+        counted = summary_source[_valid_invoice_rows(summary_source, inv_no_col)]
+        buckets, customers = customer_summary.customer_rows(counted)
+        customer_summary.write_sheet(
+            summary_ws, counted, new_cols, total + 1,
+            {"head": hdr_fmt, "text": txt_fmt, "dec": dec_fmt, "whole": id_fmt,
+             "bold_text": fmt(bold=True), "bold_dec": fmt(bold=True, num_format=FMT_DEC)},
+            buckets, customers, formulas=customer_sheet == "formulas")
 
     log_q.put(("info", "Saving enriched output..."))
     fast_xlsx.close_workbook(wb, [sheet])

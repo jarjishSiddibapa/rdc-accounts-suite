@@ -38,13 +38,13 @@ class AddGstColumnTests(unittest.TestCase):
         df = _ageing()
         out = processor.add_gst_column(df, _GST)
         columns = list(out.columns)
-        self.assertEqual(columns[columns.index("Invoice No/ Receipt No") - 1], processor.GST_COL)
+        self.assertEqual(columns[columns.index("Transaction No / Receipt No") - 1], processor.GST_COL)
         self.assertEqual(out[processor.GST_COL].tolist(), ["GST/001", "GST/002", ""])      # blank where the ERP has none
         self.assertNotIn(processor.GST_COL, df.columns)                                    # the caller's frame is untouched
 
     def test_a_row_with_no_invoice_number_is_kept_with_a_blank_number(self):
         df = _ageing()
-        df.loc[0, "Invoice No/ Receipt No"] = None
+        df.loc[0, "Transaction No / Receipt No"] = None
         out = processor.add_gst_column(df, _GST)
         self.assertEqual(len(out), 3)
         self.assertEqual(out[processor.GST_COL].tolist(), ["", "GST/002", ""])
@@ -74,14 +74,14 @@ class ReportCarriesItOnEveryAgeingSheetTests(unittest.TestCase):
         for title, numbers in expected.items():
             header = [c.value for c in wb[title][1]]
             at = header.index(processor.GST_COL)
-            self.assertEqual(header[at + 1], "Invoice No/ Receipt No", title)
+            self.assertEqual(header[at + 1], "Transaction No / Receipt No", title)
             self.assertEqual([row[at].value for row in wb[title].iter_rows(min_row=2)], numbers, title)
 
     def test_the_invoice_date_is_still_a_real_excel_date(self):
         _, wb = self._build(gst=_GST)
         ws = wb["Ageing"]
         header = [c.value for c in ws[1]]
-        cell = ws.cell(row=2, column=header.index("Invoice/ Receipt Date") + 1)
+        cell = ws.cell(row=2, column=header.index("Transaction / Receipt Date") + 1)
         self.assertIsInstance(cell.value, dt.datetime)
         self.assertIn("MMM", cell.number_format.upper())
 

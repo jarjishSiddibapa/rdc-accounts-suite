@@ -728,8 +728,8 @@ class GstMailBuilderTests(unittest.TestCase):
     def _fake_build(self, rows):
         amounts = random.Random(9)
         df = pd.DataFrame({
-            "Invoice No/ Receipt No": [str(i) for i in range(rows)],
-            "Invoice/ Receipt Date": [pd.Timestamp("2026-01-01")] * rows,
+            "Transaction No / Receipt No": [str(i) for i in range(rows)],
+            "Transaction / Receipt Date": [pd.Timestamp("2026-01-01")] * rows,
             "Accounted Outstanding": [amounts.random() * 1e6 for _ in range(rows)],
             "0-15 Days": [amounts.random() * 1e5 for _ in range(rows)],
             "16-30 Days": [amounts.random() * 1e5 for _ in range(rows)],

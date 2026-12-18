@@ -335,7 +335,11 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
     if gst is not None:
         def write_gst_slice(first: int, last: int, part_path: Path) -> None:
             part = gst.df.iloc[first:last].reset_index(drop=True)
-            run_cpu_phase(gst_job.write_workbook, str(part_path), part, gst.gst_map, look=LOOK)
+            # the customer-wise sheet is whole in the first part (as figures: the part has only some of the rows)
+            # and left out of the others, so no customer is counted twice
+            summary = ({"customer_sheet": "values", "summary_df": gst.df} if first == 0
+                       else {"customer_sheet": "none"})
+            run_cpu_phase(gst_job.write_workbook, str(part_path), part, gst.gst_map, look=LOOK, **summary)
 
         splitters[gst_path] = attachment_fit.row_splitter(len(gst.df), write_gst_slice, work_dir, gst_path.stem)
     if untagged is not None:

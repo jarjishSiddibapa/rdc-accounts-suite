@@ -1262,11 +1262,22 @@ and **Below 1k AR Invoices** in the report picker, the subject, the body, the ma
 **Every ageing carries the GST invoice number** (the "AR Ageing" standard): the AR Ageing, and the Ageing / Untagged Ageing /
 Below 1k Ageing sheets of the Untagged Invoices report, standalone and inside the Debtors mail. The look-up is one function,
 `gst_invoice_adder.report_job.fetch_gst_numbers` (the open-items GST query runs while the ageing is fetched; `gst_numbers_of(df)`
-for a frame already in hand); `untagged processor.add_gst_column` puts the column right before "Invoice No/ Receipt No" (blank rows
+for a frame already in hand); `untagged processor.add_gst_column` puts the column right before "Transaction No / Receipt No" (blank rows
 stay, with "-"), `gst_invoice_adder.processor.gst_for_rows` builds each row's key exactly as the look-up did. `untagged_job.build_report(...,
 gst=)` takes the numbers (a dict or a callable) when the caller has them; the Debtors mail shares ONE look-up between the AR Ageing and
 the untagged report (`debtors_mailer.auto_mail._SharedGst`). A report held for a missing mapping does not wait for it. The Unapplied
 Receipts workbook lists receipts, not invoice ageing, so it has none. Any new report that shows the ageing must call the same helpers.
+**The AR Ageing workbook has two sheets** (standing rule, 18 Dec): "Invoice Wise Ageing" (one row per open item) and
+"Customer Wise Ageing" (one row per customer, `gst_invoice_adder.customer_summary`), both written by
+`gst_invoice_adder.processor.build_gst_report_pure_python`, so the GST Invoice Number Adder and the Debtors mail both carry it. One row per
+Customer Account: Customer Name, **Customer Group**, Customer Account, Accounts Incharge (only when the ageing has it), Sales Person Name, Credit Limit,
+Payment Terms, **Net Outstanding**, **Unapplied/Onaccount**, Accounted / Gross Outstanding and the buckets. Net = Gross - Unapplied;
+Gross is the customer's non-receipt rows, Unapplied its receipts as a positive amount, the buckets age the Gross rows. Every amount is a
+SUMIFS formula over "Invoice Wise Ageing" (cached values stored), the header is the same blue as the detail sheet, a Grand Total (SUBTOTAL)
+sits under the list. A split (oversized) workbook has the sheet whole in part 1 as plain figures and none in the other parts
+(`customer_sheet="values"|"none"`). The ageing columns are named **Transaction No / Receipt No** and **Transaction / Receipt Date**
+(`gst_invoice_adder.processor.COL_INV_NO/COL_INV_DATE`); both sheets carry **Customer Group** right after Customer Name (the ERP account's `hz_cust_accounts.global_attribute2`, read once per run by `erp_ageing.fetch_customer_groups`, added in `report_job.build_report`); files with the older "Invoice No/ Receipt No" / "Invoice/ Receipt Date" headings
+still read (`with_current_names`, the Untagged report's token lookup). "Days O/S" and the buckets count from the INVOICE (transaction) date, as the ERP query does; the payment term is not added (the user considered counting from the due date on 18 Dec and decided against it).
 A renamed application's saved schedules still holding the earlier default name / subject / body word for word are moved to the new
 wording at start-up (`mail_schedules.retire_superseded_wording`: only the applications listed in
 `SUPERSEDED_SCHEDULE_NAMES`); wording a person edited is left alone.

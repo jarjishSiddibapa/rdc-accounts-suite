@@ -38,8 +38,8 @@ def _ageing():
         rows.append({
             "Customer Name": f"Customer {i}", "Customer Account": str(24455 + i),
             "Location Name": "LOC A", "Sales Person Name": "Sales", "Credit Limit": 100000.0,
-            "Payment Terms": "30", "Invoice No/ Receipt No": f"INV/{i}",
-            "Invoice/ Receipt Date": dt.datetime(2026, 1, 1 + i),
+            "Payment Terms": "30", "Transaction No / Receipt No": f"INV/{i}",
+            "Transaction / Receipt Date": dt.datetime(2026, 1, 1 + i),
             "Type (Transaction/Receipt)": kind, "Invoice Type": "Invoice",
             "Accounted Outstanding": outstanding, "Days O/S": 0,
         })
@@ -92,7 +92,7 @@ class UntaggedAccountsLookTests(unittest.TestCase):
         headers = [c.value for c in ws[1]]
         cell = lambda name: ws.cell(row=2, column=headers.index(name) + 1)   # noqa: E731
 
-        date = cell("Invoice/ Receipt Date")
+        date = cell("Transaction / Receipt Date")
         self.assertIsInstance(date.value, dt.datetime)
         self.assertEqual(date.number_format, "DD-MMM-YYYY")
         account = cell("Customer Account")
@@ -100,7 +100,7 @@ class UntaggedAccountsLookTests(unittest.TestCase):
         self.assertEqual(cell("Payment Terms").value, 30)
         self.assertIsInstance(cell("Accounted Outstanding").value, (int, float))
         self.assertIn("#,##0.00", cell("Accounted Outstanding").number_format)
-        self.assertEqual(cell("Invoice No/ Receipt No").value, "INV/0")           # identifiers stay text
+        self.assertEqual(cell("Transaction No / Receipt No").value, "INV/0")           # identifiers stay text
         self.assertEqual(cell(LOCATION_COL).value, "Mumbai")
 
     def test_the_default_look_is_unchanged_for_the_standalone_report(self):
@@ -214,14 +214,14 @@ class GstWorkbookTypesTests(unittest.TestCase):
     def test_the_accounts_look_with_real_types(self):
         df = pd.DataFrame({
             "Customer Account": ["24455", "24456"], "Payment Terms": ["30", ""],
-            "Invoice No/ Receipt No": ["INV/1", "INV/2"],
-            "Invoice/ Receipt Date": [dt.datetime(2026, 1, 1), dt.datetime(2026, 1, 2)],
+            "Transaction No / Receipt No": ["INV/1", "INV/2"],
+            "Transaction / Receipt Date": [dt.datetime(2026, 1, 1), dt.datetime(2026, 1, 2)],
             "Accounted Outstanding": [100.5, 200.0],
         })
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "gst.xlsx")
             gst_processor.build_gst_report_pure_python(
-                df, "Invoice No/ Receipt No", "Invoice/ Receipt Date",
+                df, "Transaction No / Receipt No", "Transaction / Receipt Date",
                 {("INV/1", gst_processor._to_oracle_date(dt.datetime(2026, 1, 1))): "GST-1"},
                 path, _Log(), look="accounts",
             )
@@ -231,9 +231,9 @@ class GstWorkbookTypesTests(unittest.TestCase):
         self.assertEqual(_rgb(ws.cell(row=1, column=1)), BLUE)
         self.assertEqual((cell("Customer Account").value, cell("Customer Account").number_format), (24455, "0"))
         self.assertEqual(cell("Payment Terms").value, 30)
-        self.assertIsInstance(cell("Invoice/ Receipt Date").value, dt.datetime)
-        self.assertEqual(cell("Invoice/ Receipt Date").number_format, "DD-MMM-YYYY")
-        self.assertEqual(cell("Invoice No/ Receipt No").value, "INV/1")
+        self.assertIsInstance(cell("Transaction / Receipt Date").value, dt.datetime)
+        self.assertEqual(cell("Transaction / Receipt Date").number_format, "DD-MMM-YYYY")
+        self.assertEqual(cell("Transaction No / Receipt No").value, "INV/1")
         self.assertEqual(cell(gst_processor.COL_GST_NEW).value, "GST-1")
         self.assertIsInstance(cell("Accounted Outstanding").value, (int, float))
 

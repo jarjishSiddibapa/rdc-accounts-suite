@@ -284,7 +284,7 @@ class ErpFrameTests(unittest.TestCase):
     def test_columns_match_what_the_pipeline_reads(self):
         from app.services.erp_ageing import erp_frame as _erp_frame
         df = _erp_frame(self._COLUMNS, self._rows())
-        for needed in ("Customer Name", "Location Name", "Invoice/ Receipt Date",
+        for needed in ("Customer Name", "Location Name", "Transaction / Receipt Date",
                        "Accounted Outstanding", _TYPE_COL):
             self.assertIn(needed, df.columns)
         self.assertEqual(df["Location Name"].tolist(), ["Pune", "Pune", ""])
@@ -301,8 +301,21 @@ class ErpFrameTests(unittest.TestCase):
         df = recompute_ageing_buckets(df, dt.date(2026, 1, 31), _LogQueue())
         self.assertEqual(df["Days O/S"].tolist(), [30, 30, 30])
         untagged = build_untagged_ageing(df)
-        self.assertEqual(untagged["Invoice No/ Receipt No"].tolist(), ["CM1"])  # the receipt is not untagged
+        self.assertEqual(untagged["Transaction No / Receipt No"].tolist(), ["CM1"])  # the receipt is not untagged
         self.assertEqual(len(build_below_1k_ageing(df)), 1)
+
+    def test_an_older_file_with_the_old_headings_still_reads(self):
+        from app.services.erp_ageing import erp_frame as _erp_frame
+        from app.services.untagged_invoices import processor as untagged_processor
+        df = _erp_frame(self._COLUMNS, self._rows()).rename(columns={
+            "Transaction No / Receipt No": "Invoice No/ Receipt No", "Transaction / Receipt Date": "Invoice/ Receipt Date"})
+        df = add_location_column(df, {"PUNE": "Pune"})
+        df = recompute_ageing_buckets(df, dt.date(2026, 1, 31), _LogQueue())
+        self.assertEqual(df["Days O/S"].tolist(), [30, 30, 30])
+        self.assertEqual(build_untagged_ageing(df)["Invoice No/ Receipt No"].tolist(), ["CM1"])
+        with_gst = untagged_processor.add_gst_column(df, {})         # the GST column goes in under the new heading
+        columns = list(with_gst.columns)
+        self.assertEqual(columns[columns.index("Transaction No / Receipt No") - 1], untagged_processor.GST_COL)
 
 
 class TinyAmountTests(unittest.TestCase):

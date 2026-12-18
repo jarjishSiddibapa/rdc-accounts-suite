@@ -124,11 +124,11 @@ class AccountsInchargeColumnTests(unittest.TestCase):
 
     def test_the_gst_ageing_gets_it_after_location_name_from_the_same_location_as_the_other_reports(self):
         df = pd.DataFrame({"Customer Account": ["1", "2", "3"], "Location Name": ["SITE A", "SITE B", "SITE C"],
-                           "Invoice No/ Receipt No": ["i1", "i2", "i3"]})
+                           "Transaction No / Receipt No": ["i1", "i2", "i3"]})
         out = untagged_processor.add_incharge_after_location_name(
             df, {"SITE B": "Surat", "SITE C": "Mumbai"}, {"Gujarat": "Ravi", "Surat": "Meena"}, {"1": "Gujarat"})
         self.assertEqual(list(out.columns), ["Customer Account", "Location Name", "Accounts Incharge",
-                                             "Invoice No/ Receipt No"])
+                                             "Transaction No / Receipt No"])
         # row 1: the customer's ERP region; row 2: the mapped Location Name; row 3: Mumbai has no incharge
         self.assertEqual(out["Accounts Incharge"].tolist(), ["Ravi", "Meena", ""])
         self.assertNotIn("Accounts Incharge", df.columns)                           # the caller's frame is untouched

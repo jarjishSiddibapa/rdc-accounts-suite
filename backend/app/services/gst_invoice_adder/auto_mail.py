@@ -71,7 +71,10 @@ def build(snapshot: dict, progress_cb=None, cancel_event=None) -> mail.MailPaylo
 
     def write_slice(first: int, last: int, part_path: Path) -> None:
         part = built.df.iloc[first:last].reset_index(drop=True)
-        run_cpu_phase(report_job.write_workbook, str(part_path), part, built.gst_map)
+        # the customer-wise sheet is whole in the first part (as figures) and left out of the others
+        summary = ({"customer_sheet": "values", "summary_df": built.df} if first == 0
+                   else {"customer_sheet": "none"})
+        run_cpu_phase(report_job.write_workbook, str(part_path), part, built.gst_map, **summary)
 
     # the same rule as every application: compacted, then .xlsb, and only if it is still too big for an email on
     # its own is it split by rows (every row in exactly one part)

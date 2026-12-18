@@ -22,7 +22,7 @@ fixed order:
                             Transactions and Receipts, unfiltered
 
 Every ageing sheet also carries the "GST Invoice Number" of each row, right before
-"Invoice No/ Receipt No" (blank for a receipt or an invoice the ERP holds no GST
+"Transaction No / Receipt No" (blank for a receipt or an invoice the ERP holds no GST
 number for), exactly as in the AR Ageing.
 
 Both "Ageing" detail sheets (Untagged Ageing, Below 1k Ageing) are
@@ -30,7 +30,7 @@ restricted to Type = Transactions - Receipts rows are never untagged or
 below-1k candidates, only the raw "Ageing" sheet itself carries them.
 
 Ageing buckets (Days O/S, 0-15 Days, 16-30 Days, ...) are always recomputed
-from (Invoice/ Receipt Date, as_on_date) rather than taken from the ERP
+from (Transaction / Receipt Date, as_on_date) rather than taken from the ERP
 query's own 0-30 / 31-60 ... buckets, which use different ranges. The report
 always runs on the live ERP data, so as_on_date is simply today.
 
@@ -65,8 +65,10 @@ _HEADER_MARKER = "Customer Name"
 _LOCATION_NAME_TOKENS = ("location", "name")
 _CUSTOMER_ACCOUNT_TOKENS = ("customer", "account")
 _ACCOUNTED_OUTSTANDING_TOKENS = ("accounted", "outstanding")
-_INVOICE_DATE_TOKENS = ("invoice", "date")   # excludes "GL Date"
-_TYPE_TOKENS = ("transaction", "receipt")    # "Type (Transaction/Receipt)", not "Invoice Type"
+# the transaction date: "Transaction / Receipt Date" (older exports: "Invoice/ Receipt Date"); not "GL Date"
+_INVOICE_DATE_TOKENS = ("transaction", "date")
+_LEGACY_DATE_TOKENS = ("invoice", "date")
+_TYPE_TOKENS = ("type", "transaction", "receipt")    # "Type (Transaction/Receipt)", not "Invoice Type"
 _DAYS_OS_COL = "Days O/S"
 
 # Bucket columns, in order - recomputed from (as_on_date - invoice date).days.
@@ -114,7 +116,7 @@ _REQUIRED = (
     # (what the user sees, tokens that identify the column)
     ("Customer Name", ("customer", "name")),
     ("Location Name", _LOCATION_NAME_TOKENS),
-    ("Invoice/ Receipt Date", _INVOICE_DATE_TOKENS),
+    ("Transaction / Receipt Date", _INVOICE_DATE_TOKENS, _LEGACY_DATE_TOKENS),
     ("Accounted Outstanding", _ACCOUNTED_OUTSTANDING_TOKENS),
     ("Type (Transaction/Receipt)", _TYPE_TOKENS),
 )
@@ -135,7 +137,7 @@ def _locate_header_row(grid: pd.DataFrame) -> int:
     best_row, best_hits = None, 0
     for i in range(min(40, len(grid))):
         cols = [str(v).strip() for v in grid.iloc[i].tolist() if v is not None and not pd.isna(v)]
-        hits = sum(1 for _, tokens in _REQUIRED if _find_col(cols, tokens) is not None)
+        hits = sum(1 for _, *tokens in _REQUIRED if _find_col(cols, *tokens) is not None)
         if hits > best_hits:
             best_row, best_hits = i, hits
     if best_row is not None and best_hits >= 3:
@@ -174,7 +176,7 @@ def read_ageing_file(path: str, log_q=None) -> pd.DataFrame:
     df = tabular_input.promote_header(grid, header_row)
     df.columns = _unique_columns([c if c else f"Column {i + 1}" for i, c in enumerate(df.columns)])
 
-    missing = [label for label, tokens in _REQUIRED if _find_col(df.columns, tokens) is None]
+    missing = [label for label, *tokens in _REQUIRED if _find_col(df.columns, *tokens) is None]
     if missing:
         raise JobUserError(
             f"The uploaded file is missing required column(s): {', '.join(missing)}. "
@@ -213,7 +215,7 @@ def read_ageing_file(path: str, log_q=None) -> pd.DataFrame:
                            f"as blank: {', '.join(bad_amounts)}"))
     df[outstanding_col] = amounts
 
-    date_col = _find_col(df.columns, _INVOICE_DATE_TOKENS)
+    date_col = _find_col(df.columns, _INVOICE_DATE_TOKENS, _LEGACY_DATE_TOKENS)
     dates, bad_dates = tabular_input.parse_dates(df[date_col])
     if dates.notna().sum() == 0:
         raise JobUserError(
@@ -371,10 +373,11 @@ GST_COL = "GST Invoice Number"
 
 
 def add_gst_column(df: pd.DataFrame, gst_map: dict) -> pd.DataFrame:
-    """Insert the 'GST Invoice Number' column right before 'Invoice No/ Receipt No' - where the AR Ageing
+    """Insert the 'GST Invoice Number' column right before 'Transaction No / Receipt No' - where the AR Ageing
     has it - so every ageing sheet of this report carries the GST invoice number of each row (blank where
     the ERP holds none, e.g. a receipt). ``gst_map``: {(invoice no, 'DD-Mon-YY'): GST number}."""
     from app.services.gst_invoice_adder import processor as gst
+    df = gst.with_current_names(df)
     if gst.COL_INV_NO not in df.columns or gst.COL_INV_DATE not in df.columns:
         raise JobUserError(f"Could not find the '{gst.COL_INV_NO}' and/or '{gst.COL_INV_DATE}' columns in the ageing.")
     df = df.copy()
@@ -401,7 +404,7 @@ def add_incharge_after_location_name(df: pd.DataFrame, location_map: dict[str, s
 
 def recompute_ageing_buckets(df: pd.DataFrame, as_on_date: _dt.date, log_q=None) -> pd.DataFrame:
     """Overwrite Days O/S and every bucket column from
-    (as_on_date - Invoice/Receipt Date).days, ignoring whatever the source
+    (as_on_date - Transaction/Receipt Date).days, ignoring whatever the source
     file's own bucket columns held (they're frozen to the ERP export's own
     "As of Date").
 
@@ -415,11 +418,11 @@ def recompute_ageing_buckets(df: pd.DataFrame, as_on_date: _dt.date, log_q=None)
     header instead avoids relying on the exact wording of either the source
     file's or this module's own bucket names."""
     df = df.copy()
-    date_col = _find_col(df.columns, _INVOICE_DATE_TOKENS)
+    date_col = _find_col(df.columns, _INVOICE_DATE_TOKENS, _LEGACY_DATE_TOKENS)
     outstanding_col = _find_col(df.columns, _ACCOUNTED_OUTSTANDING_TOKENS)
     if not date_col or not outstanding_col:
         raise JobUserError(
-            "Could not find the 'Invoice/ Receipt Date' and/or 'Accounted Outstanding' "
+            "Could not find the 'Transaction / Receipt Date' and/or 'Accounted Outstanding' "
             "columns in the uploaded file."
         )
 
@@ -606,8 +609,8 @@ def _is_numeric_col(col_name: str) -> bool:
     low = str(col_name).lower()
     if col_name in BUCKET_COLS or col_name == _DAYS_OS_COL:
         return True
-    # "Invoice No/ Receipt No" and "Invoice Type" contain "invoice" but are identifiers, not amounts
-    if "no/" in low or "type" in low or "gst" in low:
+    # "Transaction No / Receipt No" and "Invoice Type" contain "invoice" but are identifiers, not amounts
+    if "no/" in low or "no /" in low or "type" in low or "gst" in low:
         return False
     return any(m in low for m in _CURRENCY_MARKERS)
 

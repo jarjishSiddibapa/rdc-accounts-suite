@@ -308,6 +308,7 @@ def ageing_as_on_sql(part: int | None = None, parts: int = 1) -> str:
     return _AS_ON_WITH.format(slice=slice_clause) + select + _AS_ON_FROM
 
 
+TRANSACTION_DATE_COL = "Transaction / Receipt Date"
 DAYS_OS_COL = "Days O/S"
 TYPE_COL = "Type (Transaction/Receipt)"
 
@@ -330,8 +331,8 @@ _ERP_COLUMNS = {
     "SALESPERSON": "Sales Person Name",
     "CREDITLIMIT": "Credit Limit",
     "PAYMENT_TERM": "Payment Terms",
-    "TRX_NUMBER": "Invoice No/ Receipt No",
-    "DUE_DATE": "Invoice/ Receipt Date",
+    "TRX_NUMBER": "Transaction No / Receipt No",
+    "DUE_DATE": "Transaction / Receipt Date",
     "INVOICE_RCPT_CLASS": "Invoice Type",
     "OUTSTANDING_AMOUNT": "Accounted Outstanding",
     "OVER_DUE_DAYS": DAYS_OS_COL,
@@ -351,9 +352,9 @@ def erp_frame(columns: list[str], rows: list, include_buckets: bool = True) -> p
     df = raw[[c for c in wanted if c in raw.columns]].rename(columns=wanted)
 
     for col in ("Customer Name", "Customer Account", "Location Name", "Sales Person Name",
-                "Invoice No/ Receipt No", "Invoice Type"):
+                "Transaction No / Receipt No", "Invoice Type"):
         df[col] = df[col].where(df[col].notna(), "").astype(str).str.strip()
-    df["Invoice/ Receipt Date"] = pd.to_datetime(df["Invoice/ Receipt Date"], errors="coerce")
+    df["Transaction / Receipt Date"] = pd.to_datetime(df["Transaction / Receipt Date"], errors="coerce")
     df["Accounted Outstanding"] = pd.to_numeric(df["Accounted Outstanding"], errors="coerce")
     # due_days as a plain whole number ("30"), nothing when there is none or it is 0
     terms = pd.to_numeric(df["Payment Terms"], errors="coerce")
@@ -361,9 +362,49 @@ def erp_frame(columns: list[str], rows: list, include_buckets: bool = True) -> p
 
     # Receipts are the 'PMT' class; invoices, credit memos and debit memos are transactions.
     is_receipt = df["Invoice Type"].str.lower().eq("receipts")
-    df.insert(df.columns.get_loc("Invoice/ Receipt Date") + 1, TYPE_COL,
+    df.insert(df.columns.get_loc("Transaction / Receipt Date") + 1, TYPE_COL,
               np.where(is_receipt, "Receipts", "Transactions"))
     return df.reset_index(drop=True)
+
+
+GROUP_COL = "Customer Group"
+
+# the group a customer account is in, as typed on the account in the ERP (the same field the payment reminder uses)
+CUSTOMER_GROUP_SQL = """
+SELECT hca.account_number, hca.global_attribute2
+FROM apps.hz_cust_accounts hca
+WHERE hca.global_attribute2 IS NOT NULL
+"""
+
+
+def fetch_customer_groups(oracle_cfg: OracleConfig | None = None) -> dict[str, str]:
+    """{customer account number: customer group} for every account that has a group (read only)."""
+    cfg = oracle_cfg or oracle_config()
+    _init_oracle_client(cfg.instant_client_dir)
+    conn = _connect_oracle(cfg)
+    try:
+        cur = conn.cursor()
+        cur.arraysize = 10_000
+        cur.execute(CUSTOMER_GROUP_SQL)
+        rows = cur.fetchall()
+    finally:
+        conn.close()
+    groups = {}
+    for account, group in rows:
+        account, group = str(account or "").strip(), " ".join(str(group or "").split())
+        if account and group:
+            groups[account] = group
+    return groups
+
+
+def with_customer_group(df: pd.DataFrame, groups: dict[str, str]) -> pd.DataFrame:
+    """``df`` with a "Customer Group" column right after "Customer Name" (blank where the account has none)."""
+    df = df.copy()
+    if GROUP_COL in df.columns:
+        df = df.drop(columns=[GROUP_COL])
+    accounts = df["Customer Account"].where(df["Customer Account"].notna(), "").astype(str).str.strip()
+    df.insert(df.columns.get_loc("Customer Name") + 1, GROUP_COL, accounts.map(groups).fillna(""))
+    return df
 
 
 class EitherEvent:

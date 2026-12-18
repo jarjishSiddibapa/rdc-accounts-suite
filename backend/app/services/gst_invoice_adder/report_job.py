@@ -25,12 +25,15 @@ class LogQueue:
         self.messages.append(item)
 
 
-def write_workbook(output_path: str, df: pd.DataFrame, gst_map: dict, look: str = "default"):
+def write_workbook(output_path: str, df: pd.DataFrame, gst_map: dict, look: str = "default",
+                   customer_sheet: str = "formulas", summary_df: pd.DataFrame | None = None):
     """100% CPU (workbook write), no Oracle/DB involved, so callers run it on
-    the CPU process pool. Returns (total, found, blank, log messages)."""
+    the CPU process pool. Returns (total, found, blank, log messages). The workbook has the invoice-wise sheet and
+    the customer-wise "Customer Wise Ageing" sheet (``customer_sheet``: see processor.build_gst_report_pure_python)."""
     log_q = LogQueue()
     total, found, blank = processor.build_gst_report_pure_python(
         df, processor.COL_INV_NO, processor.COL_INV_DATE, gst_map, output_path, log_q, look=look,
+        customer_sheet=customer_sheet, summary_df=summary_df,
     )
     return total, found, blank, log_q.messages
 
@@ -98,7 +101,7 @@ def gst_numbers_of(df: pd.DataFrame, progress_cb=None, cancel_event=None, log_q=
 
 
 def build_report(output_path: str, download_name: str, progress_cb=None, cancel_event=None,
-                 ageing=None, look: str = "default", prepare=None, gst_map=None) -> BuiltGstReport:
+                 ageing=None, look: str = "default", prepare=None, gst_map=None, customer_groups=None) -> BuiltGstReport:
     """Fetch the ageing from the ERP, look up each (invoice no, date) pair's
     GST number, and write the enriched workbook to ``output_path``. ``ageing``
     (optional) is a callable returning the ageing frame, for a caller that has
@@ -106,7 +109,9 @@ def build_report(output_path: str, download_name: str, progress_cb=None, cancel_
     ``gst_map`` (optional) a callable returning the GST numbers when that caller has them
     too (shared with its other reports). The CPU-bound write runs on the CPU
     process pool. ``prepare`` (optional): a function that takes the finished ageing frame and returns the frame to
-    write, run once the GST numbers are in (the Debtors reports add the Accounts Incharge column with it)."""
+    write, run once the GST numbers are in (the Debtors reports add the Accounts Incharge column with it).
+    ``customer_groups`` (optional): a callable returning {account: group}; the ERP's, when not given. The Customer
+    Group column goes right after Customer Name."""
     log_q = LogQueue()
     if ageing is None:
         oracle_cfg = erp_ageing.oracle_config()
@@ -125,6 +130,7 @@ def build_report(output_path: str, download_name: str, progress_cb=None, cancel_
         progress_cb(0.90, "Preparing output workbook...")
     if prepare is not None:
         df = prepare(df)
+    df = erp_ageing.with_customer_group(df, (customer_groups or erp_ageing.fetch_customer_groups)())
 
     if progress_cb:
         progress_cb(0.92, "Writing enriched output...")

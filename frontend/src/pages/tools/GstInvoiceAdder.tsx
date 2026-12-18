@@ -97,7 +97,8 @@ export default function GstInvoiceAdder() {
               </h2>
               <p className="mt-1 text-sm leading-6 text-ink-dim">
                 Fetches the latest receivable ageing from the ERP, looks up every row in Oracle by
-                invoice number and date, and adds a “GST Invoice Number” column next to it.
+                invoice number and date, and adds a “GST Invoice Number” column next to it. The workbook has two sheets, “Invoice Wise Ageing” and a customer-wise “Customer Wise Ageing”
+                (Net Outstanding, Unapplied/Onaccount, Gross and the ageing buckets per customer).
               </p>
             </div>
           </div>
