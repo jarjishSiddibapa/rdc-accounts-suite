@@ -64,7 +64,8 @@ def _should_log(request: Request) -> bool:
     path = request.url.path
     if not path.startswith("/api/"):
         return False
-    if request.method == "GET" and _JOB_POLL_RE.match(path):
+    # Skip automatic appearance polling. Admin changes remain audited.
+    if request.method == "GET" and (path == "/api/appearance/christmas" or _JOB_POLL_RE.match(path)):
         return False
     return True
 

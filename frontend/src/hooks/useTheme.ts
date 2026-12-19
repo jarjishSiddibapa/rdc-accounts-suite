@@ -4,8 +4,12 @@ export type Theme = 'light' | 'dark'
 
 function getStoredTheme(): Theme {
   if (typeof window === 'undefined') return 'light'
-  const stored = window.localStorage.getItem('theme')
-  if (stored === 'dark' || stored === 'light') return stored
+  try {
+    const stored = window.localStorage.getItem('theme')
+    if (stored === 'dark' || stored === 'light') return stored
+  } catch {
+    // Fall back to the browser preference when storage access is restricted.
+  }
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
@@ -14,7 +18,11 @@ export function useTheme() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
-    window.localStorage.setItem('theme', theme)
+    try {
+      window.localStorage.setItem('theme', theme)
+    } catch {
+      // The root attribute still applies for this session.
+    }
   }, [theme])
 
   const toggleTheme = useCallback(() => {

@@ -2,11 +2,13 @@ import { Link } from 'react-router-dom'
 import { CalendarDays, Menu, Search } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { ThemeToggle } from '@/components/ThemeToggle'
+import { useChristmas } from '@/lib/christmas'
 import { useAuth } from '@/lib/auth-context'
 import { formatIndianDate } from '@/lib/regional'
 import { getUserDisplayName, getUserInitials } from '@/lib/user'
 
 export function TopBar({ title, onMenuClick, onFind }: { title: string; onMenuClick?: () => void; onFind?: () => void }) {
+  const { enabled } = useChristmas()
   const { user } = useAuth()
   const reduceMotion = useReducedMotion()
   const today = formatIndianDate(new Date(), {
@@ -41,6 +43,11 @@ export function TopBar({ title, onMenuClick, onFind }: { title: string; onMenuCl
           </h1>
         </div>
       </div>
+      {enabled && (
+        <div aria-hidden="true" className="festoon">
+          {[0, 1, 2, 3, 4, 5, 6].map((index) => <i key={index} />)}
+        </div>
+      )}
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         <div className="hidden items-center gap-2 rounded-xl border border-border bg-surface/45 px-3 py-2 text-xs font-medium text-ink-dim 2xl:flex">
           <CalendarDays className="h-3.5 w-3.5 text-accent" />

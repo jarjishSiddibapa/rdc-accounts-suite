@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { DatabaseBackup, Download, FlaskConical, HardDriveDownload, Mail, PlayCircle } from 'lucide-react'
+import { DatabaseBackup, Download, FlaskConical, HardDriveDownload, Mail, PlayCircle, TreePine } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
 import { GlassCard } from '@/components/GlassCard'
 import { Button } from '@/components/Button'
 import { LoadingNotice } from '@/components/LoadingNotice'
 import { ApiError, apiUrl, get, put, post } from '@/lib/api'
 import { formatIndianDate, formatIndianDateTime, formatIndianNumber } from '@/lib/regional'
+import { useChristmas } from '@/lib/christmas'
 import { setDevMode, useDevMode } from '@/lib/devMode'
 
 interface BackupSettings {
@@ -91,6 +92,31 @@ function DevModeCard() {
           {error && <p className="mt-2 text-sm text-red-500">{error}</p>}
         </div>
       </div>
+    </GlassCard>
+  )
+}
+
+function ChristmasCard() {
+  const { enabled, loaded, saving, toggle, error } = useChristmas()
+  return (
+    <GlassCard className="flex items-center gap-3 sm:gap-4">
+      <span className="icon-tile hidden h-11 w-11 rounded-2xl sm:grid" aria-hidden="true">
+        <TreePine className="h-5 w-5" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-accent">Appearance</p>
+        <h2 id="christmas-label" className="mt-1 font-display text-xl font-semibold tracking-tight">Christmas theme</h2>
+        <p id="christmas-hint" role="status" className="mt-1 text-sm text-ink-dim">
+          Applies to everyone, including the sign-in page. Your choice stays in effect until an administrator changes it.
+        </p>
+        {error && <p role="alert" className="mt-1 text-sm text-red-600">{error}</p>}
+      </div>
+      <button disabled={!loaded || saving} type="button" role="switch" aria-checked={enabled} aria-labelledby="christmas-label"
+        aria-describedby="christmas-hint" onClick={toggle}
+        className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl text-sm font-semibold">
+        <span aria-hidden="true">{saving ? 'Saving…' : !loaded ? (error ? 'Unavailable' : 'Checking…') : enabled ? 'On' : 'Off'}</span>
+        <span className="christmas-switch" aria-hidden="true" />
+      </button>
     </GlassCard>
   )
 }
@@ -227,6 +253,8 @@ export default function SystemMaintenance() {
             </div>
           </div>
         </GlassCard>
+
+        <ChristmasCard />
 
         <DevModeCard />
 

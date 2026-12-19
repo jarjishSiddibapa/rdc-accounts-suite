@@ -1025,6 +1025,26 @@ The frontend is React 19, TypeScript, Vite, Tailwind, Lucide, Motion, and local
 Geist/Geist Mono font assets. The latest design-system overhaul is represented
 by commit `1e6e40f`.
 
+Christmas accents use the shared `DATA_DIR/christmas_theme.json` setting.
+`system_admin_routes.py` exposes only the boolean via public
+`GET /api/appearance/christmas` for sign-in. The admin-only
+`PUT /api/admin/christmas-theme` atomically replaces the file and audits changes.
+An absent file uses December in IST. Explicit values persist until changed.
+Keep the switch in System maintenance. `frontend/src/lib/christmas.tsx`
+refreshes on focus, visibility and every minute while visible, retaining the
+last known value on read failure. The root `data-christmas` attribute controls
+decorations in `frontend/src/christmas.css`. The greeting and desktop sign-in
+panel share `frontend/src/components/ChristmasOrnaments.tsx`. Each SVG ornament
+swings from its own thread in response to nearby pointer movement or taps.
+The swing loop stops at rest and on unmount. Header bulbs use independent
+CSS cycles while the theme is active. Avoid triggering artwork from unrelated
+form inputs or navigation.
+Keep all seasonal motion disabled for reduced motion, including when the OS
+setting changes mid-swing. Test pointer, touch and keyboard focus with the
+theme enabled and disabled. Keep decorations outside the sign-in
+form and preserve individual light/dark preferences. Test both roles,
+sign-in, keyboard controls, reloads and cross-tab updates.
+
 Preserve these UX requirements:
 
 - professional, readable mixed-case typography; avoid blanket uppercase;

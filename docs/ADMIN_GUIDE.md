@@ -165,6 +165,17 @@ force that person out.
   reco workbook) are in `bank_reco_dashboard_details`, pruned with their Dashboard. Bank statements and dashboards hold bank data:
   they are part of the backups, so keep backups to the named recipients only.
 
+## Christmas theme
+
+Open **Admin → System maintenance → Appearance** and switch **Christmas theme**
+on or off. Only administrators can change this setting. It applies to everyone,
+including the sign-in page. Other open pages update on focus or within a minute
+while visible. Each person keeps their own light or dark mode.
+
+Until an administrator saves a choice, the theme is on in December (India time).
+A saved choice remains in effect across months and restarts until changed again.
+Changes appear in the audit log as `admin.christmas_theme`.
+
 ## Audit and maintenance
 
 Use **Audit log** to search by user, API/action, status, or date. Use **System

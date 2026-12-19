@@ -11,6 +11,18 @@ password (the link works once, for 7 days). Or sign in with the temporary passwo
 are then asked to choose your own before anything else opens. The same happens after an administrator resets your
 password. Forgotten it? Use **Forgot password** on the sign-in page.
 
+## Appearance
+
+Use the sun or moon button to choose light or dark mode. An administrator
+controls Christmas details for everyone, including the dashboard ornaments,
+evergreen accents and sign-in decorations. Refresh the page to see a recent change immediately.
+
+Brush across the ornaments or tap one to set it swinging. The desktop header
+lights gently brighten and dim at different speeds. Turn on reduced motion in
+your device settings to keep the Christmas details still.
+
+[Try the interactive theme preview](explanations/christmas-theme.html)
+
 ## Reports
 
 Upload the source files requested by the selected tool, complete the visible

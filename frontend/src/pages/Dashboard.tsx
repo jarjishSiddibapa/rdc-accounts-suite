@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { animate, useReducedMotion } from 'motion/react'
 import { ArrowRight, History, LayoutGrid, Search, ShieldCheck } from 'lucide-react'
 import { AppShell } from '@/components/AppShell'
+import { ChristmasOrnaments } from '@/components/ChristmasOrnaments'
 import { DotField } from '@/components/DotField'
 import { Reveal, RevealGroup } from '@/components/Reveal'
 import { useAuth } from '@/lib/auth-context'
@@ -107,7 +108,7 @@ export default function Dashboard() {
             reach={150}
             className="[mask-image:linear-gradient(90deg,transparent_8%,#000_62%)]"
           />
-          <div className="relative z-10 flex flex-col justify-between gap-7 md:flex-row md:items-end">
+          <div className="workspace-welcome relative z-10 flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div className="max-w-2xl">
               <p className="text-sm font-semibold text-accent">
                 Accounts workspace
@@ -115,19 +116,20 @@ export default function Dashboard() {
               <h2 className="mt-3 font-display text-[clamp(1.875rem,5vw,2.625rem)] leading-[1.1] font-semibold tracking-[-0.03em] text-ink text-balance">
                 {timeGreeting}, {greetingName}
               </h2>
-              <p className="mt-3 max-w-xl text-sm leading-6 text-ink-dim sm:text-base">
-                Your reporting, document, and exception workflows are ready when you are.
+              <p className="mt-3 hidden max-w-xl text-sm leading-6 text-ink-dim lg:block">
+                Find a report or open a tool. Press Ctrl + K to search from any page.
               </p>
             </div>
-            <div className="workspace-summary grid w-full gap-1 p-2 sm:w-auto sm:min-w-64">
-              <div className="flex items-center gap-3 rounded-xl bg-surface px-3.5 py-3">
+            <ChristmasOrnaments />
+            <div className="workspace-summary grid w-full gap-1 p-2 sm:w-auto sm:min-w-64 max-md:border-0 max-md:bg-transparent max-md:p-0">
+              <div className="flex items-center gap-3 rounded-xl md:bg-surface md:px-3.5 md:py-3">
                 <span className="grid h-10 w-10 place-items-center rounded-xl bg-accent/10 text-accent">
                   <LayoutGrid className="h-4 w-4" strokeWidth={1.9} />
                 </span>
                 <span data-numeric className="font-display text-2xl font-semibold text-ink"><CountUp value={accessibleTools.length} /></span>
                 <span className="text-xs leading-4 text-ink-faint">applications<br />available</span>
               </div>
-              <div className="flex items-center gap-3 px-3.5 py-2.5 text-xs text-ink-dim">
+              <div className="hidden items-center gap-3 px-3.5 py-2.5 text-xs text-ink-dim md:flex">
                 <ShieldCheck className="h-4 w-4 text-accent" strokeWidth={1.9} />
                 Access tailored to your role
               </div>
@@ -136,12 +138,11 @@ export default function Dashboard() {
         </section>
       </Reveal>
 
-      <div className="mt-8 flex flex-col justify-between gap-4 2xl:flex-row 2xl:items-end">
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-accent">Applications</p>
-          <h2 className="mt-1.5 font-display text-2xl font-semibold tracking-[-0.02em] text-ink">Choose what you want to do</h2>
+          <h2 className="font-display text-2xl font-semibold tracking-[-0.02em] text-ink">Applications</h2>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
           <label className="relative w-full sm:w-64">
             <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-faint" />
             <input
@@ -158,15 +159,18 @@ export default function Dashboard() {
             <button
               key={filter.value}
               type="button"
+              aria-label={filter.label}
+              aria-pressed={companyFilter === filter.value}
               onClick={() => setCompanyFilter(filter.value)}
               className={cn(
-                'rounded-full border px-4 py-2 text-sm font-semibold transition',
+                'min-h-11 rounded-full border px-3 py-2 text-sm font-semibold transition max-sm:flex-1',
                 companyFilter === filter.value
                   ? 'border-accent-soft-2 bg-accent-soft text-accent-soft-ink'
                   : 'border-border bg-surface text-ink-dim hover:border-accent/50 hover:text-ink',
               )}
             >
-              {filter.label}
+              <span className="sm:hidden">{filter.value}</span>
+              <span className="hidden sm:inline">{filter.label}</span>
             </button>
           ))}
         </div>
@@ -211,17 +215,17 @@ export default function Dashboard() {
             >
               <span className="tool-card-glow" aria-hidden="true" />
               <div className="relative flex w-full flex-col">
-                <div className="flex items-start gap-4">
+                <div className="flex items-center gap-3">
                   <span className="tool-card-icon grid h-12 w-12 place-items-center rounded-xl bg-accent/10 text-accent">
                     <tool.icon className="h-5 w-5" strokeWidth={1.9} />
                   </span>
-                </div>
-                <div className="mt-5 flex-1">
                   <p className="tool-card-category text-sm font-medium text-accent">{tool.category}</p>
+                </div>
+                <div className="mt-2 flex-1">
                   <h3 className="tool-card-title mt-2 max-w-xl font-display text-xl font-semibold tracking-[-0.015em] text-ink">{tool.title}</h3>
                   <p className="tool-card-description mt-2 max-w-md text-sm leading-6 text-ink-dim">{tool.description}</p>
                 </div>
-                <span className="tool-card-action mt-6 inline-flex w-fit items-center gap-2 text-sm font-semibold text-accent">
+                <span className="tool-card-action mt-5 inline-flex w-fit items-center gap-2 text-sm font-semibold text-accent">
                   Open application <ArrowRight className="h-4 w-4" />
                 </span>
               </div>

@@ -4,24 +4,64 @@ Kept as a separate router file from admin_routes.py (user management) so the
 two can be edited independently without colliding.
 """
 
+import json
 import re
+from tempfile import NamedTemporaryFile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, StrictBool, field_validator
 from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
 from app import audit_middleware, auth, backup, backup_mail, dev_mode
+from app.config import DATA_DIR
 from app.database import get_db
 from app.models import AuditLog, BackupSettings, User
-from app.regional import IST, to_ist_iso
+from app.regional import IST, now_ist, to_ist_iso
 from app.validation import normalize_email
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+appearance_router = APIRouter(prefix="/api/appearance", tags=["appearance"])
+CHRISTMAS_FILE = DATA_DIR / "christmas_theme.json"
+
+
+class ChristmasTheme(BaseModel):
+    enabled: StrictBool
+
+
+@appearance_router.get("/christmas")
+def christmas_theme() -> ChristmasTheme:
+    """The sign-in page needs only the public appearance flag."""
+    try:
+        return ChristmasTheme.model_validate_json(CHRISTMAS_FILE.read_bytes())
+    except FileNotFoundError:
+        return ChristmasTheme(enabled=now_ist().month == 12)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "Could not read the Christmas theme setting") from exc
+
+
+@router.put("/christmas-theme")
+def set_christmas_theme(body: ChristmasTheme, user: User = Depends(auth.require_admin)) -> ChristmasTheme:
+    # Replace atomically so all API workers see a complete setting.
+    try:
+        CHRISTMAS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=CHRISTMAS_FILE.parent, delete=False) as tmp:
+            path = Path(tmp.name)
+        try:
+            path.write_text(body.model_dump_json(), encoding="utf-8")
+            path.replace(CHRISTMAS_FILE)
+        finally:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise HTTPException(503, "Could not save the Christmas theme setting") from exc
+    audit_middleware.log_event("admin.christmas_theme", user=user, details={"enabled": body.enabled})
+    return body
+
 
 _BACKUP_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 

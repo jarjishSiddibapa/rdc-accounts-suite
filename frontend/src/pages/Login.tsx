@@ -5,6 +5,7 @@ import { Mail } from 'lucide-react'
 import { LogoMark } from '@/components/Logo'
 import { CreditLine } from '@/components/CreditLine'
 import { Button } from '@/components/Button'
+import { ChristmasOrnaments } from '@/components/ChristmasOrnaments'
 import { DotField } from '@/components/DotField'
 import { ErrorBanner } from '@/components/ErrorBanner'
 import { ThemeToggle } from '@/components/ThemeToggle'
@@ -148,6 +149,7 @@ export default function Login() {
       <section className="auth-hero hidden lg:flex" aria-label="RDC Accounts Suite">
         <DotField base={dots.base} glow={dots.glow} baseAlpha={dots.alpha} />
 
+        <ChristmasOrnaments />
         <motion.div
           className="pointer-events-none relative flex items-center gap-3"
           initial={reduceMotion ? false : { opacity: 0, y: 16 }}

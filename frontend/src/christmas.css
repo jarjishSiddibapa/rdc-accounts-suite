@@ -1,0 +1,237 @@
+.christmas-switch {
+  display: flex;
+  align-items: center;
+  width: 3rem;
+  height: 1.75rem;
+  padding: 4px;
+  background: var(--color-ink-faint);
+  border-radius: 1rem;
+}
+
+.christmas-switch::before {
+  content: '';
+  width: 1.25rem;
+  height: 1.25rem;
+  background: var(--color-surface);
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #0003;
+}
+
+[aria-checked="true"] .christmas-switch { background: var(--color-accent); }
+[aria-checked="true"] .christmas-switch::before { transform: translateX(1.25rem); }
+@media (prefers-reduced-motion: no-preference) {
+  .christmas-switch::before { transition: transform 180ms ease; }
+}
+
+.winter-cap { display: none; }
+[data-christmas] .logo-mark { overflow: visible; }
+[data-christmas] .winter-cap { display: block; }
+/* Preserve the normal semantic colours for errors, warnings and report data. */
+:root[data-christmas] {
+  --color-accent: #146452;
+  --color-accent-2: #0d5244;
+  --color-accent-soft: #bce9d7;
+  --color-accent-soft-2: #a4dfc7;
+  --color-accent-soft-ink: #103f36;
+  --winter-wash: #d8efe4;
+  --winter-paper: #fffcf6;
+  --winter-berry: #a42c43;
+}
+:root[data-christmas][data-theme="dark"] {
+  --color-accent: #a3ecd0;
+  --color-accent-2: #8bdcbb;
+  --winter-wash: #123d38;
+  --winter-paper: #192533;
+  --winter-berry: #ffabb4;
+}
+[data-christmas] .workspace-hero {
+  background: linear-gradient(110deg, var(--winter-paper), var(--winter-wash));
+}
+[data-christmas] .workspace-hero::before {
+  background: linear-gradient(#bd3548, #e5b65b, #228365);
+}
+[data-christmas] .workspace-welcome > div:first-child > p:first-child {
+  color: var(--winter-berry);
+}
+[data-christmas] .workspace-summary {
+  order: 2;
+  background-color: color-mix(in srgb, var(--color-surface) 60%, transparent);
+}
+[data-christmas] .workspace-welcome .winter-art,
+[data-christmas] .auth-hero .winter-art {
+  pointer-events: auto;
+  overflow: visible;
+  min-width: 0;
+  filter: drop-shadow(0 5px 5px #4925161a);
+}
+[data-christmas] .workspace-welcome .winter-art {
+  order: 1;
+  align-self: stretch;
+  flex: 0 0 clamp(7rem, 14vw, 11.5rem);
+  margin-top: -2.25rem;
+}
+[data-christmas] .auth-hero .winter-art {
+  position: absolute;
+  top: 0;
+  right: 7%;
+  width: min(12vw, 10rem, 31vh);
+  aspect-ratio: 190 / 166;
+}
+@media (width < 48rem) {
+  [data-christmas] .workspace-welcome .winter-art {
+    position: absolute;
+    top: 0;
+    right: -0.5rem;
+    margin-top: -1.75rem;
+    width: clamp(4.25rem, 23vw, 8rem);
+    aspect-ratio: 190 / 166;
+  }
+  [data-christmas] .workspace-welcome > div:first-child {
+    padding-right: clamp(4.25rem, 23vw, 8rem);
+    overflow-wrap: anywhere;
+  }
+  [data-christmas] .workspace-summary { background: transparent; }
+}
+@media (40rem <= width < 48rem) {
+  [data-christmas] .workspace-welcome .winter-art { margin-top: -2.25rem; }
+}
+@media (forced-colors: active), print {
+  [data-christmas] .workspace-welcome .winter-art,
+  [data-christmas] .auth-hero .winter-art { display: none; }
+}
+
+[data-christmas] .tool-card::before,
+[data-christmas] .app-topbar::after {
+  background: linear-gradient(90deg, #bb4055, #e2b15c 45%, #32846d 80%, transparent);
+}
+
+/* Three berries tucked into a pair of leaves on the profile tile. */
+[data-christmas] .app-topbar .icon-tile { position: relative; }
+[data-christmas] .app-topbar .icon-tile::after {
+  content: '';
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 17px;
+  height: 14px;
+  background:
+    radial-gradient(circle at 40% 67%, #df4257 2px, transparent 2.5px),
+    radial-gradient(circle at 62% 73%, #ae213e 2px, transparent 2.5px),
+    radial-gradient(circle at 55% 43%, #eb5961 2px, transparent 2.5px),
+    radial-gradient(ellipse 6px 3px at 30% 29%, #248060 85%, transparent),
+    radial-gradient(ellipse 3px 6px at 82% 53%, #19654b 85%, transparent);
+  transform: rotate(-20deg);
+  pointer-events: none;
+}
+
+/* A single string of coloured glass bulbs. The centre space yields to long page titles. */
+.festoon {
+  position: relative;
+  align-self: flex-start;
+  flex: 0 1 10rem;
+  min-width: 0;
+  height: 2rem;
+  overflow: hidden;
+  margin-top: -0.75rem;
+  pointer-events: none;
+  mask-image: linear-gradient(90deg, transparent, black 10% 90%, transparent);
+}
+.festoon::before {
+  content: '';
+  position: absolute;
+  width: 110%;
+  left: -5%;
+  bottom: 13px;
+  height: 90px;
+  border-radius: 50%;
+  border-bottom: 1px solid var(--color-ink-faint);
+}
+.festoon i {
+  position: absolute;
+  width: 5px;
+  height: 7px;
+  left: 50%;
+  top: 20px;
+  color: #e4a445;
+  background: currentColor;
+  border-radius: 45% 45% 55% 55%;
+  box-shadow: inset 1px 1px 2px #fff9, 0 0 7px currentColor;
+}
+.festoon i::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: 1px;
+  width: 4px;
+  height: 3px;
+  background: var(--color-ink-faint);
+}
+.festoon i:nth-child(1) { left: 8%; top: 4px; rotate: 24deg; }
+.festoon i:nth-child(2) { left: 21%; top: 13px; rotate: 15deg; color: #ce4257; }
+.festoon i:nth-child(3) { left: 35%; top: 18px; rotate: 8deg; color: #409879; }
+.festoon i:nth-child(5) { left: 64%; top: 18px; rotate: -8deg; color: #ce4257; }
+.festoon i:nth-child(6) { left: 78%; top: 13px; rotate: -15deg; color: #409879; }
+.festoon i:nth-child(7) { left: 90%; top: 4px; rotate: -24deg; }
+@media (prefers-reduced-motion: no-preference) {
+  /* Different phases and periods keep the bulbs from pulsing in unison. */
+  .festoon i {
+    animation: light-up 3.8s ease-in-out -1.6s infinite;
+    transition: filter 350ms ease;
+  }
+  .festoon i:nth-child(2) { animation-duration: 4.6s; animation-delay: -3.8s; }
+  .festoon i:nth-child(3) { animation-duration: 3.3s; animation-delay: -0.4s; }
+  .festoon i:nth-child(4) { animation-duration: 4.1s; animation-delay: -2.3s; }
+  .festoon i:nth-child(5) { animation-duration: 3.6s; animation-delay: -3s; }
+  .festoon i:nth-child(6) { animation-duration: 4.9s; animation-delay: -1.2s; }
+  .festoon i:nth-child(7) { animation-duration: 3.5s; animation-delay: -2.1s; }
+  .festoon { pointer-events: auto; }
+  .festoon:hover i { filter: brightness(1.15); }
+
+  .winter-stars use, .winter-cap { transform-box: fill-box; transform-origin: center; }
+  .winter-art:is(:hover, :active) .winter-stars use {
+    animation: winter-spark 950ms ease-in-out;
+  }
+  .winter-art .winter-stars use:nth-child(even) { animation-delay: 220ms; }
+
+  [data-christmas] .auth-hero .logo-mark { pointer-events: auto; }
+  [data-christmas] .logo-mark:is(:hover, :active) .winter-cap {
+    animation: cap-tip 680ms ease-in-out;
+  }
+  [data-christmas] .app-topbar a:is(:hover, :focus-visible, :active) .icon-tile::after {
+    animation: holly-bob 620ms ease-out;
+  }
+  [data-christmas] .group:is(:hover, :focus-visible, :active) .tool-card::before {
+    background-size: 200% 100%;
+    animation: ribbon-trace 800ms ease-out;
+  }
+  [data-christmas] .group:is(:focus-visible, :active) .tool-card-glow { opacity: 1; }
+}
+@keyframes winter-spark {
+  40% { scale: 1.25; rotate: 15deg; fill: #ffdb78; filter: drop-shadow(0 0 3px #ffb52c); }
+}
+@keyframes cap-tip {
+  28% { rotate: -9deg; translate: 0 -2px; }
+  62% { rotate: 7deg; }
+  82% { rotate: -3deg; }
+}
+@keyframes holly-bob {
+  30% { rotate: 13deg; scale: 1.1; }
+  62% { rotate: -5deg; }
+}
+@keyframes ribbon-trace {
+  from { background-position: 100% 50%; }
+  to { background-position: 0 50%; }
+}
+@keyframes light-up {
+  0%, 100% { opacity: .68; box-shadow: inset 1px 1px 2px #fff9, 0 0 3px currentColor; }
+  45% { opacity: 1; box-shadow: inset 1px 1px 2px #fffc, 0 0 9px 1px currentColor; }
+}
+@media (max-width: 55rem) {
+  .festoon { display: none; }
+}
+
+@media (forced-colors: active) {
+  .christmas-switch { outline: 1px solid ButtonText; }
+  .christmas-switch::before { background: ButtonText; }
+  .festoon { display: none; }
+}

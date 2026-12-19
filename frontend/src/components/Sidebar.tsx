@@ -364,7 +364,7 @@ function SidebarLink({
       title={item.label}
       className={({ isActive }) =>
         cn(
-          'group relative flex min-h-11 min-w-0 items-center gap-3 overflow-hidden rounded-xl border px-3 py-2.5 text-sm font-semibold transition duration-200 active:scale-[0.985]',
+          'group relative flex shrink-0 min-h-11 min-w-0 items-center gap-3 overflow-hidden rounded-xl border px-3 py-2.5 text-sm font-semibold transition duration-200 active:scale-[0.985]',
           collapsed && 'xl:justify-center xl:px-0',
           isActive
             ? 'border-transparent text-accent'
@@ -384,8 +384,8 @@ function SidebarLink({
           <Icon className="relative h-4 w-4 shrink-0" strokeWidth={1.9} />
           <span
             className={cn(
-              'relative line-clamp-2 leading-snug transition-opacity duration-200',
-              collapsed && 'xl:w-0 xl:overflow-hidden xl:whitespace-nowrap xl:opacity-0',
+              'relative min-w-0 break-words leading-snug transition-opacity duration-200',
+              collapsed && 'xl:hidden',
             )}
           >
             {item.label}

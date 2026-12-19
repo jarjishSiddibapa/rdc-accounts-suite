@@ -2,12 +2,19 @@ import unittest
 from unittest.mock import patch
 
 from starlette.background import BackgroundTask, BackgroundTasks
+from starlette.requests import Request
 from starlette.responses import Response
 
 from app import audit_middleware
 
 
 class AuditMiddlewareBackgroundTests(unittest.IsolatedAsyncioTestCase):
+    def test_appearance_poll_skips_logging_but_changes_are_logged(self):
+        poll = Request({"type": "http", "headers": [], "method": "GET", "path": "/api/appearance/christmas"})
+        change = Request({"type": "http", "headers": [], "method": "PUT", "path": "/api/admin/christmas-theme"})
+        self.assertFalse(audit_middleware._should_log(poll))
+        self.assertTrue(audit_middleware._should_log(change))
+
     def _fields(self):
         return {
             "user_id": 7,

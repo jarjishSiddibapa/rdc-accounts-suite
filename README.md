@@ -12,6 +12,9 @@
 
 ![RDC Accounts Suite dashboard](docs/screenshots/dashboard.png)
 
+Administrators can switch the [Christmas theme](docs/ADMIN_GUIDE.md#christmas-theme)
+on or off for everyone under **Admin → System maintenance → Appearance**.
+
 ## At a glance
 
 | Product surface | Engineering baseline |

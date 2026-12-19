@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Christmas theme · RDC Accounts Suite</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #17352e;
+      background: #f5f3ed;
+      font-synthesis: none;
+      --ink-muted: #465f56;
+      --line: #ced6cc;
+      --green: #214e40;
+    }
+    *, ::before, ::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(ellipse at 94% -20%, #d8e7d9 0%, transparent 53%);
+    }
+    main { width: min(1080px, calc(100% - 2rem)); margin-inline: auto; padding: clamp(2.75rem, 9vw, 6rem) 0 3rem; }
+    h1, h2, p { margin: 0; }
+    h1 { font: 500 clamp(2.75rem, 8vw, 5.3rem)/.97 Georgia, serif; letter-spacing: -.07em; }
+    h2 { font-size: 1.06rem; line-height: 1.32; }
+    .intro { padding-block-end: 1.75rem; }
+    .eyebrow { margin-block-end: .8rem; font-size: .85rem; font-weight: 650; color: var(--ink-muted); }
+    .intro > p:last-child { margin-block-start: 1.2rem; color: var(--ink-muted); line-height: 1.55; }
+    .demo {
+      display: grid;
+      grid-template-columns: minmax(14rem, 1fr) minmax(0, 2.15fr);
+      gap: .75rem;
+      align-items: stretch;
+    }
+    .settings, .preview { overflow: hidden; border: 1px solid var(--line); border-radius: 1.1rem; }
+    .settings { background: #fffcf6; display: flex; flex-direction: column; padding: 1.15rem; }
+    .settings h2 { margin: .25rem 0 1.05rem; }
+    .setting {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: .85rem;
+      padding: 1rem 0;
+      border-block-start: 1px solid var(--line);
+    }
+    .setting label { font-weight: 650; font-size: .96rem; }
+    .setting small { grid-column: 1 / -1; margin-block-start: .35rem; color: var(--ink-muted); line-height: 1.4; }
+    .switch {
+      margin: 0;
+      appearance: none;
+      display: grid;
+      align-items: center;
+      width: 2.5rem;
+      height: 1.45rem;
+      border: 1px solid #657a70;
+      border-radius: 1rem;
+      background: #dbe3df;
+      padding: .16rem;
+      cursor: pointer;
+    }
+    .switch::before {
+      content: "";
+      width: 1rem;
+      height: 1rem;
+      border: 1px solid #657a70;
+      border-radius: 50%;
+      background: white;
+      transition: transform .23s ease;
+    }
+    .switch:checked { background: var(--green); border-color: var(--green); }
+    .switch:checked::before { transform: translateX(1.04rem); border-color: #fff; }
+    button, select { font: inherit; }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #9d453b; outline-offset: 3px; }
+    select {
+      color: var(--green);
+      background: #fffaf0;
+      border: 1px solid var(--line);
+      border-radius: .45rem;
+      padding: .25rem;
+      font-size: .82rem;
+    }
+    .transport { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block-start: auto; padding-block-start: .5rem; }
+    .transport button {
+      font-size: .82rem;
+      font-weight: 650;
+      color: #fffaf0;
+      background: var(--green);
+      border: 1px solid var(--green);
+      border-radius: .55rem;
+      min-height: 2.6rem;
+      padding: .35rem .75rem;
+      cursor: pointer;
+    }
+    .transport button:last-child { color: var(--green); border-color: var(--line); background: transparent; }
+    .transport button:hover { box-shadow: 0 0 0 2px #d7e1d5; }
+    .preview {
+      --ground: #ecf6fa;
+      --surface: #fcfeff;
+      --line-demo: #cbdee7;
+      --text: #20354b;
+      --subtle: #475d71;
+      --accent: #17647d;
+      --chip: #d3eff4;
+      color: var(--text);
+      background: var(--ground);
+      transition: color .28s ease, background-color .28s ease;
+    }
+    .preview[data-dark="true"] {
+      --ground: #243856;
+      --surface: #324967;
+      --line-demo: #526b89;
+      --text: #f5faff;
+      --subtle: #d3e1ef;
+      --accent: #b3ebf2;
+      --chip: #2b5870;
+    }
+    .preview[data-christmas="true"] {
+      --accent: #28614d;
+      --christmas-wash: #dceee3;
+    }
+    .preview[data-christmas="true"][data-dark="true"] {
+      --accent: #c0ebd1;
+      --christmas-wash: #375f57;
+    }
+    .browser-bar {
+      position: relative;
+      min-height: 3rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: .35rem .6rem;
+      padding: .55rem .85rem;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line-demo);
+      font-size: .8rem;
+      font-weight: 650;
+    }
+    .browser-title { display: inline-flex; align-items: center; gap: .45rem; }
+    .decoration-button {
+      border: 0;
+      padding: 0;
+      font: inherit;
+    }
+    .decoration-button:enabled { cursor: pointer; }
+    .ornaments:focus-visible { outline-offset: -3px; }
+    .suite-logo {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 1.5rem;
+      height: 1.5rem;
+      color: #174866;
+      background: linear-gradient(135deg, #53bacc, #1d5976);
+      border-radius: .38rem;
+    }
+    .suite-logo::before {
+      content: "₹";
+      display: grid;
+      place-items: center;
+      width: .67rem;
+      height: .9rem;
+      border-radius: .1rem;
+      color: #174866;
+      background: #fff;
+      font-size: .56rem;
+      line-height: 1;
+    }
+    .cap {
+      position: absolute;
+      top: -.28rem;
+      right: -.16rem;
+      width: .72rem;
+      height: .55rem;
+      background: #ab3c44;
+      border-radius: 66% 55% 19% 20%;
+      transform: rotate(23deg);
+    }
+    .cap::before, .cap::after {
+      content: "";
+      position: absolute;
+      background: #fff8ed;
+      border: 1px solid #dfcfc0;
+    }
+    .cap::before { inset: auto -.07rem -.04rem -.06rem; height: .2rem; border-radius: .12rem; }
+    .cap::after { top: -.04rem; right: -.14rem; width: .22rem; height: .22rem; border-radius: 50%; }
+    .browser-detail { display: flex; gap: .55rem; align-items: center; }
+    .avatar {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 1.55rem;
+      height: 1.55rem;
+      border-radius: .43rem;
+      background: var(--chip);
+      color: var(--accent);
+    }
+    .holly {
+      position: absolute;
+      top: -.19rem;
+      right: -.25rem;
+      width: .72rem;
+      height: .6rem;
+      background:
+        radial-gradient(circle at 35% 70%, #b73a42 0 14%, transparent 17%),
+        radial-gradient(circle at 60% 52%, #a22f3c 0 15%, transparent 18%),
+        radial-gradient(ellipse at 43% 34%, #70a27a 0 20%, transparent 24%);
+      transform: rotate(12deg);
+    }
+    .cap, .holly, .garland { opacity: 0; transition: opacity .32s ease; pointer-events: none; }
+    .preview[data-christmas="true"] :is(.cap, .holly, .garland) { opacity: 1; }
+    .preview[data-page="sign-in"] :is(.avatar, .garland) { display: none; }
+    .garland { display: none; }
+    @media (min-width: 760px) {
+      .garland {
+        position: absolute;
+        top: -.06rem;
+        left: 37%;
+        display: flex;
+        justify-content: space-around;
+        width: 6.4rem;
+        height: .6rem;
+        border-bottom: 1px solid color-mix(in srgb, var(--subtle) 40%, transparent);
+        border-radius: 0 0 50% 50%;
+      }
+      .bulb {
+        width: .24rem;
+        height: .33rem;
+        margin-top: .43rem;
+        border-radius: 55%;
+        background: #c49648;
+        box-shadow: 0 0 .3rem #bb974749;
+      }
+      .bulb:nth-child(3n) { background: #b94c55; }
+      .bulb:nth-child(3n + 1) { background: #71a583; }
+      .bulb:is(:first-child, :last-child) { margin-top: .29rem; }
+      @media (prefers-reduced-motion: no-preference) {
+        .preview[data-christmas="true"][data-page="workspace"] .bulb {
+          animation: bulb-twinkle var(--light-duration, 4s) var(--light-delay, 0s) ease-in-out infinite;
+        }
+        .bulb:nth-child(1) { --light-duration: 3.4s; --light-delay: -1.4s; }
+        .bulb:nth-child(2) { --light-duration: 4.7s; --light-delay: -.6s; }
+        .bulb:nth-child(3) { --light-duration: 3.9s; --light-delay: -2.9s; }
+        .bulb:nth-child(4) { --light-duration: 5s; --light-delay: -3.1s; }
+        .bulb:nth-child(5) { --light-duration: 4.2s; --light-delay: -1.1s; }
+        .bulb:nth-child(6) { --light-duration: 3.2s; --light-delay: -.5s; }
+        .bulb:nth-child(7) { --light-duration: 4.55s; --light-delay: -3.8s; }
+        .bulb:nth-child(8) { --light-duration: 3.62s; --light-delay: -1.7s; }
+      }
+    }
+    @keyframes bulb-twinkle {
+      0%, 100% { filter: brightness(.95); }
+      52% { filter: brightness(1.23); box-shadow: 0 0 .4rem #bb974781; }
+    }
+    .mode { color: var(--subtle); text-align: end; }
+    .mock-shell { padding: .85rem; }
+    .hero {
+      isolation: isolate;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      min-height: 11.25rem;
+      padding: clamp(.85rem, 3.4vw, 1.65rem);
+      align-items: center;
+      border: 1px solid var(--line-demo);
+      border-radius: .8rem;
+      background: linear-gradient(143deg, var(--surface), var(--ground));
+    }
+    .hero > div { position: relative; z-index: 1; max-width: 60%; }
+    .hero p { font-size: .75rem; font-weight: 650; color: var(--accent); }
+    .hero h2 {
+      margin-block-start: .4rem;
+      font-size: clamp(1.55rem, 5vw, 2.55rem);
+      letter-spacing: -.06em;
+      line-height: 1;
+      text-wrap: balance;
+    }
+    .preview[data-christmas="true"] {
+      background: radial-gradient(ellipse at 80% 0, var(--christmas-wash), transparent 78%), var(--ground);
+    }
+    .preview[data-christmas="true"] .hero {
+      background: linear-gradient(118deg, var(--surface) 27%, var(--christmas-wash));
+    }
+    .hero > .ornaments {
+      position: absolute;
+      inset: 0 2.5% auto auto;
+      width: 47%;
+      max-width: 13rem;
+      height: 7.85rem;
+      opacity: 0;
+      pointer-events: none;
+      border: 0;
+      border-radius: .4rem;
+      background: transparent;
+      transition: opacity .33s ease;
+    }
+    .preview[data-christmas="true"] .ornaments { opacity: 1; }
+    .preview[data-christmas="true"] .ornaments:enabled { pointer-events: auto; cursor: pointer; }
+    .ornament {
+      --drop: 2.6rem;
+      --size: clamp(1.6rem, 5vw, 3.2rem);
+      position: absolute;
+      top: var(--drop);
+      width: var(--size);
+      height: var(--size);
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      box-shadow: inset -5px -8px 12px #26332238, 0 5px 9px #3d53472c;
+      font-size: calc(var(--size) * .66);
+      line-height: 1;
+      transform-origin: 50% calc(-1 * var(--drop));
+    }
+    .ornament::before {
+      content: "";
+      position: absolute;
+      top: calc(-1 * var(--drop));
+      width: 1px;
+      height: var(--drop);
+      background: #937642;
+    }
+    .ornament::after {
+      content: "";
+      position: absolute;
+      top: -.22rem;
+      width: 25%;
+      height: .28rem;
+      border-radius: .12rem;
+      background: linear-gradient(90deg, #947741, #f0ce8a 48%, #a48242);
+    }
+    .ornament--cranberry {
+      --drop: 3.35rem;
+      left: 6%;
+      color: #fff1d7;
+      background: radial-gradient(circle at 27% 24%, #d76669, #a6283f 63%, #671f34 94%);
+    }
+    .ornament--gold {
+      --drop: 1.75rem;
+      left: 40%;
+      background: repeating-linear-gradient(165deg, #fadf9c 0 9%, #d9a652 10% 18%, #ffeec3 20% 22%);
+    }
+    .ornament--pine {
+      --drop: 4.2rem;
+      left: 72%;
+      color: #f7d388;
+      background: radial-gradient(circle at 23% 25%, #5d9c76, #276547 60%, #1a433c 92%);
+    }
+    .ornament--pine small { font-size: .47em; vertical-align: top; }
+    .ornament-star {
+      position: absolute;
+      color: #a87324;
+      font-size: .75rem;
+      line-height: 1;
+      opacity: .68;
+    }
+    .preview[data-dark="true"] .ornament-star { color: #f3d18a; }
+    .ornament-star:nth-of-type(4) { top: 2.5rem; left: 4%; }
+    .ornament-star:nth-of-type(5) { top: 5.35rem; left: 66%; font-size: .52rem; }
+    .ornament-star:nth-of-type(6) { top: 2.7rem; right: 4%; font-size: .63rem; }
+    #sign-in .ornaments { right: 7%; max-width: 10rem; }
+    #sign-in .ornament { --size: clamp(1.45rem, 4vw, 2.7rem); }
+    .cards { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; padding-block-start: .65rem; }
+    .mini-card {
+      min-width: 0;
+      min-height: 4.25rem;
+      background: var(--surface);
+      border: 1px solid var(--line-demo);
+      border-radius: .62rem;
+      padding: .7rem;
+      font-size: .75rem;
+      font-weight: 650;
+    }
+    .mini-card strong { display: block; margin-block-start: .3rem; font-weight: 500; color: var(--subtle); }
+    .tile {
+      display: inline-grid;
+      width: 1.1rem;
+      height: 1.1rem;
+      margin-inline-end: .23rem;
+      place-items: center;
+      border-radius: .25rem;
+      color: var(--accent);
+      background: var(--chip);
+      font-size: .6rem;
+      vertical-align: .05rem;
+    }
+    .notes { margin-block-start: 1.35rem; padding-inline: .1rem; color: var(--ink-muted); font-size: .91rem; line-height: 1.58; }
+    .notes p + p { margin-block-start: .35rem; }
+    @media (max-width: 650px) {
+      main { width: min(470px, calc(100% - 1.4rem)); }
+      .demo { grid-template-columns: minmax(0, 1fr); }
+      .settings { padding-block: .8rem; }
+      .settings h2 { margin-bottom: .8rem; }
+      .setting { padding: .75rem 0; }
+      .hero > div { max-width: 68%; }
+    }
+    @media (max-width: 759px) {
+      .hero > .ornaments { height: 5.8rem; }
+      .ornament--cranberry { --drop: 2.8rem; }
+      .ornament--gold { --drop: 1.55rem; }
+      .ornament--pine { --drop: 3.7rem; }
+      #sign-in .ornaments { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="intro">
+      <p class="eyebrow">RDC Accounts Suite</p>
+      <h1>Christmas theme</h1>
+      <p>Administrators can switch the seasonal look on or off in <strong>Admin → System Maintenance → Appearance</strong>.</p>
+    </header>
+    <div class="demo">
+      <section class="settings" aria-labelledby="settings-heading">
+        <h2 id="settings-heading">Try the Christmas theme</h2>
+        <div class="setting">
+          <label for="holiday">Christmas theme</label>
+          <input class="switch" type="checkbox" role="switch" id="holiday" aria-controls="preview">
+          <small>One setting adds seasonal accents and hanging ornaments for all users.</small>
+        </div>
+        <div class="setting">
+          <label for="dark">Dark mode</label>
+          <input class="switch" type="checkbox" role="switch" id="dark" aria-controls="preview">
+          <small>Light and dark mode are still personal choices.</small>
+        </div>
+        <div class="setting">
+          <label for="surface">Preview page</label>
+          <select id="surface" aria-controls="preview">
+            <option value="workspace">Dashboard</option>
+            <option value="sign-in">Sign-in</option>
+          </select>
+        </div>
+        <div class="transport">
+          <button type="button" id="play">Play walkthrough</button>
+          <button type="button" id="reset">Reset preview</button>
+        </div>
+      </section>
+      <section id="preview" class="preview" aria-label="Appearance preview" data-christmas="false" data-dark="false" data-page="workspace">
+        <header class="browser-bar">
+          <span class="browser-title"><button class="suite-logo decoration-button" type="button" aria-label="Tip the Christmas cap" disabled><span class="cap" aria-hidden="true"></span></button><span id="preview-title">Workspace preview</span></span>
+          <span class="garland" aria-hidden="true">
+            <span class="bulb"></span><span class="bulb"></span><span class="bulb"></span><span class="bulb"></span>
+            <span class="bulb"></span><span class="bulb"></span><span class="bulb"></span><span class="bulb"></span>
+          </span>
+          <span class="browser-detail">
+            <span class="mode" id="status" role="status">Standard · Light mode</span>
+            <button class="avatar decoration-button" type="button" aria-label="Animate the holly" disabled><span aria-hidden="true">P<span class="holly"></span></span></button>
+          </span>
+        </header>
+        <div class="mock-shell" id="workspace">
+          <div class="hero">
+            <button class="ornaments" type="button" aria-label="Animate the dashboard ornaments" disabled></button>
+            <div>
+              <p>Accounts workspace</p>
+              <h2>Welcome, Priya</h2>
+            </div>
+          </div>
+          <div class="cards">
+            <div class="mini-card"><span aria-hidden="true" class="tile">↗</span> Reports<strong>Review your work</strong></div>
+            <div class="mini-card"><span aria-hidden="true" class="tile">✓</span> Reconciliation<strong>Check balances</strong></div>
+          </div>
+        </div>
+        <div class="mock-shell" id="sign-in" hidden>
+          <div class="hero">
+            <button class="ornaments" type="button" aria-label="Animate the sign-in ornaments" disabled></button>
+            <div>
+              <p>RDC Accounts Suite</p>
+              <h2>Sign in</h2>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section class="notes" aria-label="When the theme appears">
+      <p>Until an administrator saves a choice, the Christmas theme is on in December and off for the rest of the year.</p>
+      <p>A saved choice applies across the suite. It stays in effect until an administrator changes it.</p>
+      <p>The dashboard shows three ornaments over a mint wash. The sign-in page has a smaller group in the desktop branding panel.</p>
+      <p>The desktop lights twinkle gently on their own. Hover over or tap the ornaments, cap, and holly to see them move. With a keyboard, focus them and press Enter or Space.</p>
+      <p>Reduced motion keeps the Christmas details still.</p>
+    </section>
+  </main>
+  <template id="ornament-group">
+    <span class="ornament ornament--cranberry" aria-hidden="true">❄</span>
+    <span class="ornament ornament--gold" aria-hidden="true"></span>
+    <span class="ornament ornament--pine" aria-hidden="true"><span>✦<small>✧</small></span></span>
+    <span class="ornament-star" aria-hidden="true">✦</span>
+    <span class="ornament-star" aria-hidden="true">✦</span>
+    <span class="ornament-star" aria-hidden="true">✦</span>
+  </template>
+  <script>
+    const holiday = document.getElementById('holiday');
+    const dark = document.getElementById('dark');
+    const surface = document.getElementById('surface');
+    const preview = document.getElementById('preview');
+    const previewTitle = document.getElementById('preview-title');
+    const workspace = document.getElementById('workspace');
+    const signIn = document.getElementById('sign-in');
+    const status = document.getElementById('status');
+    const play = document.getElementById('play');
+    const reset = document.getElementById('reset');
+    const ornaments = document.getElementById('ornament-group');
+    const groups = Array.from(document.querySelectorAll('.ornaments'));
+    const header = document.querySelector('.browser-bar');
+    const capButton = header.querySelector('.suite-logo');
+    const hollyButton = header.querySelector('.avatar');
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const lastPointerMotion = new WeakMap();
+
+    for (const group of groups) {
+      group.append(ornaments.content.cloneNode(true));
+    }
+
+    function canAnimate() {
+      return holiday.checked && !reducedMotion.matches && typeof header.animate === 'function';
+    }
+
+    function syncAnimationControls() {
+      const motionAllowed = canAnimate();
+      for (const control of [capButton, hollyButton, ...groups]) control.disabled = !motionAllowed;
+      if (!motionAllowed && typeof preview.getAnimations === 'function') {
+        for (const animation of preview.getAnimations({ subtree: true })) {
+          if (animation.id === 'festive-preview') animation.cancel();
+        }
+      }
+    }
+
+    function animateDecoration(element, keyframes, options) {
+      for (const animation of element.getAnimations()) {
+        if (animation.id === 'festive-preview') animation.cancel();
+      }
+      element.animate(keyframes, { id: 'festive-preview', easing: 'ease-in-out', ...options });
+    }
+
+    function sway(group, direction = 1) {
+      if (!canAnimate() || group.offsetParent === null) return;
+      group.querySelectorAll('.ornament').forEach((ornament, index) => {
+        const travel = direction * [4, -3, 5][index];
+        const turns = [0, travel, -travel * .55, travel * .25, 0];
+        animateDecoration(ornament, turns.map(value => ({ rotate: value + 'deg' })),
+          { duration: [1370, 1160, 1570][index], delay: index * 65 });
+      });
+      group.querySelectorAll('.ornament-star').forEach((star, index) => {
+        animateDecoration(star, [{ scale: 1, opacity: .68 }, { scale: 1.08, opacity: .86 }, { scale: 1, opacity: .68 }],
+          { duration: 900, delay: index * 145 });
+      });
+    }
+
+    function tipCap() {
+      if (!canAnimate()) return;
+      animateDecoration(capButton.querySelector('.cap'),
+        [{ rotate: '0deg' }, { rotate: '-7deg' }, { rotate: '2deg' }, { rotate: '0deg' }], { duration: 820 });
+    }
+
+    function bobHolly() {
+      if (!canAnimate()) return;
+      animateDecoration(hollyButton.querySelector('.holly'),
+        [{ translate: '0 0' }, { translate: '0 -2px', rotate: '4deg' }, { translate: '0 0', rotate: '0deg' }], { duration: 720 });
+    }
+
+    function onPointerMotion(element, playMotion) {
+      element.addEventListener('pointermove', event => {
+        if (event.pointerType === 'touch' || !canAnimate()) return;
+        const prior = lastPointerMotion.get(element) ?? -Infinity;
+        if (event.timeStamp - prior < 1050) return;
+        lastPointerMotion.set(element, event.timeStamp);
+        playMotion(event);
+      });
+    }
+
+    for (const group of groups) {
+      onPointerMotion(group, event => sway(group, event.movementX < 0 ? -1 : 1));
+      group.addEventListener('click', () => sway(group));
+    }
+    for (const [control, effect] of [[capButton, tipCap], [hollyButton, bobHolly]]) {
+      onPointerMotion(control, effect);
+      control.addEventListener('click', effect);
+    }
+    reducedMotion.addEventListener('change', syncAnimationControls);
+
+    function render() {
+      preview.dataset.christmas = String(holiday.checked);
+      preview.dataset.dark = String(dark.checked);
+      preview.dataset.page = surface.value;
+      const showingSignIn = surface.value === 'sign-in';
+      previewTitle.textContent = showingSignIn ? 'Sign-in preview' : 'Workspace preview';
+      workspace.hidden = showingSignIn;
+      signIn.hidden = !showingSignIn;
+      const palette = holiday.checked ? 'Christmas' : 'Standard';
+      const mode = dark.checked ? 'Dark mode' : 'Light mode';
+      status.textContent = palette + ' · ' + mode;
+      syncAnimationControls();
+    }
+
+    const steps = [[false, false], [true, false], [true, true], [false, true]];
+    let currentStep = 0;
+    let timer = null;
+
+    function pause() {
+      window.clearInterval(timer);
+      timer = null;
+      play.textContent = 'Play walkthrough';
+    }
+
+    function showStep() {
+      const [christmas, night] = steps[currentStep];
+      holiday.checked = christmas;
+      dark.checked = night;
+      render();
+      if (christmas) {
+        sway(surface.value === 'workspace' ? groups[0] : groups[1]);
+      }
+    }
+
+    play.addEventListener('click', () => {
+      if (timer !== null) {
+        pause();
+        return;
+      }
+      currentStep = 0;
+      showStep();
+      play.textContent = 'Pause walkthrough';
+      timer = window.setInterval(() => {
+        currentStep += 1;
+        showStep();
+        if (currentStep === steps.length - 1) pause();
+      }, 2000);
+    });
+    reset.addEventListener('click', () => {
+      pause();
+      currentStep = 0;
+      surface.value = 'workspace';
+      showStep();
+    });
+    for (const control of [holiday, dark, surface]) {
+      control.addEventListener('change', () => { pause(); render(); });
+    }
+    showStep();
+  </script>
+</body>
+</html>
